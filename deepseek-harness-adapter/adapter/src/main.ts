@@ -11,7 +11,7 @@ import { startHostedHarness } from './app.js'
 export { createHarnessApp, startHostedHarness } from './app.js'
 export type { HarnessRunner, HarnessTurn, HarnessRequest, HarnessEvent, HarnessResult } from './runner.js'
 import { DshRunner } from './dsh.js'
-import { loadConfig, loadDotEnv, type RuntimeConfig, handleAction } from '@agentarts/harness-dsh-runtime'
+import { loadConfig, loadDotEnv, type RuntimeConfig } from '@agentarts/harness-dsh-runtime'
 import { loadHostedDshConfig } from './acp-config.js'
 
 
@@ -37,18 +37,22 @@ export function createDefaultApp(config: RuntimeConfig) {
     app.run()
 }
 
-// 仅直接运行时启动服务；被测试导入时不启动
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export async function startAdapter() {
     loadDotEnv(process.env.DSH_ENV_FILE)
     const runtimeType = process.env.AGENT_RUNTIME_TYPE || 'DSH'
     if (runtimeType === 'DSH') {
         const config = await loadHostedDshConfig()
         const dsh = new DshRunner(config)
-        startHostedHarness(dsh, config, (action, body, context) => handleAction(dsh.runtime, action, body, context))
+        startHostedHarness(dsh, config, (action, body, context) => dsh.manage(action, body, context))
     } else {
         if (runtimeType !== 'DSH_HEADLESS') {
             throw new Error('Unsupported harness type: ' + runtimeType)
         }
         createDefaultApp(loadConfig())
     }
+}
+
+// 仅直接运行时启动服务；被测试导入时不启动
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    await startAdapter()
 }
