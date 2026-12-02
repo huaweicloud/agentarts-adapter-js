@@ -136,25 +136,17 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     vendor: 'vendor/dsh-agentarts-tool-policy',
     source: '../../plugins/dsh-agentarts-tool-policy/',
   },
-  {
-    // Vendored from the upstream release tarball; see plugins/agentarts-instrumentation-dsh/VENDORED.md.
-    package: 'agentarts-instrumentation-dsh',
-    vendor: 'vendor/agentarts-instrumentation-dsh',
-    source: '../../plugins/agentarts-instrumentation-dsh/',
-    assets: [
-      'package.json',
-      'dist',
-      'cordis.patch.yml',
-      'configure',
-      'locale',
-      'docs',
-      'icon.svg',
-      'config.example.json',
-      'README.md',
-      'SECURITY-NOTES.md',
-    ],
-  },
 ];
+
+/**
+ * Bundles installed from the npm registry instead of a vendored directory.
+ *
+ * The version lives only in `profile/package.json` (a fixed version, not a
+ * range), so upgrading the plugin is a one-line manifest change: bump the
+ * version there and re-run `materializeProfile`. Change the version through the
+ * same registry mirror your deployment uses.
+ */
+const NPM_BUNDLES = ['agentarts-instrumentation-dsh'] as const;
 
 const HOST_PLUGIN_ASSETS = [
   'package.json',
@@ -227,17 +219,23 @@ export function materializeProfile(
     '@deepseek-ai/dsh-base',
     '@deepseek-ai/dsh-acp-app',
     ...HOST_PLUGINS.map((plugin) => plugin.package),
+    ...NPM_BUNDLES,
   ];
   const bundlesMatch =
     Array.isArray(bundles) &&
     bundles.length === expectedBundles.length &&
     expectedBundles.every((name, index) => bundles[index] === name);
-  const dependenciesMatch = HOST_PLUGINS.every(
-    (plugin) => packageManifest.dependencies?.[plugin.package] === `file:./${plugin.vendor}`,
-  );
+  const dependenciesMatch =
+    HOST_PLUGINS.every(
+      (plugin) => packageManifest.dependencies?.[plugin.package] === `file:./${plugin.vendor}`,
+    ) &&
+    NPM_BUNDLES.every((name) => {
+      const spec = packageManifest.dependencies?.[name];
+      return typeof spec === 'string' && spec !== '' && !/^(file:|link:|workspace:)/.test(spec);
+    });
   if (!bundlesMatch || !dependenciesMatch) {
     throw new Error(
-      'profile/package.json must bundle dsh-base, dsh-acp-app and every vendored Host plugin',
+      'profile/package.json must bundle dsh-base, dsh-acp-app, every vendored Host plugin and every npm Host plugin',
     );
   }
   const rootConfig = readFileSync(join(templateDir, 'cordis.yml'), 'utf8');

@@ -183,9 +183,7 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['@agentarts/dsh-agentarts-tool-policy']).toBe(
       'file:./vendor/dsh-agentarts-tool-policy',
     );
-    expect(manifest.dependencies['agentarts-instrumentation-dsh']).toBe(
-      'file:./vendor/agentarts-instrumentation-dsh',
-    );
+    expect(manifest.dependencies['agentarts-instrumentation-dsh']).toBe('1.0.0');
     expect(
       existsSync(
         join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-memory', 'index.js'),
@@ -202,29 +200,8 @@ describe('profile rendering', () => {
       ),
     ).toBe(true);
     expect(
-      existsSync(
-        join(
-          rendered.profileDir,
-          'node_modules',
-          'agentarts-instrumentation-dsh',
-          'dist',
-          'plugin.mjs',
-        ),
-      ),
-    ).toBe(true);
-    expect(
       existsSync(join(rendered.profileDir, 'vendor', 'dsh-skill-obs', 'cordis.patch.yml')),
     ).toBe(true);
-    const observationPatch = readFileSync(
-      join(
-        rendered.profileDir,
-        'vendor',
-        'agentarts-instrumentation-dsh',
-        'cordis.patch.yml',
-      ),
-      'utf8',
-    );
-    expect(observationPatch).toContain('agentarts-instrumentation-dsh');
     const memoryPatch = readFileSync(
       join(rendered.profileDir, 'vendor', 'dsh-agentarts-memory', 'cordis.patch.yml'),
       'utf8',

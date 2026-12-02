@@ -139,9 +139,9 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 |---|---|---|
 | `@agentarts/dsh-agentarts-memory` | 记忆召回（`huawei_memory_search` 查长期记忆）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
 | `@agentarts/dsh-skill-obs` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
-| `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + vendor；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |
+| `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + **npm 依赖**（版本在 `profile/package.json`，由 `materializeProfile` 从 registry 安装）；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |
 
-**vendor 依赖落地**（`materializeHostPlugins` + `installProfileDependencies`）保留：插件依赖（`esdk-obs-nodejs`、`fflate`、`@huaweicloud/agentarts-sdk`）必须安装才能运行，且**依赖指纹未变时跳过重复安装**。`agentarts-instrumentation-dsh` 为单文件 bundle，无运行时依赖。
+**依赖落地**（`materializeHostPlugins` + `installProfileDependencies`）保留：自有插件由 `HOST_PLUGINS` 复制到 profile；`agentarts-instrumentation-dsh` 等 `NPM_BUNDLES` 只登记 bundle，由 `pnpm install --prod` 从 registry 安装（内部/离线环境需把 registry 指向可达源或预置缓存）。`agentarts-instrumentation-dsh` 为单文件 bundle，无运行时依赖。
 
 ## 7. 验证清单
 

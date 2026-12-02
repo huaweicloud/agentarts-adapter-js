@@ -10,8 +10,11 @@
 | --- | --- | --- |
 | `dsh-agentarts-memory/` | `@agentarts/dsh-agentarts-memory` | AgentArts 记忆：召回、工具、自动采集 |
 | `dsh-skill-obs/` | `@agentarts/dsh-skill-obs` | OBS 技能下载到 `<AGENTRUN_DIR>/skills` |
-| `agentarts-instrumentation-dsh/` | `agentarts-instrumentation-dsh` | AgentArts 可观测（APM/AOM）；vendor 自上游 release，env 优先配置 |
+| `dsh-agentarts-tool-policy/` | `@agentarts/dsh-agentarts-tool-policy` | 按 `agent_metadata.allowed_tools` 收窄工具白名单 |
 
-挂载：`adapter/src/patch.ts` 的 `HOST_PLUGINS` 把每个插件的运行文件复制到 profile 的
-`vendor/` 与 `node_modules/`，并登记进 `profile/package.json` 的 `dsh.profile.bundles`，
-因此 DSH 加载 profile 时无需从 npm 安装插件。
+`agentarts-instrumentation-dsh`（AgentArts 可观测 / APM-AOM）不在此目录：它作为 **npm 依赖**
+声明在 `profile/package.json`，由 `materializeProfile` 在生成 profile 时从 registry 安装。
+
+挂载：`adapter/src/patch.ts` 的 `HOST_PLUGINS` 把每个自有插件的运行文件复制到 profile 的
+`vendor/` 与 `node_modules/`，并登记进 `profile/package.json` 的 `dsh.profile.bundles`；
+`NPM_BUNDLES` 中的插件（如 `agentarts-instrumentation-dsh`）只登记 bundle，由 npm 安装。
