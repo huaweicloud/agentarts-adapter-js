@@ -10,6 +10,11 @@ if (expectedKey !== undefined && process.env.MODEL_API_KEY !== expectedKey) {
     throw new Error('Fixture did not receive the expected model key at launch')
 }
 
+const expectedTokenStream = process.env.FAKE_ACP_EXPECT_TOKEN_STREAM
+if (expectedTokenStream !== undefined && process.env.DSH_ACP_TOKEN_STREAM !== expectedTokenStream) {
+    throw new Error('Fixture did not receive the expected ACP token stream setting at launch')
+}
+
 const lines = createInterface({ input: process.stdin })
 let sessionId = 'fake-session'
 let attempt = 0
