@@ -1,0 +1,9 @@
+.git
+.vscode
+docs
+coverage
+**/coverage
+**/*.log
+acl-recovery
+node_modules
+**/node_modules

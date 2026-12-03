@@ -99,6 +99,13 @@ lines.on('line', (line) => {
         if (message.params.prompt[0]?.text === 'flood') {
             for (let i = 0; i < 1200; i++) update({ sessionUpdate: 'usage_update', used: i, size: 2000 })
         }
+        if (message.params.prompt[0]?.text === 'retry-preview') {
+            for (const text of ['Discard me', '']) {
+                update({ sessionUpdate: 'agent_message_chunk', messageId: 'token-failed',
+                    content: { type: 'text', text }, _meta: { 'dsh-acp/token': true, attemptId: 'failed',
+                        ...(text === '' ? { 'dsh-acp/attempt-reset': 'retry' } : {}) } })
+            }
+        }
         const text = 'Hello'
         update({
             sessionUpdate: 'agent_message_chunk',
