@@ -52,6 +52,31 @@ export function isMissingSessionError(error) {
 }
 
 /**
+ * Whether a failure is the SDK's credential chain reporting that it could not
+ * find any credentials at all (`CredentialError`).
+ *
+ * That error already names the three ways to configure credentials (env,
+ * `~/.huaweicloud/credentials`, instance metadata), so it is passed through
+ * unchanged instead of being rewritten into a data-plane hint.
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isCredentialError(error) {
+  if (error === null || typeof error !== 'object') {
+    return false;
+  }
+  const record = /** @type {Record<string, any>} */ (error);
+  if (record.name === 'CredentialError') {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(record.message ?? '');
+  return /could not find valid credentials|ak&sk or idpid&idtokenfile[^\n]*does not exist/iu.test(
+    message,
+  );
+}
+
+/**
  * @param {unknown} value
  * @param {string} fallback
  * @returns {string}
@@ -235,6 +260,11 @@ export class BrowserSessionManager {
         }
       }
     } catch (error) {
+      // A missing credential chain is the SDK's own actionable diagnostic; keep
+      // it instead of masking it as an endpoint-discovery failure.
+      if (isCredentialError(error)) {
+        throw error;
+      }
       this.debug(`endpoint discovery failed: ${formatError(error)}`);
     }
 
@@ -260,6 +290,9 @@ export class BrowserSessionManager {
    */
   explainAuthFailure(error, browserName) {
     const message = formatError(error);
+    if (isCredentialError(error)) {
+      return error;
+    }
     if (!/authenticat|unauthori[sz]ed|forbidden|\b401\b|\b403\b/iu.test(message)) {
       return error;
     }
@@ -317,21 +350,7 @@ export class BrowserSessionManager {
    * @returns {Promise<T>}
    */
   async withClient(key, task) {
-    return this.serialize(key, async () => {
-      this.assertControlPlaneCredentials();
-      return task(await this.clientFor(key));
-    });
-  }
-
-  /** Fail fast with actionable text when the control plane has no AK/SK. */
-  assertControlPlaneCredentials() {
-    const { HUAWEICLOUD_SDK_AK: ak, HUAWEICLOUD_SDK_SK: sk } = process.env;
-    if (text(ak) === '' || text(sk) === '') {
-      throw new Error(
-        'AgentArts browser calls need AK/SK credentials: '
-          + 'set HUAWEICLOUD_SDK_AK and HUAWEICLOUD_SDK_SK.',
-      );
-    }
+    return this.serialize(key, async () => task(await this.clientFor(key)));
   }
 
   /** Fail fast with actionable text when the data plane has no API key. */
@@ -344,6 +363,21 @@ export class BrowserSessionManager {
         'AgentArts browser sessions use API_KEY authentication, but no API key is configured: '
           + 'set DSH_AGENTARTS_BROWSER_API_KEY (or HUAWEICLOUD_SDK_BROWSER_API_KEY), '
           + 'or configure IAM authentication to sign with AK/SK.',
+      );
+    }
+  }
+
+  /**
+   * Fail fast when a call races the plugin's unload.
+   *
+   * `close()` clears the idle sweeper, so a session created after it would have
+   * nobody to reclaim it and would hold a billed cloud sandbox until the
+   * service's own `session_timeout`.
+   */
+  assertMounted() {
+    if (this.closed) {
+      throw new Error(
+        'the browser plugin was unloaded; resend the request once it is mounted again',
       );
     }
   }
@@ -367,7 +401,7 @@ export class BrowserSessionManager {
    * @returns {Promise<Record<string, any>>}
    */
   async startLocked(key, options = {}) {
-    this.assertControlPlaneCredentials();
+    this.assertMounted();
     this.assertDataPlaneCredentials();
 
     const browserName = text(options.browserName ?? this.settings.browserName);
@@ -457,6 +491,7 @@ export class BrowserSessionManager {
    * @returns {Promise<SessionRecord>}
    */
   async ensureLocked(key, options = {}) {
+    this.assertMounted();
     const existing = this.sessions.get(key);
     const requested = text(options.browserName ?? this.settings.browserName);
     if (existing !== undefined && (requested === '' || existing.browserName === requested)) {
@@ -613,7 +648,15 @@ export class BrowserSessionManager {
     }
     let stopped = 0;
     for (const key of stale) {
-      const didStop = await this.stop(key).catch(() => false);
+      // Re-check under the per-key lock: while this sweep was awaiting an
+      // earlier session's stop, a caller may have used this browser again.
+      const didStop = await this.serialize(key, async () => {
+        const record = this.sessions.get(key);
+        if (record === undefined || this.now() - record.lastUsedAt < idleTtl) {
+          return false;
+        }
+        return this.stopLocked(key);
+      }).catch(() => false);
       if (didStop) {
         stopped += 1;
       }

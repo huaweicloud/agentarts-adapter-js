@@ -863,13 +863,44 @@ test('browser tool: argument mistakes produce corrective messages', async () => 
   });
 });
 
-test('browser tool: missing credentials and resource names name the fix', async () => {
-  await withEnv({ HUAWEICLOUD_SDK_AK: undefined, HUAWEICLOUD_SDK_SK: undefined }, async () => {
-    const { browserTool } = createHarness();
+test('browser tool: only absolute http(s) URLs reach the data plane', async () => {
+  await withEnv({ HUAWEICLOUD_SDK_AK: 'ak', HUAWEICLOUD_SDK_SK: 'sk' }, async () => {
+    const { sdk, browserTool } = createHarness();
     await assert.rejects(
-      run(browserTool, { action: 'navigate', url: 'https://example.com' }),
-      /set HUAWEICLOUD_SDK_AK and HUAWEICLOUD_SDK_SK/,
+      run(browserTool, { action: 'navigate', url: 'file:///etc/passwd' }),
+      /url must use http or https, received "file:"/,
     );
+    await assert.rejects(
+      run(browserTool, { action: 'navigate', url: 'javascript:alert(1)' }),
+      /url must use http or https, received "javascript:"/,
+    );
+    await assert.rejects(
+      run(browserTool, { action: 'navigate', url: 'example.com' }),
+      /url must be an absolute http\(s\) URL/,
+    );
+    await assert.rejects(
+      run(browserTool, { action: 'new_tab', url: 'data:text/html,<h1>x</h1>' }),
+      /url must use http or https, received "data:"/,
+    );
+    assert.equal(sdk.calls.invoke.length, 0, 'no action reached the service');
+
+    const blank = await run(browserTool, { action: 'new_tab' });
+    assert.match(blank.text, /Opened a new blank tab/);
+    const navigated = await run(browserTool, { action: 'navigate', url: 'https://example.com' });
+    assert.match(navigated.text, /Navigated/);
+  });
+});
+
+test('browser tool: missing configuration names the fix and never pre-checks env AK/SK', async () => {
+  // A configured data endpoint makes the session path control-plane-free, so a
+  // deployment whose credentials come from the SDK's profile file or instance
+  // metadata must still be able to start a session.
+  await withEnv({ HUAWEICLOUD_SDK_AK: undefined, HUAWEICLOUD_SDK_SK: undefined }, async () => {
+    const { sdk, browserTool } = createHarness({ dataEndpoint: 'https://gw.example' });
+    const result = await run(browserTool, { action: 'navigate', url: 'https://example.com' });
+    assert.match(result.text, /Navigated to https:\/\/example\.com/);
+    assert.equal(sdk.calls.start.length, 1);
+    assert.equal(sdk.calls.list.length, 0, 'no control-plane call was needed');
   });
 
   await withEnv({ HUAWEICLOUD_SDK_AK: 'ak', HUAWEICLOUD_SDK_SK: 'sk' }, async () => {
@@ -897,6 +928,55 @@ test('browser tool: missing credentials and resource names name the fix', async 
     await assert.rejects(
       run(noKeyTool, { action: 'navigate', url: 'https://example.com' }),
       /set DSH_AGENTARTS_BROWSER_API_KEY/,
+    );
+  });
+});
+
+test('browser tool: the SDK credential error is passed through, not rewritten', async () => {
+  await withEnv({ HUAWEICLOUD_SDK_AK: undefined, HUAWEICLOUD_SDK_SK: undefined }, async () => {
+    const credentialError = Object.assign(
+      new Error(
+        'Tools API Error: Unexpected error: CredentialError: Authentication failed: '
+          + 'Could not find valid credentials. Please configure one of the following:\n'
+          + '1. AK/SK Authentication: Set HUAWEICLOUD_SDK_AK, HUAWEICLOUD_SDK_SK\n'
+          + '2. OIDC Token: Set HUAWEICLOUD_SDK_IDP_ID, HUAWEICLOUD_SDK_ID_TOKEN_FILE, and HUAWEICLOUD_SDK_PROJECT_ID\n'
+          + '3. Metadata: Running on the AgentArts runtime',
+      ),
+      // The SDK's HTTP client wraps CredentialError; detection is message-based.
+      { name: 'ToolsAPIError' },
+    );
+    class CredentiallessBrowser {
+      async listBrowsers() {
+        throw credentialError;
+      }
+    }
+
+    const settings = resolveSettings({ browserName: 'web-test', apiKey: 'k' }, {});
+    const manager = new BrowserSessionManager({
+      settings,
+      loadBrowserClass: async () => CredentiallessBrowser,
+    });
+    const tool = buildBrowserTool({ manager, settings, ctx: createFakeContext() });
+    await assert.rejects(
+      run(tool, { action: 'navigate', url: 'https://example.com' }),
+      (error) => {
+        assert.match(error.message, /Could not find valid credentials/);
+        assert.match(error.message, /HUAWEICLOUD_SDK_IDP_ID/);
+        assert.doesNotMatch(error.message, /cannot resolve the data-plane endpoint/);
+        assert.doesNotMatch(error.message, /rejected the credentials/);
+        return true;
+      },
+    );
+
+    const adminSettings = resolveSettings({ apiKey: 'k' }, {});
+    const adminManager = new BrowserSessionManager({
+      settings: adminSettings,
+      loadBrowserClass: async () => CredentiallessBrowser,
+    });
+    const admin = buildAdminTool({ manager: adminManager, settings: adminSettings });
+    await assert.rejects(
+      admin.execute({ action: 'list' }, { agent: { session: { id: 'session-1' } } }),
+      /Could not find valid credentials/,
     );
   });
 });
@@ -1100,6 +1180,70 @@ test('session manager: unload closes sessions and the idle sweeper', async () =>
     assert.equal(manager.timer, null);
     assert.equal(calls.stop.length, 1, 'the sandbox was released');
     clock += 1;
+  });
+});
+
+test('session manager: an idle sweep never stops a session used while it was stopping another', async () => {
+  await withEnv({ HUAWEICLOUD_SDK_AK: 'ak', HUAWEICLOUD_SDK_SK: 'sk' }, async () => {
+    let clock = 1_000_000;
+    const { FakeBrowser, calls } = createFakeSdk();
+    const settings = resolveSettings(
+      { browserName: 'web-test', apiKey: 'k', dataEndpoint: 'https://gw.example', idleTtlMs: 60_000 },
+      {},
+    );
+    const manager = new BrowserSessionManager({
+      settings,
+      loadBrowserClass: async () => FakeBrowser,
+      now: () => clock,
+    });
+    await manager.invoke('session-a', 'navigate', { url: 'https://a.example' });
+    await manager.invoke('session-b', 'navigate', { url: 'https://b.example' });
+    clock += 61_000;
+
+    // Hold the first session's stop open, so the sweep is still inside it when
+    // the second conversation is used again.
+    let releaseFirstStop;
+    const firstStopGate = new Promise((resolve) => {
+      releaseFirstStop = resolve;
+    });
+    const recordA = manager.sessions.get('session-a');
+    const originalStop = recordA.client.stopSession.bind(recordA.client);
+    recordA.client.stopSession = async (...args) => {
+      await firstStopGate;
+      return originalStop(...args);
+    };
+
+    const sweeping = manager.stopIdleSessions();
+    await new Promise((resolve) => setImmediate(resolve));
+    await manager.invoke('session-b', 'page', {});
+    releaseFirstStop();
+    const stopped = await sweeping;
+
+    assert.equal(stopped, 1);
+    assert.equal(manager.sessions.has('session-a'), false);
+    assert.equal(manager.sessions.has('session-b'), true, 'the freshly used session survived');
+    assert.equal(calls.stop.length, 1, 'only the actually idle sandbox was released');
+    await manager.close();
+  });
+});
+
+test('session manager: calls racing unload never create an unmanaged sandbox', async () => {
+  await withEnv({ HUAWEICLOUD_SDK_AK: 'ak', HUAWEICLOUD_SDK_SK: 'sk' }, async () => {
+    const { sdk, browserTool, manager } = createHarness({ dataEndpoint: 'https://gw.example' });
+    await run(browserTool, { action: 'navigate', url: 'https://example.com' });
+    assert.equal(sdk.calls.start.length, 1);
+
+    await manager.close();
+    await assert.rejects(
+      run(browserTool, { action: 'navigate', url: 'https://example.com' }),
+      /was unloaded; resend the request once it is mounted again/,
+    );
+    await assert.rejects(run(browserTool, { action: 'start' }), /was unloaded/);
+    await assert.rejects(manager.start('another-session'), /was unloaded/);
+    await assert.rejects(manager.invoke('another-session', 'navigate', {}), /was unloaded/);
+
+    assert.equal(sdk.calls.start.length, 1, 'no sandbox was created after unload');
+    assert.equal(manager.sessions.size, 0);
   });
 });
 

@@ -10,7 +10,7 @@
 ## 使用前提
 
 1. 账号下已有一个浏览器资源（用 `agentarts_browser_admin action=list` 查名字）。
-2. 提供 AK/SK 供控制面签名：`HUAWEICLOUD_SDK_AK`、`HUAWEICLOUD_SDK_SK`。
+2. 控制面（资源查询 / 端点发现 / admin）由 SDK 的凭据链签名：环境变量 `HUAWEICLOUD_SDK_AK`/`HUAWEICLOUD_SDK_SK`、`~/.huaweicloud/credentials` 或实例元数据，三者任一；插件不预检 env，缺凭据时透传 SDK 的 `CredentialError`。配置了 `DSH_AGENTARTS_BROWSER_DATA_ENDPOINT` 时建会话不需要控制面凭据。
 3. 数据面凭据二选一：
    - 资源是 `auth_type=API_KEY`：填 `DSH_AGENTARTS_BROWSER_API_KEY`（必须是对应 `api_key_name` 的 key）；
    - 资源允许 IAM：`DSH_AGENTARTS_BROWSER_AUTH_TYPE=IAM`。

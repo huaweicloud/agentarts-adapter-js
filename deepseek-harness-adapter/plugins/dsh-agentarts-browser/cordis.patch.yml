@@ -10,7 +10,8 @@
 # Deployment coordinates come from the environment, not from this row:
 #   DSH_AGENTARTS_BROWSER_NAME           browser resource to start sessions on
 #   DSH_AGENTARTS_BROWSER_API_KEY        data-plane key (API_KEY auth)
-#   HUAWEICLOUD_SDK_AK / _SK             control-plane signing (all actions)
+#   HUAWEICLOUD_SDK_AK / _SK             control-plane signing; the SDK also accepts
+#                                        ~/.huaweicloud/credentials and instance metadata
 #   DSH_AGENTARTS_BROWSER_AUTH_TYPE      API_KEY (default) or IAM
 #   DSH_AGENTARTS_BROWSER_DATA_ENDPOINT  data-plane override; discovered otherwise
 #   DSH_AGENTARTS_BROWSER_REGION         falls back to HUAWEICLOUD_SDK_REGION

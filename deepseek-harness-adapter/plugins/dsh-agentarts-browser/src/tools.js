@@ -259,6 +259,32 @@ function optionalStringList(args, name, range = {}) {
 }
 
 /**
+ * Require an absolute `http(s)` URL.
+ *
+ * The cloud sandbox is meant to visit web pages: `file://` would read the
+ * sandbox's own filesystem, and `data:` / `javascript:` only produce opaque
+ * service errors, so both are rejected here where the message explains itself.
+ *
+ * @param {any} args
+ * @param {string} name
+ * @param {string} hint
+ * @returns {string}
+ */
+function requireHttpUrl(args, name, hint) {
+  const value = requireString(args, name, hint);
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    fail(`${name} must be an absolute http(s) URL, received "${value}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    fail(`${name} must use http or https, received "${parsed.protocol}"`);
+  }
+  return value;
+}
+
+/**
  * The sandbox's working directory, when the profile mounts that service.
  *
  * @param {any} ctx
@@ -537,7 +563,7 @@ export function buildBrowserTool(options) {
         };
       }
       case 'navigate': {
-        const url = requireString(args, 'url', 'the absolute http(s) URL to open');
+        const url = requireHttpUrl(args, 'url', 'the absolute http(s) URL to open');
         const raw = await invoke('navigate', { url });
         const landed = landingUrl(raw);
         return {
@@ -667,7 +693,10 @@ export function buildBrowserTool(options) {
         return { text: tabId === undefined ? 'Closed the current tab.' : `Closed tab ${tabId}.` };
       }
       case 'new_tab': {
-        const url = optionalString(args, 'url');
+        const url =
+          optionalString(args, 'url') === undefined
+            ? undefined
+            : requireHttpUrl(args, 'url', 'an absolute http(s) URL, or omit it for a blank tab');
         const payload = {};
         if (url !== undefined) {
           payload.url = url;

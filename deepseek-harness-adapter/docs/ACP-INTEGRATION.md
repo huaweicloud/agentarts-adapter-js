@@ -87,7 +87,7 @@ node -e "fetch('http://127.0.0.1:18092/invocations',{method:'POST',headers:{'con
 
 **其他环境变量**（`HUAWEICLOUD_SDK_AK/SK`、`OBS_ENDPOINT`、`AGENTRUN_DIR`、`DEEPSEEK_API_KEY` 等）：这些部署配置经白名单或 `DSH_ACP_CHILD_ENV` 注入 ACP 子进程。
 
-**浏览器沙箱**（可选）：`agent_metadata` 没有对应字段，按部署环境变量配置。`DSH_AGENTARTS_BROWSER_*`（整段前缀）、`HUAWEICLOUD_SDK_BROWSER_API_KEY`、`AGENTARTS_SDK_PATH` 由 `BROWSER_CHILD_ENV_PATTERN` 按名透传进 ACP 子进程；未配置 `DSH_AGENTARTS_BROWSER_NAME` 时 `@agentarts/dsh-agentarts-browser` 保持不注册任何工具（`enabled: auto`），配置即激活。
+**浏览器沙箱**（可选）：`agent_metadata` 没有对应字段，按部署环境变量配置。`DSH_AGENTARTS_BROWSER_*`（整段前缀）、`HUAWEICLOUD_SDK_BROWSER_API_KEY`、`AGENTARTS_SDK_PATH` 由 `BROWSER_CHILD_ENV_PATTERN` 按名透传进 ACP 子进程；未配置 `DSH_AGENTARTS_BROWSER_NAME` 时 `@agentarts/dsh-agentarts-browser` 保持不注册任何工具（`enabled: auto`），配置即激活。控制面凭据由 SDK 凭据链解析（`HUAWEICLOUD_SDK_AK/SK` → `~/.huaweicloud/credentials` → 实例元数据），插件不做 env 预检；配置了数据面端点时建会话不调控制面。
 
 ## 4. 一次请求的完整时序
 

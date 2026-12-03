@@ -62,9 +62,11 @@ DSH_AGENTARTS_BROWSER_API_KEY=<该资源 api_key_name 对应的 key>
 
 | 环节 | 认证方式 | 需要的配置 |
 | --- | --- | --- |
-| 控制面（资源 / profile / 建会话 / access_endpoint） | AK/SK 签名（V11） | `HUAWEICLOUD_SDK_AK`、`HUAWEICLOUD_SDK_SK`、region |
+| 控制面（资源 / profile / 建会话 / access_endpoint） | AK/SK 签名（V11），凭据由 SDK 的 `createCredential` 链解析 | 环境变量 `HUAWEICLOUD_SDK_AK`/`HUAWEICLOUD_SDK_SK`、`~/.huaweicloud/credentials` 或实例元数据，三者任一；region 另配 |
 | 数据面（会话动作） | `API_KEY`：`Authorization: Bearer <key>` | `DSH_AGENTARTS_BROWSER_API_KEY`（或 `HUAWEICLOUD_SDK_BROWSER_API_KEY`），且必须是该资源 `api_key_name` 背后的 key |
-| 数据面（会话动作） | `IAM`：AK/SK V11 签名 | AK/SK；资源侧需允许 |
+| 数据面（会话动作） | `IAM`：AK/SK V11 签名 | AK/SK（同样走 SDK 凭据链）；资源侧需允许 |
+
+**凭据链与预检**：插件不预先检查环境变量里的 AK/SK——控制面凭据由 SDK 的凭据链解析（环境变量 → `~/.huaweicloud/credentials` → 实例元数据），因此 ECS agency / OIDC 部署同样可用；缺凭据时原样透传 SDK 的 `CredentialError`（自带三种配置指引）。配置了 `DSH_AGENTARTS_BROWSER_DATA_ENDPOINT` 时建会话完全不调控制面，连 AK/SK 都可以没有。
 
 **端点自动发现**：控制面 `listBrowsers` / `getBrowser` 返回的 `access_endpoint`（形如 `defaultgw-xxxx.cn-southwest-2.huaweicloud-agentarts.com`）就是该资源的数据面入口，插件在第一次建会话时自动取用并按资源名缓存，无需手工配置。也可用 `DSH_AGENTARTS_BROWSER_DATA_ENDPOINT` 覆盖（或沿用 SDK 的 `AGENTARTS_BROWSER_DATA_ENDPOINT` / `AGENTARTS_RUNTIME_DATA_ENDPOINT`）。
 
@@ -75,7 +77,8 @@ DSH_AGENTARTS_BROWSER_API_KEY=<该资源 api_key_name 对应的 key>
 - **一会话一浏览器**：以 DSH Agent 的 session id 为键；同一 DSH 进程里的多个会话互不干扰，同一会话内 cookie、标签页、历史连续。
 - **懒启动 + 复用**：任何动作都会确保会话存在；`stop` 或闲置超过 `idleTtlMs`（默认 15 分钟）后释放，云端回收后安全的动作（`navigate`/`page`/`screenshot`/`tabs`/`new_tab`/`refresh`/`wait`）会自动重开会话重试一次；`click`/`type` 等不重试，而是提示先 `start`。
 - **串行**：同一会话内的动作排队执行（点击不会与导航交错），两个工具都不声明 `isConcurrencySafe`。
-- **卸载即停**：插件卸载时停止所有会话并清理定时器。
+- **空闲回收不误杀**：清扫在 per-key 锁内复查 `lastUsedAt`，清扫 A 的网络调用挂起期间刚被用过的 B 不会被停。
+- **卸载即停**：插件卸载时停止所有会话并清理定时器；卸载后仍在途的调用直接失败（`was unloaded`），不会新建一个没有 sweeper 管的云沙盒。
 
 ## 5. 截图
 
@@ -114,7 +117,7 @@ loader 行里的 `config`（bundle 的 `cordis.patch.yml` 或 profile patch）�
 
 ## 8. 验证
 
-`test/browser.test.mjs` 共 31 项：工具注册与 schema、`enabled` 三态、懒启动/复用/按会话隔离、切资源、过期会话重试边界、截图（附件 / 文件 / 超限 / 只有链接 / 无法解析 / 纯文本模型）、页面与标签投影、状态输出不泄露 stream 端点、服务端 `is_error` 转工具失败、重定向落地 URL、参数校验、凭据与资源名缺失的提示、控制面动作与 `confirm` 保护、SDK 缺失与真实 SDK 解析、配置优先级、闲置回收与卸载。全部用假 SDK 跑，不联网。
+`test/browser.test.mjs` 共 35 项：工具注册与 schema、`enabled` 三态、懒启动/复用/按会话隔离、切资源、过期会话重试边界、截图（附件 / 文件 / 超限 / 只有链接 / 无法解析 / 纯文本模型）、页面与标签投影、状态输出不泄露 stream 端点、服务端 `is_error` 转工具失败、重定向落地 URL、只允许 http(s) URL、参数校验、凭据链与资源名缺失的提示（含无 env AK/SK、凭据链 `CredentialError` 透传）、控制面动作与 `confirm` 保护、SDK 缺失与真实 SDK 解析、配置优先级、闲置回收（含清扫与并发使用的竞态）、卸载回收与卸载后调用守卫。全部用假 SDK 跑，不联网。
 
 真实链路（cn-southwest-2，资源 `browser-wj-01`，`API_KEY` 认证）实测：`admin list` 列出 13 个资源；`navigate https://example.com` → `page` → `screenshot` → `tabs` → `status` → `stop` 全部成功，端点由控制面自动发现，截图 1280×720 JPEG 落盘（本次环境未挂附件服务，走文件兜底）。工具真实输出片段：
 
