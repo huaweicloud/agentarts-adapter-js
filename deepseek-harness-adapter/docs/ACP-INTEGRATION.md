@@ -144,6 +144,8 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 | `@agentarts/dsh-agentarts-browser` | 驱动 AgentArts 浏览器沙箱（`agentarts_browser`）并管理资源/profile（`agentarts_browser_admin`） | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；env 经 `BROWSER_CHILD_ENV_PATTERN` 白名单透传，配了 `DSH_AGENTARTS_BROWSER_NAME` 才激活 |
 | `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + vendor；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |
 
+**`ask_user_question` 补挂**：`dsh-acp-app` 是自动化面，bundle 里没有 `tool-ask-user`，模型在 ACP 下无法发起确认。profile patch 现以 `insert` 挂上 `@deepseek-ai/dsh-tool-ask-user`（blocking 模式）。注意 ACP v1 标准面无 elicitation，回答仍取决于调用方是否提供 user-questions answerer；没有 answerer 时调用会快速失败并提示模型改用文本提问。
+
 **vendor 依赖落地**（`materializeHostPlugins` + `installProfileDependencies`）保留：插件依赖（`esdk-obs-nodejs`、`fflate`、`@huaweicloud/agentarts-sdk`）必须安装才能运行，且**依赖指纹未变时跳过重复安装**。`agentarts-instrumentation-dsh` 为单文件 bundle，无运行时依赖。
 
 ## 7. 验证清单
