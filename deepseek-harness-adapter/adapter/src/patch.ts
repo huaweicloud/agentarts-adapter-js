@@ -168,6 +168,11 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     source: '../../plugins/dsh-agentarts-tool-policy/',
   },
   {
+    package: '@agentarts/dsh-agentarts-coordinator',
+    vendor: 'vendor/dsh-agentarts-coordinator',
+    source: '../../plugins/dsh-agentarts-coordinator/',
+  },
+  {
     package: '@agentarts/dsh-agentarts-browser',
     vendor: 'vendor/dsh-agentarts-browser',
     source: '../../plugins/dsh-agentarts-browser/',

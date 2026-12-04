@@ -1,0 +1,37 @@
+# dsh-agentarts-coordinator bundle layer.
+#
+# The adapter already publishes this Agent as an A2A *worker*. This plugin is
+# the client side: a small allowlist of downstream agents plus four tools
+# (a2a_agents / a2a_delegate / a2a_task / a2a_cancel).
+#
+# The list below is the only place an outbound endpoint can come from — the
+# model never supplies a URL. Leave `agents` empty and the plugin registers
+# nothing at all.
+#
+# Per-agent credentials belong in the environment, never in this file:
+#   AGENTARTS_A2A_TOKEN_<NAME>   bearer token for that agent (tokenEnv points at it)
+#
+# The deployment environment can also replace the whole list without touching
+# this file:
+#   AGENTARTS_A2A_ENABLED  1/true/on or 0/false/off
+#   AGENTARTS_A2A_AGENTS   JSON array, same shape as `agents`
+#
+# Example row (uncomment and edit):
+#   agents:
+#     - name: research
+#       url: https://research.example.com
+#       tokenEnv: AGENTARTS_A2A_TOKEN_RESEARCH
+#       description: Deep research and source gathering.
+- insert:
+    - id: dsh-agentarts-coordinator
+      name: '@agentarts/dsh-agentarts-coordinator'
+      config:
+        enabled: true
+        agents: []
+        requestTimeoutMs: 30000     # per HTTP request
+        delegateWaitMs: 15000       # how long a2a_delegate waits before returning the running task
+        pollIntervalMs: 1000        # GetTask interval while waiting
+        maxMessageChars: 20000      # one delegation brief
+        maxArtifactChars: 8000      # per artifact text, truncated
+        maxInFlight: 4              # concurrent remote calls per process
+        cardCacheMs: 300000         # agent-card cache; 0 disables caching

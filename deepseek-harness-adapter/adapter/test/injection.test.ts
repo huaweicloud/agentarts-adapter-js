@@ -97,6 +97,9 @@ describe('child env injection', () => {
       AGENTRUN_DATALAKE_ENDPOINT: 'https://datalake.example',
       AGENTRUN_DATALAKE_API_KEY: 'datalake-secret',
       MCP_OTHER_URL: 'https://other.example',
+      AGENTARTS_A2A_AGENTS: '[{"name":"worker","url":"https://worker.example"}]',
+      AGENTARTS_A2A_TOKEN_WORKER: 'a2a-secret',
+      AGENTARTS_PROTOCOL_TOKEN: 'protocol-secret',
       AGENTARTS_AGENTOPS_APM_TOKEN: 'apm-token',
       AGENTARTS_AGENTOPS_APM_EXPORTER_ENDPOINT: 'https://apm.example',
       AGENTARTS_AGENTOPS_AOM_ACCESS_CODE: 'aom-code',
@@ -148,6 +151,9 @@ describe('child env injection', () => {
     expect(env['MCP_GATEWAY_ID_URL']).toBe('https://mcp.example/mcp');
     expect(env['AGENTRUN_DSH_MCP_GATEWAY_ID_HEADERS']).toBe('{}');
     expect(env['AGENTRUN_DATALAKE_ENDPOINT']).toBe('https://datalake.example');
+    expect(env['AGENTARTS_A2A_AGENTS']).toBe('[{"name":"worker","url":"https://worker.example"}]');
+    expect(env['AGENTARTS_A2A_TOKEN_WORKER']).toBe('a2a-secret');
+    expect(env['AGENTARTS_PROTOCOL_TOKEN']).toBeUndefined();
     expect(env['agentarts_agentops_apm_token']).toBe('apm-token');
     expect(env['agentarts_agentops_apm_exporter_endpoint']).toBe('https://apm.example');
     expect(env['agentarts_agentops_aom_access_code']).toBe('aom-code');
@@ -211,6 +217,7 @@ describe('profile rendering', () => {
       '@agentarts/dsh-agentarts-memory',
       '@agentarts/dsh-skill-obs',
       '@agentarts/dsh-agentarts-tool-policy',
+      '@agentarts/dsh-agentarts-coordinator',
       '@agentarts/dsh-agentarts-browser',
       'agentarts-instrumentation-dsh',
     ]);
@@ -218,6 +225,9 @@ describe('profile rendering', () => {
       'file:./vendor/dsh-agentarts-memory',
     );
     expect(manifest.dependencies['@agentarts/dsh-skill-obs']).toBe('file:./vendor/dsh-skill-obs');
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-coordinator']).toBe(
+      'file:./vendor/dsh-agentarts-coordinator',
+    );
     expect(manifest.dependencies['@agentarts/dsh-agentarts-tool-policy']).toBe(
       'file:./vendor/dsh-agentarts-tool-policy',
     );
@@ -240,6 +250,11 @@ describe('profile rendering', () => {
     expect(
       existsSync(
         join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-tool-policy', 'index.js'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-coordinator', 'index.js'),
       ),
     ).toBe(true);
     expect(

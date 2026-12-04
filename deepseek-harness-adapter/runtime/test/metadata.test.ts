@@ -39,6 +39,19 @@ describe('managed harness configuration', () => {
         expect(config.acpEnv['UNRELATED_SECRET']).toBeUndefined()
     })
 
+    it('forwards the A2A coordinator allowlist and per-agent tokens to the child', () => {
+        const config = loadConfig({
+            PATH: 'bin',
+            AGENTARTS_A2A_AGENTS: '[{"name":"worker","url":"https://worker.example"}]',
+            AGENTARTS_A2A_TOKEN_WORKER: 'a2a-secret',
+            AGENTARTS_PROTOCOL_TOKEN: 'platform-only',
+        })
+        expect(config.acpEnv['AGENTARTS_A2A_AGENTS']).toBe('[{"name":"worker","url":"https://worker.example"}]')
+        expect(config.acpEnv['AGENTARTS_A2A_TOKEN_WORKER']).toBe('a2a-secret')
+        // The worker's own protocol token must not leak to the child.
+        expect(config.acpEnv['AGENTARTS_PROTOCOL_TOKEN']).toBeUndefined()
+    })
+
     it('accepts the UPPER_CASE adapter names and injects the plugin lower-case keys', () => {
         const config = loadConfig({
             PATH: 'bin',

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AgentArts A2A 协作",
+    "description": "把任务委派给已配置的 A2A Agent：列出下游、发起任务、轮询结果、取消长任务。白名单由部署配置，模型不能自选地址；零依赖，未配置任何 Agent 时完全不生效。",
+    "detail": "docs/DETAIL.md"
+  }
+}

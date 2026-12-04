@@ -1,5 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { BROWSER_CHILD_ENV_PATTERN, readInstrumentationChildEnv } from '@agentarts/harness-dsh-shared'
+import {
+    A2A_CHILD_ENV_PATTERN,
+    BROWSER_CHILD_ENV_PATTERN,
+    readInstrumentationChildEnv,
+} from '@agentarts/harness-dsh-shared'
 
 interface Metadata {
     system_prompt?: string
@@ -48,7 +52,10 @@ export function childEnvironment(env: NodeJS.ProcessEnv): Record<string, string>
         'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
         'NODE_TLS_REJECT_UNAUTHORIZED'])
     const filtered = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] =>
-        typeof entry[1] === 'string' && (names.has(entry[0].toUpperCase()) || BROWSER_CHILD_ENV_PATTERN.test(entry[0]))))
+        typeof entry[1] === 'string' &&
+        (names.has(entry[0].toUpperCase()) ||
+            BROWSER_CHILD_ENV_PATTERN.test(entry[0]) ||
+            A2A_CHILD_ENV_PATTERN.test(entry[0]))))
     // Observation keys go to the child with the plugin's canonical lower-case names.
     return { ...filtered, ...readInstrumentationChildEnv(env) }
 }

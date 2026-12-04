@@ -1,0 +1,43 @@
+{
+  "name": "@agentarts/dsh-agentarts-coordinator",
+  "version": "0.1.0",
+  "description": "A2A coordinator tools for DeepSeek Harness: delegate work to configured A2A agents, poll their tasks and cancel them. Zero dependencies, no build step; the adapter keeps publishing this Agent as an A2A worker.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "a2a",
+    "agent2agent",
+    "agentarts",
+    "coordinator"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

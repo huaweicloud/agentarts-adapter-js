@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AgentArts A2A coordinator",
+    "description": "Delegate work to configured A2A agents: list downstream agents, send a task, poll the result and cancel long-running work. The allowlist is deployment configuration, never model input; zero dependencies, inert until an agent is configured.",
+    "detail": "docs/DETAIL.md"
+  }
+}

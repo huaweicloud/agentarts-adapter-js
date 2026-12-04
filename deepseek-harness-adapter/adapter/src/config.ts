@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import {
+  A2A_CHILD_ENV_PATTERN,
   ADAPTER_ENV,
   AGENT_METADATA_ALIAS_ENV,
   AGENT_METADATA_ENV,
@@ -390,7 +391,8 @@ export function buildChildEnv(
       value !== undefined &&
       (DATALAKE_CHILD_ENV_PATTERN.test(key) ||
         MCP_URL_ENV_PATTERN.test(key) ||
-        BROWSER_CHILD_ENV_PATTERN.test(key))
+        BROWSER_CHILD_ENV_PATTERN.test(key) ||
+        A2A_CHILD_ENV_PATTERN.test(key))
     ) {
       env[key] = value;
     }

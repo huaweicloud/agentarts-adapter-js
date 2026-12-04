@@ -47,6 +47,9 @@ export const DATALAKE_CHILD_ENV_PATTERN = /^AGENTRUN_DATALAKE_[A-Z0-9_]+$/;
 /** Per-upstream MCP endpoint convention named by the architecture. */
 export const MCP_URL_ENV_PATTERN = /^MCP_[A-Z0-9_]+_URL$/;
 
+/** A2A coordinator allowlist and per-agent bearer tokens, consumed inside the DSH process. */
+export const A2A_CHILD_ENV_PATTERN = /^AGENTARTS_A2A_[A-Z0-9_]+$/;
+
 /**
  * AgentArts browser sandbox coordinates consumed inside the DSH process by the
  * `@agentarts/dsh-agentarts-browser` bundle: the plugin's own

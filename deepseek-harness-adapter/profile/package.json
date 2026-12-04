@@ -5,6 +5,7 @@
     "@agentarts/dsh-agentarts-memory": "file:./vendor/dsh-agentarts-memory",
     "@agentarts/dsh-skill-obs": "file:./vendor/dsh-skill-obs",
     "@agentarts/dsh-agentarts-tool-policy": "file:./vendor/dsh-agentarts-tool-policy",
+    "@agentarts/dsh-agentarts-coordinator": "file:./vendor/dsh-agentarts-coordinator",
     "@agentarts/dsh-agentarts-browser": "file:./vendor/dsh-agentarts-browser",
     "agentarts-instrumentation-dsh": "file:./vendor/agentarts-instrumentation-dsh",
     "@agentarts/dsh-agentarts-assistant-stream": "file:./vendor/dsh-agentarts-assistant-stream",
@@ -24,6 +25,7 @@
         "@agentarts/dsh-agentarts-memory",
         "@agentarts/dsh-skill-obs",
         "@agentarts/dsh-agentarts-tool-policy",
+        "@agentarts/dsh-agentarts-coordinator",
         "@agentarts/dsh-agentarts-browser",
         "agentarts-instrumentation-dsh"
       ]

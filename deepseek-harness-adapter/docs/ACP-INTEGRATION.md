@@ -140,6 +140,7 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 | 插件 | 职责 | 挂载方式 |
 |---|---|---|
 | `@agentarts/dsh-agentarts-memory` | 记忆召回（`huawei_memory_search` 查长期记忆）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
+| `@agentarts/dsh-agentarts-coordinator` | A2A 客户端：`a2a_agents` / `a2a_delegate` / `a2a_task` / `a2a_cancel`，只调用部署配置的下游 Agent | acp profile bundles + vendor；`agents` 白名单与 `AGENTARTS_A2A_*`（含 per-agent token）经子进程环境转发；未配置 Agent 时不注册任何工具 |
 | `@agentarts/dsh-skill-obs` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
 | `@agentarts/dsh-agentarts-browser` | 驱动 AgentArts 浏览器沙箱（`agentarts_browser`）并管理资源/profile（`agentarts_browser_admin`） | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；env 经 `BROWSER_CHILD_ENV_PATTERN` 白名单透传，配了 `DSH_AGENTARTS_BROWSER_NAME` 才激活 |
 | `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + vendor；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |
