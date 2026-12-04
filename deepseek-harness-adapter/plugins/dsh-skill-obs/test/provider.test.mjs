@@ -116,6 +116,24 @@ test('get reuses a valid SFS cache without downloading', async (t) => {
   assert.equal(skill.content, 'Cached body')
 })
 
+test('forceRefresh=true bypasses a valid skills_config cache and replaces its content', async (t) => {
+  let fetches = 0
+  const { config, provider } = fixture(t, {
+    fetchImpl: async () => {
+      fetches += 1
+      return response(makeZip())
+    },
+  })
+  config.forceRefresh = true
+  writeCachedSkill(config, { format: 1, id: 'id-json', name: 'json-processor', version: 'v1' })
+  const [candidate] = await provider.list()
+  const skill = await provider.get(candidate)
+  assert.equal(fetches, 1)
+  assert.equal(skill.content, '# json-processor')
+  assert.equal(skill.description, 'Package JSON description')
+  assert.doesNotMatch(readFileSync(join(config.mountDir, 'json-processor', 'SKILL.md'), 'utf8'), /Cached body/)
+})
+
 for (const [label, marker] of [
   ['an identity marker is missing', undefined],
   ['the cached id differs', { format: 1, id: 'another-id', name: 'json-processor', version: 'v1' }],

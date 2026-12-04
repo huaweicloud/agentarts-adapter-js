@@ -241,3 +241,27 @@ test('prepareOne removes a partial archive after an OBS failure', async () => {
     rmSync(mountDir, { recursive: true, force: true })
   }
 })
+
+test('forceRefresh=true downloads and replaces a valid legacy cache', async () => {
+  const mountDir = mkdtempSync(join(tmpdir(), 'skill-obs-'))
+  try {
+    const target = join(mountDir, 'json-processor')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'SKILL.md'), '---\nname: json-processor\ndescription: Old cache\n---\n\nOld cached body\n')
+    let fetches = 0
+    const summary = await prepareAll(configFor('https://obs.test', mountDir, 'id-1:json-processor:v1'), {
+      fetchImpl: async () => {
+        fetches += 1
+        return new Response(Buffer.from(makeZip()))
+      },
+    })
+    assert.equal(fetches, 1)
+    assert.equal(summary.items[0].ok, true)
+    assert.notEqual(summary.items[0].cached, true)
+    const refreshed = readFileSync(join(target, 'SKILL.md'), 'utf8')
+    assert.match(refreshed, /# JSON Processor/)
+    assert.doesNotMatch(refreshed, /Old cached body/)
+  } finally {
+    rmSync(mountDir, { recursive: true, force: true })
+  }
+})

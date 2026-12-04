@@ -152,7 +152,7 @@ export async function prepareOne(config, ref, options = {}) {
   let stagingRoot
   try {
     throwIfAborted(options.signal)
-    if (hasValidCache(targetDir, ref)) {
+    if (config.forceRefresh !== true && hasValidCache(targetDir, ref)) {
       return { id: ref.id, name: ref.name, ok: true, dir: targetDir, fixed: [], cached: true }
     }
     assertDownloadConfigured(config)
