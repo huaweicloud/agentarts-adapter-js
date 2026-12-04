@@ -308,6 +308,7 @@ describe('profile rendering', () => {
     expect(rendered.renderedPatch).toContain('model: "test-model"');
     expect(rendered.renderedPatch).toContain('api: openai-completions');
     expect(rendered.expected).toContainEqual({ id: 'dsh-agentarts-memory', disabled: false });
+    expect(rendered.expected).toContainEqual({ id: 'tool-ask-user', disabled: false });
     expect(rendered.expected).toContainEqual({
       id: 'agentarts-instrumentation-dsh',
       disabled: false,
@@ -321,8 +322,13 @@ describe('profile rendering', () => {
       'workflow-ptc',
       'tool-workflow',
     ]);
-    // ACP 下 MCP 通过 session/new 的 mcpServers 传入，不再渲染 dsh-mcp-client 行。
-    expect(rows.some((row) => Array.isArray(row['insert']))).toBe(false);
+    // ACP 下 MCP 通过 session/new 的 mcpServers 传入，不再渲染 dsh-mcp-client 行；
+    // 唯一的 insert 是补挂的 ask_user_question 工具。
+    const inserted = rows.flatMap((row) =>
+      Array.isArray(row['insert']) ? (row['insert'] as Array<Record<string, unknown>>) : [],
+    );
+    expect(inserted.map((row) => row['id'])).toEqual(['tool-ask-user']);
+    expect(inserted[0]?.['name']).toBe('@deepseek-ai/dsh-tool-ask-user');
     expect(rendered.renderedPatch).not.toContain('dsh-mcp-client');
   });
 });

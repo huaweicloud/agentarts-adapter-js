@@ -69,6 +69,8 @@ export function renderPatch(
     },
     // The pi-ai route config is composed from several defaults; verify presence only.
     { id: 'llm-pi-ai', disabled: false },
+    // Mounted by this profile patch: the acp app bundle omits the interactive tool.
+    { id: 'tool-ask-user', disabled: false },
     // The observation bundle is always mounted; it self-disables without otel config.
     { id: 'agentarts-instrumentation-dsh', disabled: false },
   ];

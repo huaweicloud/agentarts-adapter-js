@@ -19,3 +19,11 @@
 {{SKILL_ROW}}
 
 {{MCP_SERVERS}}
+
+# ask_user_question: the acp app bundle is automation-only and omits the
+# interactive tool, so a hosted ACP agent could not ask a blocking question at
+# all. Mount the tool here; answering still depends on a user-questions
+# answerer supplied by the caller (multi-turn client or a Host plugin).
+- insert:
+    - id: tool-ask-user
+      name: '@deepseek-ai/dsh-tool-ask-user'
