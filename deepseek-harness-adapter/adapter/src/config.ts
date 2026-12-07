@@ -359,6 +359,25 @@ function mcpUrlKey(serverName: string): string {
   return `MCP_${serverName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}_URL`;
 }
 
+/**
+ * 知识库子进程的 Bearer token。
+ *
+ * 显式的 `DSH_KB_API_TOKEN` 优先；否则回退到 AgentArts 平台密钥
+ * （`HUAWEICLOUD_SDK_MEMORY_API_KEY`）——知识库控制面与记忆数据面都是
+ * AgentArts API，平台签发的密钥可同时使用；平台不通用时显式设置
+ * `DSH_KB_API_TOKEN` 即可覆盖该回退。
+ */
+export function resolveKbApiToken(
+  env: Record<string, string | undefined>,
+  platformApiKey?: string,
+): string | undefined {
+  const explicit = env['DSH_KB_API_TOKEN'];
+  if (typeof explicit === 'string' && explicit.trim() !== '') return explicit.trim();
+  const fallback = platformApiKey ?? env['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
+  if (typeof fallback === 'string' && fallback.trim() !== '') return fallback.trim();
+  return undefined;
+}
+
 /** Per-upstream secret header JSON consumed by the rendered !!js patch expression. */
 export function mcpHeadersEnvName(serverName: string): string {
   return `AGENTRUN_DSH_MCP_${serverName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}_HEADERS`;
@@ -390,7 +409,8 @@ export function buildChildEnv(
       value !== undefined &&
       (DATALAKE_CHILD_ENV_PATTERN.test(key) ||
         MCP_URL_ENV_PATTERN.test(key) ||
-        BROWSER_CHILD_ENV_PATTERN.test(key))
+        BROWSER_CHILD_ENV_PATTERN.test(key) ||
+        key.startsWith('DSH_KB_'))
     ) {
       env[key] = value;
     }
@@ -409,6 +429,12 @@ export function buildChildEnv(
     env[MODEL_ENV.apiKey] = modelApiKey;
   }
   if (config.model.baseUrl !== undefined) env[MODEL_ENV.baseUrl] = config.model.baseUrl;
+  // The AgentArts platform key is resolved independently of whether the memory
+  // plugin is configured: it is also the knowledge base token fallback.
+  const memoryApiKey =
+    credentials?.memoryApiKey ??
+    config.memory?.apiKey ??
+    parentEnv['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
   if (config.memory !== undefined) {
     env['AGENTARTS_MEMORY_SPACE_ID'] = config.memory.spaceId;
     const actorId = parentEnv['AGENTARTS_MEMORY_USER_ID'] || config.memory.actorId;
@@ -416,10 +442,6 @@ export function buildChildEnv(
     if (config.memory.endpoint !== undefined) {
       env['AGENTARTS_MEMORY_DATA_ENDPOINT'] = config.memory.endpoint;
     }
-    const memoryApiKey =
-      credentials?.memoryApiKey ??
-      config.memory.apiKey ??
-      parentEnv['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
     if (memoryApiKey !== undefined) env['HUAWEICLOUD_SDK_MEMORY_API_KEY'] = memoryApiKey;
     env['HUAWEICLOUD_SDK_REGION'] =
       parentEnv['HUAWEICLOUD_SDK_REGION'] ??
@@ -427,6 +449,11 @@ export function buildChildEnv(
       parentEnv['OS_REGION_NAME'] ??
       'cn-southwest-2';
   }
+  // dsh-agentarts-knowledge-base 的 token：显式的 DSH_KB_API_TOKEN 优先，否则回退到
+  // AgentArts 平台密钥。平台密钥独立于记忆插件是否启用解析，因此只启用知识库的
+  // 部署同样能拿到 token。
+  const kbApiToken = resolveKbApiToken(env, memoryApiKey);
+  if (kbApiToken !== undefined) env['DSH_KB_API_TOKEN'] = kbApiToken;
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
   env['agent_metadata'] = JSON.stringify(config.metadata);
   for (const key of [

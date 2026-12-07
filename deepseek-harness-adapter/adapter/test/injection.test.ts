@@ -174,6 +174,45 @@ describe('child env injection', () => {
     expect(env['AGENTARTS_MEMORY_SPACE_ID']).toBeUndefined();
     expect(env['AGENTARTS_MEMORY_DATA_ENDPOINT']).toBeUndefined();
   });
+  it('passes the knowledge base configuration to the child', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, {
+      DSH_KB_BASE_URL: 'https://kb.example',
+      DSH_KB_KNOWLEDGE_BASE_ID: 'kb-1',
+      DSH_KB_TOP_K: '8',
+      DSH_KB_ENABLED: 'false',
+    });
+    expect(env['DSH_KB_BASE_URL']).toBe('https://kb.example');
+    expect(env['DSH_KB_KNOWLEDGE_BASE_ID']).toBe('kb-1');
+    expect(env['DSH_KB_TOP_K']).toBe('8');
+    expect(env['DSH_KB_ENABLED']).toBe('false');
+  });
+  it('falls back to the AgentArts platform key for the knowledge base token', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, {
+      DSH_KB_BASE_URL: 'https://kb.example',
+      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
+    });
+    expect(env['DSH_KB_API_TOKEN']).toBe('memory-secret');
+  });
+  it('falls back to the platform key without the memory plugin configured', () => {
+    const config = loadAdapterConfig({
+      env: {},
+      argv: { metadata: '{"agent_metadata":{"model_config":{"name":"m","api_key":"inline"}}}' },
+    });
+    const env = buildChildEnv(config, {
+      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
+    });
+    expect(env['DSH_KB_API_TOKEN']).toBe('platform-key');
+  });
+  it('keeps an explicit knowledge base token over the platform key fallback', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, {
+      DSH_KB_API_TOKEN: 'explicit-token',
+      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
+    });
+    expect(env['DSH_KB_API_TOKEN']).toBe('explicit-token');
+  });
 });
 
 describe('profile rendering', () => {
@@ -212,6 +251,7 @@ describe('profile rendering', () => {
       '@agentarts/dsh-skill-obs',
       '@agentarts/dsh-agentarts-tool-policy',
       '@agentarts/dsh-agentarts-browser',
+      '@agentarts/dsh-agentarts-knowledge-base',
       'agentarts-instrumentation-dsh',
     ]);
     expect(manifest.dependencies['@agentarts/dsh-agentarts-memory']).toBe(
@@ -223,6 +263,9 @@ describe('profile rendering', () => {
     );
     expect(manifest.dependencies['@agentarts/dsh-agentarts-browser']).toBe(
       'file:./vendor/dsh-agentarts-browser',
+    );
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-knowledge-base']).toBe(
+      'file:./vendor/dsh-agentarts-knowledge-base',
     );
     expect(manifest.dependencies['agentarts-instrumentation-dsh']).toBe(
       'file:./vendor/agentarts-instrumentation-dsh',
@@ -256,6 +299,17 @@ describe('profile rendering', () => {
           'dsh-agentarts-browser',
           'src',
           'session-manager.js',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(
+          rendered.profileDir,
+          'node_modules',
+          '@agentarts',
+          'dsh-agentarts-knowledge-base',
+          'index.js',
         ),
       ),
     ).toBe(true);
@@ -308,6 +362,7 @@ describe('profile rendering', () => {
     expect(rendered.renderedPatch).toContain('model: "test-model"');
     expect(rendered.renderedPatch).toContain('api: openai-completions');
     expect(rendered.expected).toContainEqual({ id: 'dsh-agentarts-memory', disabled: false });
+    expect(rendered.expected).toContainEqual({ id: 'dsh-agentarts-knowledge-base', disabled: false });
     expect(rendered.expected).toContainEqual({
       id: 'agentarts-instrumentation-dsh',
       disabled: false,

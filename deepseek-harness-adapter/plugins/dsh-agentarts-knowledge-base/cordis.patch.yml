@@ -1,0 +1,37 @@
+# dsh-agentarts-knowledge-base bundle layer.
+#
+# Deployment coordinates come from the environment, not from this row:
+#   DSH_KB_BASE_URL              (required)
+#   DSH_KB_KNOWLEDGE_BASE_ID     (required)
+#   DSH_KB_API_TOKEN             (required)
+#   DSH_KB_ENABLED               (optional; true/false)
+#   DSH_KB_TIMEOUT_MS            (optional; positive integer, default 15000)
+#   DSH_KB_TOP_K                 (optional; positive integer, default 5)
+#   DSH_KB_MIN_SCORE             (optional; 0-1 float, default 0.5)
+#   DSH_KB_RERANK                (optional; true/false, default false)
+#   DSH_KB_INJECT_PROMPT_GUIDANCE (optional; true/false, default true)
+#
+# The corresponding keys below are fallbacks for local runs without env exports.
+# The runtime config file ($DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json)
+# wins over this row, and the environment wins over both.
+#
+# Inserts one Host plugin row. The master switch can turn the plugin off
+# completely without uninstalling it:
+#
+#   enabled: false          -> the whole plugin is inert (no tools, no hooks)
+#
+# You can also flip the single row off in Plugins instead of editing this file.
+- insert:
+    - id: dsh-agentarts-knowledge-base
+      name: '@agentarts/dsh-agentarts-knowledge-base'
+      config:
+        enabled: true                   # fallback: $DSH_KB_ENABLED
+        baseUrl: ''                     # fallback: $DSH_KB_BASE_URL
+        knowledgeBaseId: ''             # fallback: $DSH_KB_KNOWLEDGE_BASE_ID
+        apiToken: ''                    # fallback: $DSH_KB_API_TOKEN
+        timeoutMs: 15000                # fallback: $DSH_KB_TIMEOUT_MS
+        defaults:
+          topK: 5                       # fallback: $DSH_KB_TOP_K
+          minScore: 0.5                 # fallback: $DSH_KB_MIN_SCORE
+          rerank: false                 # fallback: $DSH_KB_RERANK
+        injectPromptGuidance: true      # fallback: $DSH_KB_INJECT_PROMPT_GUIDANCE

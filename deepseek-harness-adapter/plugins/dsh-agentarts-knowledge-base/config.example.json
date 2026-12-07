@@ -1,0 +1,54 @@
+// 知识库检索插件运行配置模板（JSONC，支持 // 注释）。
+// 运行时读取 $DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json
+// （DSH_HOME 未设置时为 ~/.dsh/plugins/dsh-agentarts-knowledge-base/config.json）。
+//
+// 配置优先级：环境变量 > 本文件 > bundle patch 行 > 内置默认值。
+// 环境变量清单（设置后覆盖本文件同名字段）：
+//   DSH_KB_ENABLED               — 总开关（true/false）
+//   DSH_KB_BASE_URL              — AgentArts OpenAPI 基础 URL
+//   DSH_KB_KNOWLEDGE_BASE_ID     — 知识库 ID
+//   DSH_KB_API_TOKEN             — IAM Bearer Token
+//   DSH_KB_TIMEOUT_MS            — 请求超时（毫秒，正整数）
+//   DSH_KB_TOP_K                 — 返回前 K 个结果（正整数）
+//   DSH_KB_MIN_SCORE             — 最小相似度阈值（0-1 浮点数）
+//   DSH_KB_RERANK                — 是否开启重排序（true/false）
+//   DSH_KB_INJECT_PROMPT_GUIDANCE — 是否注入系统提示引导（true/false）
+{
+  "enabled": true,
+
+  // ── AgentArts OpenAPI 配置 ──
+  // 知识库检索接口的基础 URL（不含路径部分）
+  // 环境变量: DSH_KB_BASE_URL
+  // 示例: https://agentarts.cn-north-4.myhuaweicloud.com
+  "baseUrl": "",
+
+  // 知识库 ID（路径参数 knowledge_base_id，必填）
+  // 环境变量: DSH_KB_KNOWLEDGE_BASE_ID
+  "knowledgeBaseId": "",
+
+  // IAM 认证 Token（Bearer token，用于鉴权）
+  // 环境变量: DSH_KB_API_TOKEN（环境变量优先）
+  "apiToken": "",
+
+  // 请求超时（毫秒），默认 15000
+  // 环境变量: DSH_KB_TIMEOUT_MS
+  "timeoutMs": 15000,
+
+  // ── 检索默认参数 ──
+  "defaults": {
+    // 返回相似度最高的前 K 个结果（1-1000），默认 5
+    // 环境变量: DSH_KB_TOP_K
+    "topK": 5,
+    // 最小相似度分数阈值（0-1），低于该阈值的结果不返回，默认 0.5
+    // 环境变量: DSH_KB_MIN_SCORE
+    "minScore": 0.5,
+    // 是否开启重排序（二次排序提升相关性），默认 false
+    // 环境变量: DSH_KB_RERANK
+    "rerank": false
+  },
+
+  // ── 系统提示注入 ──
+  // 是否在 system prompt 中注入知识库使用引导（告知模型何时调用工具）
+  // 环境变量: DSH_KB_INJECT_PROMPT_GUIDANCE
+  "injectPromptGuidance": true
+}

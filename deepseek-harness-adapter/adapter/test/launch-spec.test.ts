@@ -90,4 +90,30 @@ describe('buildLaunchSpec', () => {
         delete process.env.AGENTARTS_AGENTOPS_APM_EXPORTER_ENDPOINT
         delete process.env.AGENT_DOMAIN_ID
     })
+
+    it('知识库变量按前缀透传，未显式导出 token 时回退到 AgentArts 平台密钥', () => {
+        const saved = {
+            baseUrl: process.env.DSH_KB_BASE_URL,
+            token: process.env.DSH_KB_API_TOKEN,
+            platformKey: process.env.HUAWEICLOUD_SDK_MEMORY_API_KEY,
+        }
+        process.env.DSH_KB_BASE_URL = 'https://kb.example'
+        delete process.env.DSH_KB_API_TOKEN
+        process.env.HUAWEICLOUD_SDK_MEMORY_API_KEY = 'platform-key'
+        try {
+            const spec = buildLaunchSpec(
+                { sessionId: 's', prompt: 'p', eventId: 'e', attempt: 1 }, '')
+            expect(spec.env.DSH_KB_BASE_URL).toBe('https://kb.example')
+            expect(spec.env.DSH_KB_API_TOKEN).toBe('platform-key')
+            // 平台密钥本身不在白名单里，只有派生的知识库 token 进子进程
+            expect(spec.env.HUAWEICLOUD_SDK_MEMORY_API_KEY).toBeUndefined()
+        } finally {
+            if (saved.baseUrl === undefined) delete process.env.DSH_KB_BASE_URL
+            else process.env.DSH_KB_BASE_URL = saved.baseUrl
+            if (saved.token === undefined) delete process.env.DSH_KB_API_TOKEN
+            else process.env.DSH_KB_API_TOKEN = saved.token
+            if (saved.platformKey === undefined) delete process.env.HUAWEICLOUD_SDK_MEMORY_API_KEY
+            else process.env.HUAWEICLOUD_SDK_MEMORY_API_KEY = saved.platformKey
+        }
+    })
 })

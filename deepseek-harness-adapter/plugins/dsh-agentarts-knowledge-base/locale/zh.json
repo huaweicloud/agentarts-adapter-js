@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "知识库检索",
+    "description": "注册 knowledge_query 工具，模型按需检索华为云 AgentArts 知识库。支持自然语言查询、相似度过滤、重排序。运行配置在 $DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json，需填写 baseUrl、knowledgeBaseId 和 apiToken。关闭本插件即停止所有知识库请求，不影响 DSH 会话。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Knowledge base search",
+    "description": "Registers a knowledge_query tool so the model can search your Huawei Cloud AgentArts knowledge base on demand. Supports natural language queries, similarity filtering, and reranking. Runtime config lives in $DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json — set baseUrl, knowledgeBaseId, and apiToken. Disabling this plugin stops all knowledge base requests; DSH sessions are unaffected.",
+    "detail": "docs/DETAIL.md"
+  }
+}
