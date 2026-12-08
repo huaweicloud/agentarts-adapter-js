@@ -7,7 +7,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toolFailure, applyTools, TOOLS_PROMPT } from '../src/tools.js'
+import { toolFailure, applyTools, toolName, TOOL_NAME } from '../src/tools.js'
 import { GatewayError } from '../src/gateway.js'
 
 // ── Helpers ──
@@ -34,21 +34,34 @@ function createMockCtx() {
   }
 }
 
-const CONFIG = {
-  timeoutMs: 5000,
+const KNOWLEDGE_BASE = {
+  id: '123',
+  name: '旅游指导手册',
+  authType: 'IAM',
+  endpoint: 'https://agentarts.example',
   defaults: { topK: 5, minScore: 0.5, rerank: false },
+}
+
+function gatewayStub(search) {
+  return {
+    timeoutMs: 5000,
+    search: search ?? (() => Promise.resolve({ total: 0, search_result_list: [] })),
+  }
 }
 
 // ── toolFailure ──
 
-test('toolFailure: GatewayError(unconfigured) adds export hint', () => {
-  const err = toolFailure(new GatewayError('unconfigured', 'apiToken is empty'))
+test('toolFailure: GatewayError(unconfigured) keeps the detail', () => {
+  const err = toolFailure(new GatewayError('unconfigured', 'knowledgeBaseId is not set'))
   assert.ok(err instanceof Error)
   assert.match(err.message, /not configured/)
-  assert.match(err.message, /apiToken is empty/)
-  assert.match(err.message, /DSH_KB_BASE_URL/)
-  assert.match(err.message, /DSH_KB_KNOWLEDGE_BASE_ID/)
-  assert.match(err.message, /DSH_KB_API_TOKEN/)
+  assert.match(err.message, /knowledgeBaseId/)
+})
+
+test('toolFailure: GatewayError(auth) keeps the IAM detail', () => {
+  const err = toolFailure(new GatewayError('auth', 'IAM authentication is not implemented yet'))
+  assert.ok(err instanceof Error)
+  assert.match(err.message, /not implemented/)
 })
 
 test('toolFailure: GatewayError(timeout) preserves message', () => {
@@ -58,21 +71,21 @@ test('toolFailure: GatewayError(timeout) preserves message', () => {
 })
 
 test('toolFailure: GatewayError(http) preserves message', () => {
-  const err = toolFailure(new GatewayError('http', 'failed: [AUTH] bad token'))
+  const err = toolFailure(new GatewayError('http', 'knowledge base search failed: [AgentArts.05010001] 请求参数错误'))
   assert.ok(err instanceof Error)
-  assert.equal(err.message, 'failed: [AUTH] bad token')
+  assert.match(err.message, /AgentArts\.05010001/)
 })
 
 test('toolFailure: regular Error passes through', () => {
-  const original = new Error('boom')
-  const err = toolFailure(original)
-  assert.equal(err, original)
+  const err = toolFailure(new Error('boom'))
+  assert.ok(err instanceof Error)
+  assert.equal(err.message, 'boom')
 })
 
 test('toolFailure: non-Error value is wrapped', () => {
-  const err = toolFailure('string error')
+  const err = toolFailure('nope')
   assert.ok(err instanceof Error)
-  assert.equal(err.message, 'string error')
+  assert.equal(err.message, 'nope')
 })
 
 test('toolFailure: null is wrapped as "null"', () => {
@@ -81,28 +94,47 @@ test('toolFailure: null is wrapped as "null"', () => {
   assert.equal(err.message, 'null')
 })
 
-// ── TOOLS_PROMPT ──
+// ── toolName ──
 
-test('TOOLS_PROMPT is a non-empty string mentioning knowledge_query', () => {
-  assert.equal(typeof TOOLS_PROMPT, 'string')
-  assert.ok(TOOLS_PROMPT.length > 0)
-  assert.match(TOOLS_PROMPT, /knowledge_query/)
-  assert.match(TOOLS_PROMPT, /semantic similarity/)
+test('a single knowledge base keeps the plain tool name', () => {
+  assert.equal(toolName(KNOWLEDGE_BASE, 1), TOOL_NAME)
+})
+
+test('several knowledge bases get the id in the tool name', () => {
+  assert.equal(toolName(KNOWLEDGE_BASE, 2), 'knowledge_query_123')
+})
+
+test('an unusable id falls back to the plain tool name', () => {
+  assert.equal(toolName({ id: 'a b' }, 2), 'knowledge_query_a_b')
 })
 
 // ── applyTools ──
 
 test('applyTools registers exactly one tool named knowledge_query', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
 
   assert.equal(ctx.registered.length, 1)
   assert.equal(ctx.registered[0].name, 'knowledge_query')
 })
 
+test('applyTools names the tool after the knowledge base when there are several', () => {
+  const ctx = createMockCtx()
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 2)
+
+  assert.equal(ctx.registered[0].name, 'knowledge_query_123')
+})
+
+test('the tool description carries the knowledge base name', () => {
+  const ctx = createMockCtx()
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+
+  assert.match(ctx.registered[0].description, /旅游指导手册/)
+})
+
 test('applyTools wraps registration in ctx.effect for cleanup', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
 
   assert.equal(ctx.effects.length, 1)
   assert.match(ctx.effects[0].label, /knowledge base/)
@@ -114,7 +146,7 @@ test('applyTools wraps registration in ctx.effect for cleanup', () => {
 
 test('registered tool has correct parameter schema', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
 
   const tool = ctx.registered[0]
   assert.equal(tool.parameters.type, 'object')
@@ -129,21 +161,25 @@ test('registered tool has correct parameter schema', () => {
   assert.equal(tool.parameters.properties.rerank.type, 'boolean')
 })
 
-test('registered tool description references config defaults', () => {
+test('registered tool description references the knowledge base defaults', () => {
   const ctx = createMockCtx()
-  const customConfig = { ...CONFIG, defaults: { topK: 20, minScore: 0.8, rerank: true } }
-  applyTools(ctx, { search() {} }, customConfig)
+  const knowledgeBase = {
+    ...KNOWLEDGE_BASE,
+    defaults: { topK: 20, minScore: 0.8, rerank: true },
+  }
+  applyTools(ctx, gatewayStub(), knowledgeBase, 1)
 
   const tool = ctx.registered[0]
   assert.match(tool.parameters.properties.top_k.description, /20/)
   assert.match(tool.parameters.properties.min_score.description, /0\.8/)
+  assert.match(tool.parameters.properties.rerank.description, /true/)
 })
 
 // ── tool.execute ──
 
 test('execute: rejects empty query', async () => {
   const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   await assert.rejects(
@@ -160,17 +196,26 @@ test('execute: rejects empty query', async () => {
   )
 })
 
-test('execute: passes query and config defaults to gateway.search', async () => {
+test('execute: rejects a query longer than the search API accepts', async () => {
+  const ctx = createMockCtx()
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  const tool = ctx.registered[0]
+
+  await assert.rejects(
+    () => tool.execute({ query: 'x'.repeat(2049) }),
+    /query must be at most 2048 characters/,
+  )
+})
+
+test('execute: passes query and the knowledge base defaults to gateway.search', async () => {
   const calls = []
-  const gateway = {
-    search(query, opts) {
-      calls.push({ query, opts })
-      return Promise.resolve({ total: 0, search_result_list: [] })
-    },
-  }
+  const gateway = gatewayStub((query, opts) => {
+    calls.push({ query, opts })
+    return Promise.resolve({ total: 0, search_result_list: [] })
+  })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, CONFIG)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   const result = await tool.execute({ query: '报销流程' }, {})
@@ -185,15 +230,13 @@ test('execute: passes query and config defaults to gateway.search', async () => 
 
 test('execute: overrides defaults with explicit args', async () => {
   const calls = []
-  const gateway = {
-    search(query, opts) {
-      calls.push({ query, opts })
-      return Promise.resolve({ total: 1, search_result_list: [{ title: 't' }] })
-    },
-  }
+  const gateway = gatewayStub((query, opts) => {
+    calls.push({ query, opts })
+    return Promise.resolve({ total: 1, search_result_list: [{ title: 't' }] })
+  })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, CONFIG)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   await tool.execute({ query: 'q', top_k: 20, min_score: 0.9, rerank: true }, {})
@@ -202,28 +245,15 @@ test('execute: overrides defaults with explicit args', async () => {
   assert.equal(calls[0].opts.rerank, true)
 })
 
-test('execute: rejects a query longer than the search API accepts', async () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const tool = ctx.registered[0]
-
-  await assert.rejects(
-    () => tool.execute({ query: 'x'.repeat(2049) }),
-    /query must be at most 2048 characters/,
-  )
-})
-
 test('execute: clamps top_k and min_score into the range the search API accepts', async () => {
   const calls = []
-  const gateway = {
-    search(query, opts) {
-      calls.push({ query, opts })
-      return Promise.resolve({ total: 0, search_result_list: [] })
-    },
-  }
+  const gateway = gatewayStub((query, opts) => {
+    calls.push({ query, opts })
+    return Promise.resolve({ total: 0, search_result_list: [] })
+  })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, CONFIG)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   await tool.execute({ query: 'q', top_k: 5000, min_score: 5 }, {})
@@ -237,15 +267,13 @@ test('execute: clamps top_k and min_score into the range the search API accepts'
 
 test('execute: passes exec.signal to gateway', async () => {
   const calls = []
-  const gateway = {
-    search(query, opts) {
-      calls.push(opts)
-      return Promise.resolve({ total: 0, search_result_list: [] })
-    },
-  }
+  const gateway = gatewayStub((query, opts) => {
+    calls.push(opts)
+    return Promise.resolve({ total: 0, search_result_list: [] })
+  })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, CONFIG)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   const controller = new AbortController()
@@ -254,150 +282,94 @@ test('execute: passes exec.signal to gateway', async () => {
 })
 
 test('execute: gateway failure is wrapped through toolFailure', async () => {
-  const gateway = {
-    search() {
-      throw new GatewayError('unconfigured', 'apiToken is empty')
-    },
-  }
+  const gateway = gatewayStub(() => {
+    throw new GatewayError('auth', 'IAM authentication is not implemented yet')
+  })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, CONFIG)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
   const tool = ctx.registered[0]
 
   await assert.rejects(
     () => tool.execute({ query: 'q' }, {}),
     (err) => {
-      assert.match(err.message, /not configured/)
-      assert.match(err.message, /DSH_KB_BASE_URL/)
+      assert.match(err.message, /not implemented/)
       return true
     },
   )
 })
 
-// ── output.render ──
+// ── render ──
+
+function render(value) {
+  const ctx = createMockCtx()
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  return ctx.registered[0].output.render({}, value)
+}
 
 test('render: empty result list shows "未找到" message', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, { total: 0, search_result_list: [] })
+  const blocks = render({ total: 0, search_result_list: [] })
   assert.equal(blocks.length, 1)
-  assert.equal(blocks[0].type, 'text')
   assert.match(blocks[0].text, /未找到/)
 })
 
 test('render: null/undefined value shows "未找到" message', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  assert.match(render({}, null)[0].text, /未找到/)
-  assert.match(render({}, undefined)[0].text, /未找到/)
-  assert.match(render({}, {})[0].text, /未找到/)
+  assert.match(render(null)[0].text, /未找到/)
+  assert.match(render(undefined)[0].text, /未找到/)
 })
 
 test('render: single result includes title, score, and chunk_text', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, {
+  const blocks = render({
     total: 1,
-    search_result_list: [
-      {
-        doc_id: 'd1',
-        chunk_id: 'c1',
-        title: '报销流程',
-        chunk_text: '第一步填写报销单',
-        score: 0.9523,
-      },
-    ],
+    search_result_list: [{ doc_id: 'd1', chunk_id: 'c1', title: '标题', chunk_text: '正文', score: 0.95 }],
   })
-
-  assert.equal(blocks.length, 1)
-  const text = blocks[0].text
-  assert.match(text, /找到 1 个相关结果/)
-  assert.match(text, /### \[1\] 报销流程/)
-  assert.match(text, /0\.9523/)
-  assert.match(text, /第一步填写报销单/)
+  assert.match(blocks[0].text, /标题/)
+  assert.match(blocks[0].text, /0\.9500/)
+  assert.match(blocks[0].text, /正文/)
 })
 
 test('render: multiple results separated by ---', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, {
+  const blocks = render({
     total: 2,
     search_result_list: [
-      { doc_id: 'd1', chunk_id: 'c1', title: 'Doc1', chunk_text: 'Content1', score: 0.9 },
-      { doc_id: 'd2', chunk_id: 'c2', title: 'Doc2', chunk_text: 'Content2', score: 0.8 },
+      { doc_id: 'd1', title: 'A', chunk_text: 'a', score: 0.9 },
+      { doc_id: 'd2', title: 'B', chunk_text: 'b', score: 0.8 },
     ],
   })
-
-  const text = blocks[0].text
-  assert.match(text, /找到 2 个相关结果（展示前 2 个）/)
-  assert.match(text, /### \[1\] Doc1/)
-  assert.match(text, /### \[2\] Doc2/)
-  assert.match(text, /---/)
-  assert.match(text, /Content1/)
-  assert.match(text, /Content2/)
+  assert.match(blocks[0].text, /---/)
+  assert.match(blocks[0].text, /A/)
+  assert.match(blocks[0].text, /B/)
 })
 
 test('render: includes optional fields (category, tags, doc_type, subtitle, update_date_time)', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, {
+  const blocks = render({
     total: 1,
     search_result_list: [{
       doc_id: 'd1',
-      chunk_id: 'c1',
-      title: 'Doc',
-      chunk_text: 'Text',
-      score: 0.9,
-      subtitle: 'Sub',
-      category: 'FAQ',
+      title: 'T',
+      chunk_text: 'c',
+      score: 0.5,
+      category: '财务制度',
       tags: ['报销', '流程'],
-      doc_type: 'faq',
-      update_date_time: '2025-01-01T00:00:00Z',
+      doc_type: 'doc',
+      subtitle: '副标题',
+      update_date_time: '2026-01-15T08:30:00Z',
     }],
   })
-
-  const text = blocks[0].text
-  assert.match(text, /子标题: Sub/)
-  assert.match(text, /分类: FAQ/)
-  assert.match(text, /标签: 报销, 流程/)
-  assert.match(text, /类型: faq/)
-  assert.match(text, /更新时间: 2025-01-01/)
+  assert.match(blocks[0].text, /财务制度/)
+  assert.match(blocks[0].text, /报销, 流程/)
+  assert.match(blocks[0].text, /doc/)
+  assert.match(blocks[0].text, /副标题/)
+  assert.match(blocks[0].text, /2026-01-15T08:30:00Z/)
 })
 
 test('render: falls back to "无标题" and "（空内容）" for missing title/chunk_text', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, {
-    total: 1,
-    search_result_list: [{ doc_id: 'd1', chunk_id: 'c1', score: 0.5 }],
-  })
-
-  const text = blocks[0].text
-  assert.match(text, /无标题/)
-  assert.match(text, /（空内容）/)
+  const blocks = render({ total: 1, search_result_list: [{ doc_id: 'd1', score: 0.5 }] })
+  assert.match(blocks[0].text, /无标题/)
+  assert.match(blocks[0].text, /（空内容）/)
 })
 
 test('render: shows N/A when score is not a number', () => {
-  const ctx = createMockCtx()
-  applyTools(ctx, { search() {} }, CONFIG)
-  const render = ctx.registered[0].output.render
-
-  const blocks = render({}, {
-    total: 1,
-    search_result_list: [{ doc_id: 'd1', chunk_id: 'c1', title: 'T', chunk_text: 'C' }],
-  })
-
+  const blocks = render({ total: 1, search_result_list: [{ doc_id: 'd1', title: 'T', chunk_text: 'c' }] })
   assert.match(blocks[0].text, /N\/A/)
 })

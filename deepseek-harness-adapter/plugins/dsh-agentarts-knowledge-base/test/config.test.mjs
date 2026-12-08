@@ -1,8 +1,9 @@
 /**
  * Unit tests for configuration resolution.
  *
- * Verifies that environment variables take precedence over config.json values,
- * and that all defaults are correctly applied when neither source provides a value.
+ * The knowledge base list follows the platform's `knowledge_config` shape:
+ * an array of entries carrying `id`, `name`, `auth_type`, `endpoint` and
+ * `search_config`.
  */
 
 import test from 'node:test'
@@ -11,270 +12,189 @@ import assert from 'node:assert/strict'
 import {
   resolveConfig,
   checkReady,
+  parseKnowledgeBase,
+  parseKnowledgeBases,
+  parseConfigPayload,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_TOP_K,
   DEFAULT_MIN_SCORE,
   DEFAULT_RERANK,
-  DEFAULT_INJECT_PROMPT,
 } from '../src/config.js'
+
+const PLATFORM_ENTRY = {
+  id: '123',
+  name: '旅游指导手册',
+  auth_type: 'IAM',
+  endpoint: 'https://agentarts.cn-north-4.myhuaweicloud.com',
+  search_config: { top_k: 8, min_score: 0.3, rerank: true },
+}
+
+// ── Parsing one entry ──
+
+test('parseKnowledgeBase reads the platform entry shape', () => {
+  const knowledgeBase = parseKnowledgeBase(PLATFORM_ENTRY)
+
+  assert.equal(knowledgeBase.id, '123')
+  assert.equal(knowledgeBase.name, '旅游指导手册')
+  assert.equal(knowledgeBase.authType, 'IAM')
+  assert.equal(knowledgeBase.endpoint, 'https://agentarts.cn-north-4.myhuaweicloud.com')
+  assert.deepEqual(knowledgeBase.defaults, { topK: 8, minScore: 0.3, rerank: true })
+})
+
+test('parseKnowledgeBase falls back to the id for a missing name', () => {
+  const knowledgeBase = parseKnowledgeBase({ id: 'kb-1' })
+
+  assert.equal(knowledgeBase.name, 'kb-1')
+  assert.equal(knowledgeBase.authType, 'IAM')
+  assert.equal(knowledgeBase.endpoint, '')
+})
+
+test('parseKnowledgeBase applies the defaults for a missing search_config', () => {
+  const knowledgeBase = parseKnowledgeBase({ id: 'kb-1' })
+
+  assert.equal(knowledgeBase.defaults.topK, DEFAULT_TOP_K)
+  assert.equal(knowledgeBase.defaults.minScore, DEFAULT_MIN_SCORE)
+  assert.equal(knowledgeBase.defaults.rerank, DEFAULT_RERANK)
+})
+
+test('parseKnowledgeBase clamps the search defaults into range', () => {
+  const knowledgeBase = parseKnowledgeBase({
+    id: 'kb-1',
+    search_config: { top_k: 5000, min_score: 5, rerank: false },
+  })
+
+  assert.equal(knowledgeBase.defaults.topK, 1000)
+  assert.equal(knowledgeBase.defaults.minScore, 1)
+})
+
+test('parseKnowledgeBase rejects an entry without an id', () => {
+  assert.equal(parseKnowledgeBase({ name: 'no id' }), undefined)
+  assert.equal(parseKnowledgeBase('not an object'), undefined)
+  assert.equal(parseKnowledgeBase(undefined), undefined)
+})
+
+test('parseKnowledgeBases keeps the usable entries in order', () => {
+  const parsed = parseKnowledgeBases([PLATFORM_ENTRY, { name: 'broken' }, { id: 'kb-2' }])
+
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0].id, '123')
+  assert.equal(parsed[1].id, 'kb-2')
+})
+
+test('parseConfigPayload reads the platform JSON payload', () => {
+  const parsed = parseConfigPayload(JSON.stringify([PLATFORM_ENTRY]))
+
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].name, '旅游指导手册')
+})
+
+test('parseConfigPayload ignores an unusable payload', () => {
+  assert.deepEqual(parseConfigPayload(undefined), [])
+  assert.deepEqual(parseConfigPayload(''), [])
+  assert.deepEqual(parseConfigPayload('{not json'), [])
+  assert.deepEqual(parseConfigPayload('{"id":"1"}'), [])
+})
+
+// ── Resolution ──
 
 test('resolveConfig applies all defaults when no config is provided', () => {
   const config = resolveConfig(undefined, {})
+
   assert.equal(config.enabled, true)
-  assert.equal(config.baseUrl, '')
-  assert.equal(config.knowledgeBaseId, '')
-  assert.equal(config.apiToken, '')
+  assert.deepEqual(config.knowledgeBases, [])
   assert.equal(config.timeoutMs, DEFAULT_TIMEOUT_MS)
-  assert.equal(config.defaults.topK, DEFAULT_TOP_K)
-  assert.equal(config.defaults.minScore, DEFAULT_MIN_SCORE)
-  assert.equal(config.defaults.rerank, DEFAULT_RERANK)
-  assert.equal(config.injectPromptGuidance, DEFAULT_INJECT_PROMPT)
 })
 
-test('resolveConfig reads values from config.json when environment is empty', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://api.example.com',
-    knowledgeBaseId: 'kb-123',
-    apiToken: 'secret-token',
-    timeoutMs: 5000,
-    defaults: {
-      topK: 10,
-      minScore: 0.7,
-      rerank: true,
-    },
-    injectPromptGuidance: false,
-  }, {})
-
-  assert.equal(config.baseUrl, 'https://api.example.com')
-  assert.equal(config.knowledgeBaseId, 'kb-123')
-  assert.equal(config.apiToken, 'secret-token')
-  assert.equal(config.timeoutMs, 5000)
-  assert.equal(config.defaults.topK, 10)
-  assert.equal(config.defaults.minScore, 0.7)
-  assert.equal(config.defaults.rerank, true)
-  assert.equal(config.injectPromptGuidance, false)
-})
-
-test('resolveConfig prioritizes environment variables over config.json', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://config.example.com',
-    knowledgeBaseId: 'config-kb',
-    apiToken: 'config-token',
-    timeoutMs: 5000,
-    defaults: {
-      topK: 10,
-      minScore: 0.7,
-      rerank: true,
-    },
-    injectPromptGuidance: false,
-  }, {
-    DSH_KB_BASE_URL: 'https://env.example.com',
-    DSH_KB_KNOWLEDGE_BASE_ID: 'env-kb',
-    DSH_KB_API_TOKEN: 'env-token',
-    DSH_KB_TIMEOUT_MS: '8000',
-    DSH_KB_TOP_K: '20',
-    DSH_KB_MIN_SCORE: '0.9',
-    DSH_KB_RERANK: 'false',
-    DSH_KB_INJECT_PROMPT_GUIDANCE: 'true',
+test('resolveConfig reads the knowledge bases from the environment payload', () => {
+  const config = resolveConfig(undefined, {
+    DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
   })
 
-  assert.equal(config.baseUrl, 'https://env.example.com')
-  assert.equal(config.knowledgeBaseId, 'env-kb')
-  assert.equal(config.apiToken, 'env-token')
-  assert.equal(config.timeoutMs, 8000)
-  assert.equal(config.defaults.topK, 20)
-  assert.equal(config.defaults.minScore, 0.9)
-  assert.equal(config.defaults.rerank, false)
-  assert.equal(config.injectPromptGuidance, true)
+  assert.equal(config.knowledgeBases.length, 1)
+  assert.equal(config.knowledgeBases[0].id, '123')
+  assert.equal(config.knowledgeBases[0].defaults.topK, 8)
 })
 
-test('resolveConfig handles enabled flag from environment', () => {
-  const config1 = resolveConfig({}, { DSH_KB_ENABLED: 'false' })
-  assert.equal(config1.enabled, false)
+test('resolveConfig reads the knowledge bases from the config file', () => {
+  const config = resolveConfig(undefined, {}, { knowledgeBases: [PLATFORM_ENTRY] })
 
-  const config2 = resolveConfig({}, { DSH_KB_ENABLED: 'true' })
-  assert.equal(config2.enabled, true)
-
-  const config3 = resolveConfig({}, { DSH_KB_ENABLED: '0' })
-  assert.equal(config3.enabled, false)
-
-  const config4 = resolveConfig({}, { DSH_KB_ENABLED: '1' })
-  assert.equal(config4.enabled, true)
+  assert.equal(config.knowledgeBases.length, 1)
+  assert.equal(config.knowledgeBases[0].id, '123')
 })
 
-test('resolveConfig clamps timeoutMs to valid range', () => {
-  const config1 = resolveConfig({ timeoutMs: 50 }, {})
-  assert.equal(config1.timeoutMs, 100) // min
+test('resolveConfig reads the knowledge bases from the bundle row', () => {
+  const config = resolveConfig({ knowledgeBases: [PLATFORM_ENTRY] }, {})
 
-  const config2 = resolveConfig({ timeoutMs: 200000 }, {})
-  assert.equal(config2.timeoutMs, 120000) // max
-
-  const config3 = resolveConfig({ timeoutMs: 5000 }, {})
-  assert.equal(config3.timeoutMs, 5000) // within range
+  assert.equal(config.knowledgeBases.length, 1)
+  assert.equal(config.knowledgeBases[0].id, '123')
 })
 
-test('resolveConfig clamps topK to valid range', () => {
-  const config1 = resolveConfig({ defaults: { topK: 0 } }, {})
-  assert.equal(config1.defaults.topK, 1) // min
+test('the environment payload wins over the config file and the row', () => {
+  const config = resolveConfig(
+    { knowledgeBases: [{ id: 'row' }] },
+    { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) },
+    { knowledgeBases: [{ id: 'file' }] },
+  )
 
-  const config2 = resolveConfig({ defaults: { topK: 2000 } }, {})
-  assert.equal(config2.defaults.topK, 1000) // max
-
-  const config3 = resolveConfig({ defaults: { topK: 50 } }, {})
-  assert.equal(config3.defaults.topK, 50) // within range
+  assert.equal(config.knowledgeBases.length, 1)
+  assert.equal(config.knowledgeBases[0].id, '123')
 })
 
-test('resolveConfig clamps minScore to valid range', () => {
-  const config1 = resolveConfig({ defaults: { minScore: -0.5 } }, {})
-  assert.equal(config1.defaults.minScore, 0) // min
+test('the config file wins over the bundle row', () => {
+  const config = resolveConfig(
+    { knowledgeBases: [{ id: 'row' }] },
+    {},
+    { knowledgeBases: [{ id: 'file' }] },
+  )
 
-  const config2 = resolveConfig({ defaults: { minScore: 1.5 } }, {})
-  assert.equal(config2.defaults.minScore, 1) // max
-
-  const config3 = resolveConfig({ defaults: { minScore: 0.6 } }, {})
-  assert.equal(config3.defaults.minScore, 0.6) // within range
+  assert.equal(config.knowledgeBases[0].id, 'file')
 })
 
-test('resolveConfig handles invalid types gracefully', () => {
-  const config = resolveConfig({
-    enabled: 'yes',
-    baseUrl: 123,
-    timeoutMs: 'invalid',
-    defaults: {
-      topK: 'ten',
-      minScore: 'high',
-      rerank: 'maybe',
-    },
-  }, {})
-
-  assert.equal(config.enabled, true) // defaults
-  assert.equal(config.baseUrl, '')
-  assert.equal(config.timeoutMs, DEFAULT_TIMEOUT_MS)
-  assert.equal(config.defaults.topK, DEFAULT_TOP_K)
-  assert.equal(config.defaults.minScore, DEFAULT_MIN_SCORE)
-  assert.equal(config.defaults.rerank, DEFAULT_RERANK)
+test('resolveConfig reads the enabled switch from the environment', () => {
+  assert.equal(resolveConfig({}, { DSH_KB_ENABLED: 'false' }).enabled, false)
+  assert.equal(resolveConfig({}, { DSH_KB_ENABLED: 'true' }).enabled, true)
+  assert.equal(resolveConfig({ enabled: false }, {}).enabled, false)
 })
 
-test('resolveConfig trims whitespace from string values', () => {
-  const config = resolveConfig({
-    baseUrl: '  https://api.example.com  ',
-    knowledgeBaseId: '  kb-123  ',
-    apiToken: '  token  ',
-  }, {})
-
-  assert.equal(config.baseUrl, 'https://api.example.com')
-  assert.equal(config.knowledgeBaseId, 'kb-123')
-  assert.equal(config.apiToken, 'token')
+test('resolveConfig reads the timeout from the environment', () => {
+  assert.equal(resolveConfig({}, { DSH_KB_TIMEOUT_MS: '8000' }).timeoutMs, 8000)
+  assert.equal(resolveConfig({ timeoutMs: 4000 }, {}).timeoutMs, 4000)
+  assert.equal(resolveConfig({ timeoutMs: '4000' }, {}).timeoutMs, 4000)
+  assert.equal(resolveConfig({}, { DSH_KB_TIMEOUT_MS: 'not-a-number' }).timeoutMs, DEFAULT_TIMEOUT_MS)
 })
 
-test('resolveConfig prefers the runtime config file over the bundle row', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://row.example.com',
-    knowledgeBaseId: 'row-kb',
-    apiToken: 'row-token',
-    timeoutMs: 5000,
-    defaults: { topK: 10, minScore: 0.7, rerank: true },
-  }, {}, {
-    knowledgeBaseId: 'file-kb',
-    defaults: { topK: 20 },
+// ── Readiness ──
+
+test('checkReady returns ok when a knowledge base is configured', () => {
+  const config = resolveConfig(undefined, { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
+
+  assert.deepEqual(checkReady(config), { ok: true })
+})
+
+test('checkReady returns error when the plugin is disabled', () => {
+  const config = resolveConfig({ enabled: false }, {
+    DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
   })
-
-  assert.equal(config.baseUrl, 'https://row.example.com')
-  assert.equal(config.knowledgeBaseId, 'file-kb')
-  assert.equal(config.apiToken, 'row-token')
-  assert.equal(config.timeoutMs, 5000)
-  assert.equal(config.defaults.topK, 20)
-  assert.equal(config.defaults.minScore, 0.7)
-  assert.equal(config.defaults.rerank, true)
-})
-
-test('resolveConfig prefers the environment over the runtime config file', () => {
-  const config = resolveConfig({
-    knowledgeBaseId: 'row-kb',
-  }, {
-    DSH_KB_KNOWLEDGE_BASE_ID: 'env-kb',
-  }, {
-    knowledgeBaseId: 'file-kb',
-  })
-
-  assert.equal(config.knowledgeBaseId, 'env-kb')
-})
-
-test('resolveConfig reads numeric configuration values written as strings', () => {
-  const config = resolveConfig({
-    timeoutMs: '5000',
-    defaults: { topK: '10', minScore: '0.7' },
-  }, {})
-
-  assert.equal(config.timeoutMs, 5000)
-  assert.equal(config.defaults.topK, 10)
-  assert.equal(config.defaults.minScore, 0.7)
-})
-
-test('resolveConfig falls back to the defaults for unusable configuration values', () => {
-  const config = resolveConfig({
-    timeoutMs: 'not-a-number',
-    defaults: { topK: 'lots', minScore: 'high' },
-  }, {})
-
-  assert.equal(config.timeoutMs, DEFAULT_TIMEOUT_MS)
-  assert.equal(config.defaults.topK, DEFAULT_TOP_K)
-  assert.equal(config.defaults.minScore, DEFAULT_MIN_SCORE)
-})
-
-test('checkReady returns ok when all required fields are present', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://api.example.com',
-    knowledgeBaseId: 'kb-123',
-    apiToken: 'token',
-  }, {})
-
-  const result = checkReady(config)
-  assert.deepEqual(result, { ok: true })
-})
-
-test('checkReady returns error when enabled is false', () => {
-  const config = resolveConfig({
-    enabled: false,
-    baseUrl: 'https://api.example.com',
-    knowledgeBaseId: 'kb-123',
-    apiToken: 'token',
-  }, {})
 
   const result = checkReady(config)
   assert.equal(result.ok, false)
   assert.match(result.reason, /disabled/)
 })
 
-test('checkReady returns error when baseUrl is empty', () => {
-  const config = resolveConfig({
-    knowledgeBaseId: 'kb-123',
-    apiToken: 'token',
-  }, {})
+test('checkReady returns error when no knowledge base is configured', () => {
+  const result = checkReady(resolveConfig(undefined, {}))
 
-  const result = checkReady(config)
   assert.equal(result.ok, false)
-  assert.match(result.reason, /baseUrl/)
+  assert.match(result.reason, /knowledge base/)
+  assert.match(result.reason, /DSH_KB_CONFIG/)
 })
 
-test('checkReady returns error when knowledgeBaseId is empty', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://api.example.com',
-    apiToken: 'token',
-  }, {})
+test('checkReady returns error when a knowledge base has no endpoint', () => {
+  const config = resolveConfig(undefined, {
+    DSH_KB_CONFIG: JSON.stringify([{ id: 'kb-1' }]),
+  })
 
   const result = checkReady(config)
   assert.equal(result.ok, false)
-  assert.match(result.reason, /knowledgeBaseId/)
-})
-
-test('checkReady returns error when apiToken is empty', () => {
-  const config = resolveConfig({
-    baseUrl: 'https://api.example.com',
-    knowledgeBaseId: 'kb-123',
-  }, {})
-
-  const result = checkReady(config)
-  assert.equal(result.ok, false)
-  assert.match(result.reason, /apiToken/)
+  assert.match(result.reason, /endpoint/)
 })

@@ -1,19 +1,21 @@
 # dsh-agentarts-knowledge-base bundle layer.
 #
-# Deployment coordinates come from the environment, not from this row:
-#   DSH_KB_BASE_URL              (required)
-#   DSH_KB_KNOWLEDGE_BASE_ID     (required)
-#   DSH_KB_API_TOKEN             (required)
-#   DSH_KB_ENABLED               (optional; true/false)
-#   DSH_KB_TIMEOUT_MS            (optional; positive integer, default 15000)
-#   DSH_KB_TOP_K                 (optional; positive integer, default 5)
-#   DSH_KB_MIN_SCORE             (optional; 0-1 float, default 0.5)
-#   DSH_KB_RERANK                (optional; true/false, default false)
-#   DSH_KB_INJECT_PROMPT_GUIDANCE (optional; true/false, default true)
+# The platform publishes the knowledge bases in agent_metadata.knowledge_config
+# and the Adapter forwards them as DSH_KB_CONFIG (a JSON array):
 #
-# The corresponding keys below are fallbacks for local runs without env exports.
-# The runtime config file ($DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json)
-# wins over this row, and the environment wins over both.
+#   [{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
+#      "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
+#      "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false } }]
+#
+# The row below is the local-run fallback: it carries the same shape, and the
+# environment wins whenever it is set. The runtime config file
+# ($DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json) wins over this
+# row.
+#
+# Environment variables:
+#   DSH_KB_ENABLED     (optional; true/false, default true)
+#   DSH_KB_CONFIG      (optional; the platform's knowledge base list, JSON)
+#   DSH_KB_TIMEOUT_MS  (optional; positive integer, default 15000)
 #
 # Inserts one Host plugin row. The master switch can turn the plugin off
 # completely without uninstalling it:
@@ -26,12 +28,5 @@
       name: '@agentarts/dsh-agentarts-knowledge-base'
       config:
         enabled: true                   # fallback: $DSH_KB_ENABLED
-        baseUrl: ''                     # fallback: $DSH_KB_BASE_URL
-        knowledgeBaseId: ''             # fallback: $DSH_KB_KNOWLEDGE_BASE_ID
-        apiToken: ''                    # fallback: $DSH_KB_API_TOKEN
         timeoutMs: 15000                # fallback: $DSH_KB_TIMEOUT_MS
-        defaults:
-          topK: 5                       # fallback: $DSH_KB_TOP_K
-          minScore: 0.5                 # fallback: $DSH_KB_MIN_SCORE
-          rerank: false                 # fallback: $DSH_KB_RERANK
-        injectPromptGuidance: true      # fallback: $DSH_KB_INJECT_PROMPT_GUIDANCE
+        knowledgeBases: []              # fallback: $DSH_KB_CONFIG

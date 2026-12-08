@@ -1,28 +1,32 @@
 /**
- * Gateway tests for the knowledge base API client.
+ * Gateway tests for the knowledge base control-plane client.
  *
  * Uses a local HTTP stub server to verify request construction, response
- * parsing, error mapping, timeout handling, and URL normalization.
+ * parsing, error mapping, timeout handling, and URL normalization. The IAM
+ * credential is a test double, since the IAM exchange is unimplemented.
  */
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { KnowledgeBaseGateway, GatewayError } from '../src/gateway.js'
-import { startStub } from './helpers.mjs'
+import { startStub, createFakeAuth } from './helpers.mjs'
 
 const BASE_CONFIG = {
-  apiToken: 'token',
-  knowledgeBaseId: 'kb-123',
   timeoutMs: 5000,
+}
+
+const KNOWLEDGE_BASE = {
+  id: 'kb-123',
+  name: '旅游指导手册',
+  authType: 'IAM',
+  endpoint: 'https://agentarts.example',
   defaults: { topK: 5, minScore: 0.5, rerank: false },
 }
 
-function makeGateway(baseUrl, overrides = {}) {
-  return new KnowledgeBaseGateway({
-    ...BASE_CONFIG,
-    baseUrl,
-    ...overrides,
-  })
+function makeGateway(baseUrl, overrides = {}, knowledgeBaseOverrides = {}, auth = createFakeAuth()) {
+  const config = { ...BASE_CONFIG, ...overrides }
+  const knowledgeBase = { ...KNOWLEDGE_BASE, endpoint: baseUrl, ...knowledgeBaseOverrides }
+  return new KnowledgeBaseGateway(config, knowledgeBase, auth)
 }
 
 // ── GatewayError ──
@@ -59,13 +63,13 @@ test('search sends POST with correct URL, headers, and body', async () => {
     body: { total: 1, search_result_list: [{ doc_id: 'd1', chunk_id: 'c1', title: 'T', chunk_text: 'C', score: 0.9 }] },
   })
   try {
-    const gw = makeGateway(stub.url, { apiToken: 'my-token', knowledgeBaseId: 'kb-456' })
+    const gw = makeGateway(stub.url, {}, { id: 'kb-456' })
     await gw.search('test query', { topK: 10, minScore: 0.7, rerank: true })
 
     const [req] = stub.requests
     assert.equal(req.method, 'POST')
     assert.equal(req.url, '/v1/core/knowledge-bases/kb-456/search')
-    assert.equal(req.authorization, 'Bearer my-token')
+    assert.equal(req.authorization, 'Bearer fake-token')
     assert.equal(req.contentType, 'application/json')
     assert.deepEqual(req.body, { query: 'test query', top_k: 10, min_score: 0.7, rerank: true })
   } finally {
@@ -73,33 +77,16 @@ test('search sends POST with correct URL, headers, and body', async () => {
   }
 })
 
-test('search uses config defaults.rerank when options.rerank is not provided', async () => {
+test('search uses the knowledge base search defaults', async () => {
   const stub = await startStub({ body: { total: 0, search_result_list: [] } })
   try {
-    const gw = makeGateway(stub.url, { defaults: { topK: 5, minScore: 0.5, rerank: true } })
+    const gw = makeGateway(stub.url, {}, { defaults: { topK: 7, minScore: 0.2, rerank: true } })
     await gw.search('q')
 
     assert.equal(stub.requests[0].body.rerank, true)
-    assert.equal(stub.requests[0].body.query, 'q')
-    // topK and minScore not in body when options are omitted
+    // top_k and min_score are not sent unless the caller asks for them
     assert.equal(stub.requests[0].body.top_k, undefined)
     assert.equal(stub.requests[0].body.min_score, undefined)
-  } finally {
-    await stub.close()
-  }
-})
-
-test('search omits top_k and min_score from body when not provided', async () => {
-  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
-  try {
-    const gw = makeGateway(stub.url)
-    await gw.search('q')
-
-    const body = stub.requests[0].body
-    assert.equal(body.query, 'q')
-    assert.equal(body.top_k, undefined)
-    assert.equal(body.min_score, undefined)
-    assert.equal(body.rerank, false) // from config defaults
   } finally {
     await stub.close()
   }
@@ -108,7 +95,7 @@ test('search omits top_k and min_score from body when not provided', async () =>
 test('search encodes knowledgeBaseId in URL path', async () => {
   const stub = await startStub({ body: { total: 0, search_result_list: [] } })
   try {
-    const gw = makeGateway(stub.url, { knowledgeBaseId: 'kb/special id' })
+    const gw = makeGateway(stub.url, {}, { id: 'kb/special id' })
     await gw.search('q')
 
     assert.equal(stub.requests[0].url, '/v1/core/knowledge-bases/kb%2Fspecial%20id/search')
@@ -130,8 +117,7 @@ test('search returns normalized response with total and list', async () => {
     },
   })
   try {
-    const gw = makeGateway(stub.url)
-    const result = await gw.search('q')
+    const result = await makeGateway(stub.url).search('q')
 
     assert.equal(result.total, 2)
     assert.equal(result.search_result_list.length, 2)
@@ -220,24 +206,6 @@ test('search truncates a fractional total', async () => {
   }
 })
 
-// ── apiToken resolution ──
-
-test('apiToken prefers the environment over the resolved configuration', () => {
-  const gw = new KnowledgeBaseGateway({ ...BASE_CONFIG, apiToken: 'config-token' }, {
-    DSH_KB_API_TOKEN: 'env-token',
-  })
-
-  assert.equal(gw.apiToken, 'env-token')
-})
-
-test('apiToken falls back to the resolved configuration when the environment is empty', () => {
-  const gw = new KnowledgeBaseGateway({ ...BASE_CONFIG, apiToken: 'config-token' }, {
-    DSH_KB_API_TOKEN: '   ',
-  })
-
-  assert.equal(gw.apiToken, 'config-token')
-})
-
 // ── error handling ──
 
 test('HTTP error with error_code and error_msg maps to GatewayError(http)', async () => {
@@ -253,6 +221,32 @@ test('HTTP error with error_code and error_msg maps to GatewayError(http)', asyn
         assert.equal(err.code, 'http')
         assert.match(err.message, /AgentArts\.05010001/)
         assert.match(err.message, /请求参数错误/)
+        return true
+      },
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+test('HTTP 403 carries the IAM authorization message', async () => {
+  const stub = await startStub({
+    status: 403,
+    body: {
+      error_code: 'AgentArts.05010002',
+      error_msg: '禁止访问',
+      coded_authorization_message: 'iam5: the credential lacks the knowledge base read role',
+    },
+  })
+  try {
+    await assert.rejects(
+      () => makeGateway(stub.url).search('q'),
+      (err) => {
+        assert.ok(err instanceof GatewayError)
+        assert.equal(err.code, 'http')
+        assert.match(err.message, /AgentArts\.05010002/)
+        assert.match(err.message, /禁止访问/)
+        assert.match(err.message, /iam5: the credential lacks/)
         return true
       },
     )
@@ -282,21 +276,8 @@ test('HTTP error without JSON body uses status code', async () => {
   }
 })
 
-test('unconfigured: empty apiToken throws before making request', async () => {
-  const gw = makeGateway('http://127.0.0.1:1', { apiToken: '' })
-  await assert.rejects(
-    () => gw.search('q'),
-    (err) => {
-      assert.ok(err instanceof GatewayError)
-      assert.equal(err.code, 'unconfigured')
-      assert.match(err.message, /apiToken/)
-      return true
-    },
-  )
-})
-
-test('unconfigured: empty knowledgeBaseId throws before making request', async () => {
-  const gw = makeGateway('http://127.0.0.1:1', { knowledgeBaseId: '' })
+test('unconfigured: an empty knowledge base id throws before making request', async () => {
+  const gw = makeGateway('http://127.0.0.1:1', {}, { id: '' })
   await assert.rejects(
     () => gw.search('q'),
     (err) => {
@@ -306,6 +287,33 @@ test('unconfigured: empty knowledgeBaseId throws before making request', async (
       return true
     },
   )
+})
+
+test('an authentication failure is reported without sending the request', async () => {
+  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
+  try {
+    const auth = {
+      isConfigured: false,
+      authorize() {
+        const error = new Error('IAM authentication is not implemented yet')
+        error.name = 'IamAuthError'
+        throw error
+      },
+      describe: () => 'IAM credential: not implemented yet',
+    }
+    await assert.rejects(
+      () => makeGateway(stub.url, {}, {}, auth).search('q'),
+      (err) => {
+        assert.ok(err instanceof GatewayError)
+        assert.equal(err.code, 'auth')
+        assert.match(err.message, /not implemented/)
+        return true
+      },
+    )
+    assert.equal(stub.requests.length, 0)
+  } finally {
+    await stub.close()
+  }
 })
 
 test('network error on unreachable host', async () => {
@@ -350,7 +358,6 @@ test('caller AbortSignal triggers GatewayError(aborted)', async () => {
     const gw = makeGateway(stub.url)
     const controller = new AbortController()
     const pending = gw.search('q', { signal: controller.signal })
-    // Abort after a short delay
     setTimeout(() => controller.abort(), 10)
     await assert.rejects(
       () => pending,

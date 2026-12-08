@@ -1,16 +1,30 @@
 /**
- * The `knowledge_query` tool definition.
+ * The `knowledge_query` tool definitions.
  *
- * Tool definitions are hand-written JSON Schema rather than `defineTool(...)`
- * from `@deepseek-ai/dsh-tools`, because this bundle intentionally imports no
- * `@deepseek-ai/*` package. `ctx.tools.register()` accepts a plain
- * `ToolDefinition`, and `defineTool` only compiles the compact spec into
- * exactly these JSON schemas.
+ * One tool per knowledge base: the tool name identifies the knowledge base and
+ * the description carries its name. A single knowledge base keeps the plain
+ * `knowledge_query` name; several get `knowledge_query_<id>`.
+ *
+ * The definitions are hand-written JSON Schema rather than `defineTool(...)`
+ * from `@deepseek-ai/dsh-tools`, because this bundle imports no `@deepseek-ai/*`
+ * package. `ctx.tools.register()` accepts a plain `ToolDefinition`.
  *
  * @module dsh-agentarts-knowledge-base/tools
  */
 
 import { GatewayError } from './gateway.js'
+
+/** The base name every knowledge base tool is derived from. */
+export const TOOL_NAME = 'knowledge_query'
+
+/** The search API accepts a query of 1 to 2048 characters. */
+export const MAX_QUERY_CHARS = 2048
+
+/** The search API accepts `top_k` between 1 and 1000. */
+export const TOP_K_RANGE = { min: 1, max: 1000 }
+
+/** The search API accepts `min_score` between 0 and 1. */
+export const MIN_SCORE_RANGE = { min: 0, max: 1 }
 
 /**
  * Register one resource whose disposer must run when the plugin unloads.
@@ -25,23 +39,37 @@ function own(ctx, register) {
   }, 'knowledge base registration')
 }
 
-/** Tool guidance appended to the system prompt when the tool is on. */
-export const TOOLS_PROMPT = [
-  'knowledge_query searches a Huawei Cloud AgentArts knowledge base by semantic similarity;',
-  'it returns relevant document chunks with titles, scores, categories and tags.',
-  'Use it when you need to look up product documentation, technical specifications,',
-  'FAQs, internal knowledge or operational guides.',
-  'Search the knowledge base before answering domain-specific questions to ground your response.',
-].join(' ')
+/**
+ * The tool name for one knowledge base.
+ *
+ * @param {object} knowledgeBase - the knowledge base the tool serves
+ * @param {number} total - how many knowledge bases the plugin serves
+ * @returns {string} the tool name
+ */
+export function toolName(knowledgeBase, total) {
+  if (total <= 1) return TOOL_NAME
+  const suffix = String(knowledgeBase.id ?? '').replace(/[^A-Za-z0-9_-]/g, '_')
+  return suffix === '' ? TOOL_NAME : `${TOOL_NAME}_${suffix}`
+}
 
-/** The search API accepts a query of 1 to 2048 characters. */
-export const MAX_QUERY_CHARS = 2048
-
-/** The search API accepts `top_k` between 1 and 1000. */
-export const TOP_K_RANGE = { min: 1, max: 1000 }
-
-/** The search API accepts `min_score` between 0 and 1. */
-export const MIN_SCORE_RANGE = { min: 0, max: 1 }
+/**
+ * Turn a gateway failure into the message a tool call should fail with.
+ *
+ * @param {unknown} error - whatever the gateway threw
+ * @returns {Error}
+ */
+export function toolFailure(error) {
+  if (error instanceof GatewayError) {
+    if (error.code === 'unconfigured') {
+      return new Error(`Knowledge base is not configured: ${error.message}.`)
+    }
+    if (error.code === 'auth') {
+      return new Error(error.message)
+    }
+    return new Error(error.message)
+  }
+  return error instanceof Error ? error : new Error(String(error))
+}
 
 /**
  * Clamp a model-provided result count into the range the API accepts.
@@ -65,24 +93,6 @@ function clampTopK(value, fallback) {
 function clampMinScore(value, fallback) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return Math.min(MIN_SCORE_RANGE.max, Math.max(MIN_SCORE_RANGE.min, value))
-}
-
-/**
- * Turn a gateway failure into the message a tool call should fail with.
- *
- * @param {unknown} error - whatever the gateway threw
- * @returns {Error}
- */
-export function toolFailure(error) {
-  if (error instanceof GatewayError) {
-    if (error.code === 'unconfigured') {
-      return new Error(
-        `Knowledge base is not configured: ${error.message}. Export DSH_KB_BASE_URL, DSH_KB_KNOWLEDGE_BASE_ID and DSH_KB_API_TOKEN.`,
-      )
-    }
-    return new Error(error.message)
-  }
-  return error instanceof Error ? error : new Error(String(error))
 }
 
 /**
@@ -121,15 +131,20 @@ function renderSearchResult(_args, value) {
 }
 
 /**
+ * Register the tool for one knowledge base.
+ *
  * @param {object} ctx - Cordis plugin context
  * @param {import('./gateway.js').KnowledgeBaseGateway} gateway - knowledge base gateway
- * @param {object} config - resolved configuration
+ * @param {object} knowledgeBase - the knowledge base the tool serves
+ * @param {number} total - how many knowledge bases the plugin serves
  */
-export function applyTools(ctx, gateway, config) {
+export function applyTools(ctx, gateway, knowledgeBase, total) {
+  const defaults = knowledgeBase.defaults
   own(ctx, () => ctx.tools.register({
-    name: 'knowledge_query',
+    name: toolName(knowledgeBase, total),
     description:
-      '从华为云 AgentArts 知识库中检索与查询内容相关的文档片段。返回按相似度排序的文档列表，包含标题、内容、分类、标签等信息。',
+      `从华为云 AgentArts 知识库「${knowledgeBase.name}」中检索与查询内容相关的文档片段。`
+      + '返回按相似度排序的文档列表，包含标题、内容、分类、标签等信息。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -141,15 +156,15 @@ export function applyTools(ctx, gateway, config) {
         },
         top_k: {
           type: 'integer',
-          description: `返回相似度最高的前 K 个结果（1-1000），默认 ${config.defaults.topK}。`,
+          description: `返回相似度最高的前 K 个结果（1-1000），默认 ${defaults.topK}。`,
         },
         min_score: {
           type: 'number',
-          description: `最小相似度分数阈值（0-1），低于该阈值的结果不返回，默认 ${config.defaults.minScore}。`,
+          description: `最小相似度分数阈值（0-1），低于该阈值的结果不返回，默认 ${defaults.minScore}。`,
         },
         rerank: {
           type: 'boolean',
-          description: '是否开启重排序以优化结果质量（会增加响应时延），默认 false。',
+          description: `是否开启重排序以优化结果质量（会增加响应时延），默认 ${defaults.rerank}。`,
         },
       },
     },
@@ -195,11 +210,11 @@ export function applyTools(ctx, gateway, config) {
       if (query.length > MAX_QUERY_CHARS) {
         throw new Error(`query must be at most ${MAX_QUERY_CHARS} characters, got ${query.length}`)
       }
-      // The tool registers a plain definition, so the harness does not validate
-      // the arguments against `parameters`; the API's ranges are enforced here.
-      const topK = clampTopK(raw.top_k, config.defaults.topK)
-      const minScore = clampMinScore(raw.min_score, config.defaults.minScore)
-      const rerank = typeof raw.rerank === 'boolean' ? raw.rerank : config.defaults.rerank
+      // The harness does not validate the arguments of a plain definition
+      // against `parameters`, so the API's ranges are enforced here.
+      const topK = clampTopK(raw.top_k, defaults.topK)
+      const minScore = clampMinScore(raw.min_score, defaults.minScore)
+      const rerank = typeof raw.rerank === 'boolean' ? raw.rerank : defaults.rerank
 
       try {
         const result = await gateway.search(query, {
@@ -207,7 +222,7 @@ export function applyTools(ctx, gateway, config) {
           minScore,
           rerank,
           signal: exec?.signal,
-          timeoutMs: config.timeoutMs,
+          timeoutMs: gateway.timeoutMs,
         })
         return result
       } catch (error) {

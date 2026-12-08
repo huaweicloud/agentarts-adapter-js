@@ -1,20 +1,21 @@
 # @agentarts/dsh-agentarts-knowledge-base
 
-DSH（DeepSeek Harness）知识库检索插件：注册 `knowledge_query` 工具，模型按需检索华为云 **AgentArts** 知识库。
+DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清单注册 `knowledge_query` 工具，模型按需检索华为云 **AgentArts** 知识库。
 
 ## 功能
 
 - 模型按需调用，通过自然语言检索知识库文档
-- 支持相似度过滤（`min_score`）、结果数量控制（`top_k`）、重排序（`rerank`）
+- 平台下发多个知识库时，每个知识库注册一个工具，描述里带知识库名称
+- 支持相似度过滤（`min_score`）、结果数量控制（`top_k`）、重排序（`rerank`），默认值按知识库下发
 - 注册系统提示引导，告知模型何时使用知识库
 - 配置优先级：环境变量 > 运行时配置文件 > bundle patch 行 > 内置默认值
-- 注册进 DSH 工具注册表，走完整的工具管线（参数边界、输出契约、渲染）
+- 优雅降级：没有配置知识库时插件保持挂载但不注册任何工具，不阻塞会话
 
 ## 特性
 
 - **零依赖**：纯 JavaScript，无需 TypeScript 编译，无外部依赖
-- **自包含数据面客户端**：直接调用 AgentArts OpenAPI，不依赖官方 SDK
-- **优雅降级**：配置缺失时插件保持挂载但不注册任何工具，不阻塞会话
+- **自包含控制面客户端**：直接调用 AgentArts OpenAPI，不依赖官方 SDK
+- **平台格式即事实来源**：适配器把 `agent_metadata.knowledge_config` 原样转发，插件按同一格式解析
 
 ## 安装
 
@@ -26,64 +27,74 @@ DSH（DeepSeek Harness）知识库检索插件：注册 `knowledge_query` 工具
 
 ## 配置
 
-**优先级：环境变量 > 运行时配置文件 > bundle patch 行 > 内置默认值。**
+### 平台下发格式
 
-### 环境变量（推荐）
+平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KB_CONFIG`
+（JSON 数组）转发给子进程，插件按同一格式解析：
 
-适合容器化部署，所有配置通过环境变量注入：
-
-```bash
-export DSH_KB_BASE_URL="https://agentarts.cn-north-4.myhuaweicloud.com"
-export DSH_KB_KNOWLEDGE_BASE_ID="your-kb-id"
-export DSH_KB_API_TOKEN="your-iam-token"
-export DSH_KB_TOP_K="5"
-export DSH_KB_MIN_SCORE="0.5"
-export DSH_KB_RERANK="false"
+```json
+[{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
+   "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
+   "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false } }]
 ```
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 知识库 ID，进请求路径 `knowledge_base_id` |
+| `name` | 名称，写进工具描述，模型据此区分知识库 |
+| `auth_type` | 鉴权类型，平台当前只支持 `IAM` |
+| `endpoint` | 该 region 的控制面地址（同一 region 所有用户相同） |
+| `search_config` | 该知识库的检索默认值（`top_k` / `min_score` / `rerank`） |
+
+### 环境变量
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `DSH_KB_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
+| `DSH_KB_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
+| `DSH_KB_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
 
 ### 运行时配置文件
 
-位于 `$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（`DSH_HOME` 未设置时为
-`~/.dsh/plugins/dsh-agentarts-knowledge-base/config.json`），支持 `//` 与 `/* */` 注释：
+本地运行（不经过平台下发）时，可以把同样的结构写进
+`$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC，支持 `//` 与 `/* */` 注释）：
 
 ```jsonc
 {
   "enabled": true,
-  "baseUrl": "https://agentarts.cn-north-4.myhuaweicloud.com",
-  "knowledgeBaseId": "your-knowledge-base-id",
-  "apiToken": "your-iam-token",
-  "timeoutMs": 15000,
-  "defaults": {
-    "topK": 5,
-    "minScore": 0.5,
-    "rerank": false
-  },
-  "injectPromptGuidance": true
+  "knowledgeBases": [
+    {
+      "id": "123",
+      "name": "旅游指导手册",
+      "auth_type": "IAM",
+      "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
+      "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false }
+    }
+  ],
+  "timeoutMs": 15000
 }
 ```
 
 文件缺失是正常情况（静默跳过）；文件存在但解析失败时，插件按告警处理并继续使用其余来源。
 
-### 配置字段与环境变量对照
+### 配置优先级
 
-| 字段 | 环境变量 | 类型 | 默认值 | 说明 |
-|------|---------|------|--------|------|
-| `enabled` | `DSH_KB_ENABLED` | boolean | `true` | 总开关（`true`/`false`） |
-| `baseUrl` | `DSH_KB_BASE_URL` | string | - | AgentArts OpenAPI 基础 URL（必填） |
-| `knowledgeBaseId` | `DSH_KB_KNOWLEDGE_BASE_ID` | string | - | 知识库 ID（路径参数，必填） |
-| `apiToken` | `DSH_KB_API_TOKEN` | string | - | IAM Bearer Token |
-| `timeoutMs` | `DSH_KB_TIMEOUT_MS` | number | `15000` | 请求超时（毫秒，正整数） |
-| `defaults.topK` | `DSH_KB_TOP_K` | number | `5` | 返回前 K 个结果（1-1000） |
-| `defaults.minScore` | `DSH_KB_MIN_SCORE` | number | `0.5` | 最小相似度阈值（0-1 浮点数） |
-| `defaults.rerank` | `DSH_KB_RERANK` | boolean | `false` | 是否开启重排序 |
-| `injectPromptGuidance` | `DSH_KB_INJECT_PROMPT_GUIDANCE` | boolean | `true` | 是否在系统提示中注入使用引导 |
+`DSH_KB_CONFIG`（平台）> 运行时配置文件 > bundle patch 行。知识库清单是整份取用，不做逐条合并。
 
-### 适配器部署的 token 回退
+### 工具命名
 
-适配器在未显式导出 `DSH_KB_API_TOKEN` 时，用 AgentArts 平台密钥
-（`HUAWEICLOUD_SDK_MEMORY_API_KEY`）填充知识库 token：知识库控制面与记忆数据面
-都是 AgentArts API，平台签发的密钥可同时使用。平台不通用时显式设置
-`DSH_KB_API_TOKEN` 即可覆盖该回退。
+| 知识库数量 | 工具名 |
+|---|---|
+| 1 个 | `knowledge_query` |
+| 多个 | `knowledge_query_<id>`（`<id>` 里的非字母数字字符替换为 `_`） |
+
+## IAM 鉴权
+
+平台已确认知识库开放接口使用 **IAM 鉴权**（`auth_type: "IAM"`）。鉴权能力的接口形状已经定下来
+（`src/iam-auth.js`）：每个插件激活一个实例、凭据在调用时读取、一个方法返回要发出的请求头。
+
+**IAM 交换本身尚未实现**，因此该能力拒绝鉴权：请求不会被发出，调用会得到一条明确的失败信息，
+而不是一个未鉴权的请求。实现只需补 `src/iam-auth.js` 这一个文件。
 
 ## 接口对接
 
@@ -91,7 +102,7 @@ export DSH_KB_RERANK="false"
 
 - **接口路径**: `POST /v1/core/knowledge-bases/{knowledge_base_id}/search`
 - **操作 ID**: `SearchCoreKnowledgeBase`
-- **鉴权**: `Authorization: Bearer <api token>`
+- **鉴权**: IAM（待实现）
 
 请求体与响应字段的完整说明见 [docs/DETAIL.md](docs/DETAIL.md)。
 
@@ -102,8 +113,9 @@ export DSH_KB_RERANK="false"
 ├── src/
 │   ├── config.js           # 配置解析（环境变量 > 配置文件 > 行内配置 > 默认值）
 │   ├── file-config.js      # 运行时配置文件读取（JSONC）
+│   ├── iam-auth.js         # IAM 鉴权能力（当前为空实现）
 │   ├── gateway.js          # HTTP 客户端（AgentArts OpenAPI）
-│   ├── tools.js            # 工具注册（knowledge_query）
+│   ├── tools.js            # 工具注册（每个知识库一个）
 │   └── log.js              # 日志工具
 ├── cordis.patch.yml        # DSH bundle 补丁
 ├── config.example.json     # 配置模板

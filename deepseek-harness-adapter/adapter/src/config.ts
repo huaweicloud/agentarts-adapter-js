@@ -359,24 +359,6 @@ function mcpUrlKey(serverName: string): string {
   return `MCP_${serverName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}_URL`;
 }
 
-/**
- * 知识库子进程的 Bearer token。
- *
- * 显式的 `DSH_KB_API_TOKEN` 优先；否则回退到 AgentArts 平台密钥
- * （`HUAWEICLOUD_SDK_MEMORY_API_KEY`）——知识库控制面与记忆数据面都是
- * AgentArts API，平台签发的密钥可同时使用；平台不通用时显式设置
- * `DSH_KB_API_TOKEN` 即可覆盖该回退。
- */
-export function resolveKbApiToken(
-  env: Record<string, string | undefined>,
-  platformApiKey?: string,
-): string | undefined {
-  const explicit = env['DSH_KB_API_TOKEN'];
-  if (typeof explicit === 'string' && explicit.trim() !== '') return explicit.trim();
-  const fallback = platformApiKey ?? env['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
-  if (typeof fallback === 'string' && fallback.trim() !== '') return fallback.trim();
-  return undefined;
-}
 
 /** Per-upstream secret header JSON consumed by the rendered !!js patch expression. */
 export function mcpHeadersEnvName(serverName: string): string {
@@ -449,11 +431,13 @@ export function buildChildEnv(
       parentEnv['OS_REGION_NAME'] ??
       'cn-southwest-2';
   }
-  // dsh-agentarts-knowledge-base 的 token：显式的 DSH_KB_API_TOKEN 优先，否则回退到
-  // AgentArts 平台密钥。平台密钥独立于记忆插件是否启用解析，因此只启用知识库的
-  // 部署同样能拿到 token。
-  const kbApiToken = resolveKbApiToken(env, memoryApiKey);
-  if (kbApiToken !== undefined) env['DSH_KB_API_TOKEN'] = kbApiToken;
+  // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发。字段与
+  // agent_metadata.knowledge_config 一致，由插件解析，平台格式是唯一事实来源。
+  // 部署侧显式导出的 DSH_KB_CONFIG 优先。
+  const knowledgeConfig = config.metadata['knowledge_config'];
+  if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KB_CONFIG'] === undefined) {
+    env['DSH_KB_CONFIG'] = JSON.stringify(knowledgeConfig);
+  }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
   env['agent_metadata'] = JSON.stringify(config.metadata);
   for (const key of [

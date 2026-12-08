@@ -174,44 +174,60 @@ describe('child env injection', () => {
     expect(env['AGENTARTS_MEMORY_SPACE_ID']).toBeUndefined();
     expect(env['AGENTARTS_MEMORY_DATA_ENDPOINT']).toBeUndefined();
   });
-  it('passes the knowledge base configuration to the child', () => {
+  it('passes the knowledge base variables to the child', () => {
     const { config } = fixture();
     const env = buildChildEnv(config, {
-      DSH_KB_BASE_URL: 'https://kb.example',
-      DSH_KB_KNOWLEDGE_BASE_ID: 'kb-1',
-      DSH_KB_TOP_K: '8',
+      DSH_KB_CONFIG: '[{"id":"123"}]',
       DSH_KB_ENABLED: 'false',
+      DSH_KB_TIMEOUT_MS: '9000',
     });
-    expect(env['DSH_KB_BASE_URL']).toBe('https://kb.example');
-    expect(env['DSH_KB_KNOWLEDGE_BASE_ID']).toBe('kb-1');
-    expect(env['DSH_KB_TOP_K']).toBe('8');
+    expect(env['DSH_KB_CONFIG']).toBe('[{"id":"123"}]');
     expect(env['DSH_KB_ENABLED']).toBe('false');
+    expect(env['DSH_KB_TIMEOUT_MS']).toBe('9000');
   });
-  it('falls back to the AgentArts platform key for the knowledge base token', () => {
-    const { config } = fixture();
-    const env = buildChildEnv(config, {
-      DSH_KB_BASE_URL: 'https://kb.example',
-      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
-    });
-    expect(env['DSH_KB_API_TOKEN']).toBe('memory-secret');
-  });
-  it('falls back to the platform key without the memory plugin configured', () => {
+  it('forwards the platform knowledge base list to the child verbatim', () => {
+    const knowledgeConfig = [
+      {
+        id: '123',
+        name: '旅游指导手册',
+        auth_type: 'IAM',
+        endpoint: 'https://agentarts.cn-north-4.myhuaweicloud.com',
+        search_config: { top_k: 5, min_score: 0.5, rerank: false },
+      },
+    ];
     const config = loadAdapterConfig({
       env: {},
-      argv: { metadata: '{"agent_metadata":{"model_config":{"name":"m","api_key":"inline"}}}' },
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: knowledgeConfig,
+          },
+        }),
+      },
     });
-    const env = buildChildEnv(config, {
-      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
-    });
-    expect(env['DSH_KB_API_TOKEN']).toBe('platform-key');
+    const env = buildChildEnv(config, {});
+    expect(JSON.parse(env['DSH_KB_CONFIG']!)).toEqual(knowledgeConfig);
   });
-  it('keeps an explicit knowledge base token over the platform key fallback', () => {
-    const { config } = fixture();
-    const env = buildChildEnv(config, {
-      DSH_KB_API_TOKEN: 'explicit-token',
-      HUAWEICLOUD_SDK_MEMORY_API_KEY: 'platform-key',
+  it('keeps an explicitly exported knowledge base list over the platform one', () => {
+    const config = loadAdapterConfig({
+      env: {},
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: [{ id: 'platform' }],
+          },
+        }),
+      },
     });
-    expect(env['DSH_KB_API_TOKEN']).toBe('explicit-token');
+    const env = buildChildEnv(config, { DSH_KB_CONFIG: '[{"id":"explicit"}]' });
+    expect(env['DSH_KB_CONFIG']).toBe('[{"id":"explicit"}]');
+  });
+  it('does not invent a knowledge base list when the platform sends none', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, {});
+    expect(env['DSH_KB_CONFIG']).toBeUndefined();
   });
 });
 

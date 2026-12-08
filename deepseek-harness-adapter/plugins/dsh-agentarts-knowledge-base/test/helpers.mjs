@@ -128,3 +128,26 @@ export function createMockCtx() {
   }
   return ctx
 }
+
+/**
+ * A stand-in for the IAM credential capability.
+ *
+ * The gateway and tool tests inject this double so the request pipeline stays
+ * testable while the IAM exchange is unimplemented.
+ *
+ * @param {object} [options]
+ * @param {string} [options.token] - the token the double presents
+ * @returns {{isConfigured: boolean, authorize: Function, describe: Function}}
+ */
+export function createFakeAuth(options = {}) {
+  const token = options.token ?? 'fake-token'
+  return {
+    isConfigured: true,
+    authorize(request) {
+      return { ...(request.headers ?? {}), authorization: `Bearer ${token}` }
+    },
+    describe() {
+      return 'IAM credential: test double'
+    },
+  }
+}

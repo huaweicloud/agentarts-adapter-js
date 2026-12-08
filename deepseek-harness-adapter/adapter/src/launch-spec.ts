@@ -5,7 +5,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { buildChildEnv, loadAdapterConfig, resolveKbApiToken } from './config.js'
+import { buildChildEnv, loadAdapterConfig } from './config.js'
 import { headlessFrames } from './headless-frames.js'
 
 /** 精确白名单；DataLake 端点凭证变量名待确认后补充 */
@@ -17,7 +17,7 @@ const PASSTHROUGH = [
 /**
  * 知识库插件（dsh-agentarts-knowledge-base）环境变量前缀。
  * 匹配此模式的环境变量会被透传给 DSH 子进程，
- * 使知识库插件能在子进程中读取 DSH_KB_BASE_URL 等配置。
+ * 使知识库插件能在子进程中读取 DSH_KB_CONFIG 等配置。
  */
 const KB_ENV_PREFIX = 'DSH_KB_'
 
@@ -25,8 +25,7 @@ const KB_ENV_PREFIX = 'DSH_KB_'
  * 最小可运行版 LaunchSpec，白名单与凭证逻辑后续扩充，
  * 此处保证适配器独立可运行。不全量继承 Adapter 环境——召回凭证不进子进程。
  * 前缀放行仅 AGENTRUN_*；MCP 只放行端点变量 MCP_*_URL，未列入白名单的凭证类变量一律过滤。
- * DSH_KB_* 放行给知识库插件：其中 DSH_KB_API_TOKEN 是该插件自己的凭证，
- * 与白名单里按名放行的 DEEPSEEK_API_KEY 同级。
+ * DSH_KB_* 放行给知识库插件（知识库清单 DSH_KB_CONFIG 等）。
  */
 export function buildLaunchSpec(req: RoundRequest, recallResult: string): LaunchSpec {
     const env: Record<string, string> = {}
@@ -39,10 +38,6 @@ export function buildLaunchSpec(req: RoundRequest, recallResult: string): Launch
             env[key] = value
         }
     }
-    // 知识库 token 回退：未显式导出 DSH_KB_API_TOKEN 时使用 AgentArts 平台密钥，
-    // 与 buildChildEnv 的规则一致，三条启动路径行为相同。
-    const kbApiToken = resolveKbApiToken(process.env);
-    if (kbApiToken !== undefined) env['DSH_KB_API_TOKEN'] = kbApiToken;
     // Observation config goes to the child with the plugin's canonical lower-case names.
     Object.assign(env, readInstrumentationChildEnv(process.env))
     env[ENV_SESSION_ID] = req.sessionId

@@ -1,67 +1,116 @@
 # dsh-agentarts-knowledge-base 详细说明
 
-本页补充 [README](../README.md) 未展开的部分：数据面接口契约、配置来源优先级与已知限制。
+## 1. 平台下发的知识库清单
 
-## 数据面接口契约
+平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KB_CONFIG`
+（JSON 数组）转发给 DSH 子进程，插件按同一格式解析：
 
-插件自带数据面客户端（`src/gateway.js`），不依赖官方 SDK。
+```json
+[{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
+   "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
+   "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false } }]
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 知识库 ID，进请求路径 `knowledge_base_id` |
+| `name` | string | 名称，写进工具描述 |
+| `auth_type` | string | 鉴权类型，平台当前只支持 `IAM` |
+| `endpoint` | string | 该 region 的控制面地址（同一 region 所有用户相同） |
+| `search_config.top_k` | integer | 该知识库的默认返回条数（1-1000） |
+| `search_config.min_score` | number | 该知识库的默认相似度阈值（0-1） |
+| `search_config.rerank` | boolean | 该知识库是否默认开启重排序 |
+
+缺 `id` 的条目会被丢弃；`name` 缺省取 `id`；`search_config` 缺省时用内置默认值
+（`top_k` 5、`min_score` 0.5、`rerank` false）；`top_k` / `min_score` 会被夹到接口允许的区间。
+
+## 2. 配置来源优先级
+
+1. 环境变量 `DSH_KB_CONFIG`（平台下发）
+2. 运行时配置文件 `$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC）
+3. bundle patch 行的 `knowledgeBases`
+
+知识库清单整份取用，不做逐条合并。`DSH_KB_ENABLED` 与 `DSH_KB_TIMEOUT_MS` 各来源独立生效。
+
+## 3. IAM 鉴权能力
+
+`src/iam-auth.js` 是知识库控制面的鉴权入口，接口形状：
+
+- 每个插件激活一个实例；
+- 凭据在**调用时**读取，轮换无需重启；
+- `authorize(request)` 返回要发出的请求头；
+- 没有可用凭据时 `isConfigured` 为 false。
+
+**IAM 交换尚未实现**，`authorize()` 直接抛错、请求不会被发出。实现只需补这一个文件。
+
+## 4. 工具命名
+
+| 知识库数量 | 工具名 |
+|---|---|
+| 1 个 | `knowledge_query` |
+| 多个 | `knowledge_query_<id>`（`<id>` 里的非字母数字字符替换为 `_`） |
+
+每个工具的 `description` 里带上知识库名称，模型据此区分；`top_k` / `min_score` / `rerank`
+的默认值取自该知识库的 `search_config`，模型可以在单次调用里覆盖。
+
+## 5. 对接的 API 接口
 
 | 项目 | 值 |
 | --- | --- |
 | 接口路径 | `POST /v1/core/knowledge-bases/{knowledge_base_id}/search` |
 | 操作 ID | `SearchCoreKnowledgeBase` |
-| 鉴权 | `Authorization: Bearer <api token>` |
+| 鉴权 | IAM（待实现） |
 | Content-Type | `application/json` |
 
 请求体：
 
-| 字段 | 类型 | 必填 | 约束 | 默认值 |
-| --- | --- | --- | --- | --- |
-| `query` | string | 是 | 长度 1-2048 | — |
-| `top_k` | integer | 否 | 1-1000 | 服务端默认 |
-| `min_score` | number | 否 | 0-1 | 服务端默认（0） |
-| `rerank` | boolean | 否 | true/false | 服务端默认（false） |
+| 字段 | 类型 | 必填 | 来源 | 说明 |
+|---|---|---|---|---|
+| `query` | string | 是 | 模型传入 | 自然语言检索内容，1-2048 字符 |
+| `top_k` | integer | 否 | 模型传入或该知识库的 `search_config.top_k` | 返回前 K 个结果（1-1000） |
+| `min_score` | number | 否 | 模型传入或该知识库的 `search_config.min_score` | 最小相似度阈值（0-1） |
+| `rerank` | boolean | 否 | 模型传入或该知识库的 `search_config.rerank` | 是否开启重排序 |
 
 响应体：
 
 | 字段 | 类型 | 说明 |
-| --- | --- | --- |
+|---|---|---|
 | `total` | integer | 命中结果总数（0-65535） |
-| `search_result_list` | array | 命中文档列表，最多 1000 条 |
+| `search_result_list` | array | 命中文档列表 |
 
-`search_result_list` 元素字段：`doc_id`、`chunk_id`、`title`、`chunk_text`、
-`update_date_time`、`doc_type`、`file_path`、`category`、`tags`、`score`、
-`subtitle`、`repo_id`、`image_ids`、`image_paths`。其中 `doc_id`、`chunk_id`、
-`title`、`chunk_text`、`score` 是每条命中恒有的字段，工具的输出契约据此声明必填；
-其余字段按命中内容可能缺省。
+每条文档（`CoreKnowledgeBaseChatReferenceInfo`）：
 
-错误响应（`error_code` / `error_msg`）：
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `doc_id` | string | 是 | 文档 ID（1-64 字符） |
+| `chunk_id` | string | 是 | 分片 ID |
+| `title` | string | 是 | 文档标题 |
+| `chunk_text` | string | 是 | 文本内容 |
+| `score` | number | 是 | 相似度评分（ES 打分，0-10000） |
+| `subtitle` | string | 否 | 文档子标题 |
+| `category` | string | 否 | 文档目录（叶子节点） |
+| `tags` | string[] | 否 | 文档标签列表（最多 250 个） |
+| `doc_type` | string | 否 | 文档类型：`doc`（文档）或 `faq`（问答） |
+| `update_date_time` | string | 否 | 更新时间 |
+| `file_path` | string | 否 | 文档归档路径 |
+| `repo_id` | string | 否 | 知识库标识 |
+| `image_ids` | string[] | 否 | 切片中图片 ID 列表（最多 100 个） |
+| `image_paths` | string[] | 否 | 切片中图片访问路径列表（最多 100 个） |
+
+错误响应：
 
 | HTTP 状态码 | 错误码 | 说明 |
-| --- | --- | --- |
+|---|---|---|
 | 400 | `AgentArts.05010001` | 请求参数错误 |
 | 401 | `AgentArts.05010002` | 鉴权失败 |
-| 403 | `AgentArts.05010002` | 禁止访问（认证后权限不足） |
-| 404 | `AgentArts.05010003` | 找不到资源 |
+| 403 | `AgentArts.05010002` | 权限不足（响应体带 IAM5 的 `coded_authorization_message`） |
+| 404 | `AgentArts.05010003` | 资源不存在 |
 | 500 | `AgentArts.05010005` | 服务内部错误 |
 
-## 配置来源优先级
+## 6. 已知限制
 
-`resolveConfig()` 按以下顺序取值，先命中者生效：
-
-1. 环境变量（`DSH_KB_*`）
-2. 运行时配置文件 `$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC，支持 `//` 与 `/* */` 注释）
-3. bundle patch 行的 `config`（`cordis.patch.yml`）
-4. 内置默认值
-
-配置文件不存在时静默跳过；存在但解析失败时按告警处理并继续使用其余来源，不阻断会话。
-
-## 已知限制
-
-- `DSH_KB_API_TOKEN` 在适配器部署中可由 `HUAWEICLOUD_SDK_MEMORY_API_KEY` 回退填充：
-  二者是同一平台签发的凭据，但知识库接口是控制面、记忆接口是数据面，若平台侧不通用，
-  显式设置 `DSH_KB_API_TOKEN` 即可覆盖该回退。
-- 接口只支持单个知识库 ID；批量检索需由调用方逐个发起。
+- IAM 鉴权尚未实现，工具调用会以明确的错误信息失败。
+- 接口只支持单个知识库 ID；一次调用只检索一个知识库。
 - 检索结果不含图片内容本身：`image_ids` 与 `image_paths` 仅随结果返回，插件不做下载。
 - `min_score` 由服务端在 `top_k` 截断之后应用，因此高 `top_k` 与高 `min_score` 组合的实际命中数可能少于 `top_k`。
 - `score` 的取值范围在接口文档中记为 0-10000（ES 打分），而响应示例为 0.95；

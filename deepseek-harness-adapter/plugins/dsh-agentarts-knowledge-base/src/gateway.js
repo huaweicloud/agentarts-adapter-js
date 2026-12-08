@@ -1,5 +1,5 @@
 /**
- * The AgentArts knowledge base data-plane client.
+ * The AgentArts knowledge base control-plane client.
  *
  * Wire format:
  *
@@ -7,8 +7,9 @@
  * | --- | --- |
  * | search | `POST /v1/core/knowledge-bases/{knowledge_base_id}/search` |
  *
- * Auth is `Authorization: Bearer <api token>`. Failures become
- * {@link GatewayError} so callers can degrade gracefully.
+ * Authentication is the IAM credential owned by
+ * {@link import('./iam-auth.js').IamAuth}. Failures become {@link GatewayError}
+ * so callers can degrade gracefully.
  *
  * @module dsh-agentarts-knowledge-base/gateway
  */
@@ -16,7 +17,7 @@
 /** Failure of one gateway call. `code` is stable and safe to branch on. */
 export class GatewayError extends Error {
   /**
-   * @param {string} code - `unconfigured` | `timeout` | `aborted` | `http` | `network`
+   * @param {string} code - `unconfigured` | `auth` | `timeout` | `aborted` | `http` | `network`
    * @param {string} message - human readable detail
    */
   constructor(code, message) {
@@ -78,11 +79,10 @@ function stringList(value) {
 /**
  * Normalize one search hit into the tool's canonical output shape.
  *
- * The API documents `doc_id`, `chunk_id`, `title`, `chunk_text` and `score` on
- * every hit; the remaining fields are present only when the document carries
- * them. Normalizing here keeps the tool's output contract satisfied for every
- * hit that reaches it, so one partially populated row cannot invalidate the
- * whole search result.
+ * `doc_id`, `chunk_id`, `title`, `chunk_text` and `score` are present on every
+ * hit; the other fields appear only when the document carries them. Filling
+ * them in keeps the output contract satisfied for every hit, so one partially
+ * populated row cannot invalidate the whole result.
  *
  * @param {unknown} entry - one entry of `search_result_list`
  * @returns {KnowledgeSearchResult|undefined} the normalized hit, absent when the entry is not an object
@@ -126,43 +126,45 @@ export function normalizeHit(entry) {
   return normalized
 }
 
-/** The knowledge base gateway. One instance per plugin activation. */
+/** The knowledge base gateway. One instance per knowledge base. */
 export class KnowledgeBaseGateway {
   #config
-  #env
+  #knowledgeBase
+  #auth
 
   /**
    * @param {object} config - resolved configuration (see `resolveConfig`)
-   * @param {Record<string, string|undefined>} [env] - environment source
+   * @param {object} knowledgeBase - the knowledge base this gateway serves
+   * @param {import('./iam-auth.js').IamAuth} auth - the IAM credential
    */
-  constructor(config, env = process.env) {
+  constructor(config, knowledgeBase, auth) {
     this.#config = config
-    this.#env = env
+    this.#knowledgeBase = knowledgeBase
+    this.#auth = auth
   }
 
-  /**
-   * The API token. The environment wins so a token exported after the plugin
-   * was applied is picked up without a restart; the resolved configuration is
-   * the fallback for deployments that carry the token in the config file.
-   *
-   * @returns {string}
-   */
-  get apiToken() {
-    const fromEnv = this.#env['DSH_KB_API_TOKEN']
-    if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
-    return this.#config.apiToken
+  /** The knowledge base this gateway serves. */
+  get knowledgeBase() {
+    return this.#knowledgeBase
   }
 
-  /** Data-plane base URL for this gateway (no trailing slash). */
+  /** The request deadline applied to every call, in milliseconds. */
+  get timeoutMs() {
+    return this.#config.timeoutMs
+  }
+
+  /** Control-plane base URL for this gateway (no trailing slash). */
   get baseUrl() {
-    const raw = typeof this.#config.baseUrl === 'string' ? this.#config.baseUrl.trim() : ''
+    const raw = typeof this.#knowledgeBase.endpoint === 'string'
+      ? this.#knowledgeBase.endpoint.trim()
+      : ''
     const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
     return withScheme.replace(/\/+$/, '')
   }
 
   /**
-   * One HTTP call, with the deadline and the caller's cancellation both wired
-   * into `fetch` so an abandoned request is really aborted.
+   * One HTTP call, with the deadline and the caller's cancellation wired into
+   * `fetch`, so an abandoned request is really aborted.
    *
    * @param {string} method - HTTP method
    * @param {string} path - path beginning with `/`
@@ -170,27 +172,31 @@ export class KnowledgeBaseGateway {
    * @returns {Promise<any>} parsed JSON body
    */
   async request(method, path, options) {
-    if (this.apiToken === '') {
-      throw new GatewayError('unconfigured', 'apiToken is empty')
-    }
-
     const url = `${this.baseUrl}${path}`
     const timeoutMs = options.timeoutMs ?? this.#config.timeoutMs
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal =
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
+    const body = options.body === undefined ? undefined : JSON.stringify(options.body)
+
+    let headers
+    try {
+      headers = this.#auth.authorize({
+        method,
+        url,
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'IamAuthError') {
+        throw new GatewayError('auth', error.message)
+      }
+      throw error
+    }
 
     let response
     try {
-      response = await fetch(url, {
-        method,
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this.apiToken}`,
-        },
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        signal,
-      })
+      response = await fetch(url, { method, headers, body, signal })
     } catch (error) {
       if (error?.name === 'TimeoutError') {
         throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
@@ -204,14 +210,20 @@ export class KnowledgeBaseGateway {
     if (!response.ok) {
       let code = 'UNKNOWN_ERROR'
       let message = `HTTP ${response.status}`
+      let authorization = ''
       try {
         const payload = await response.json()
         if (typeof payload?.error_code === 'string') code = payload.error_code
         if (typeof payload?.error_msg === 'string') message = payload.error_msg
+        // IAM reports why an otherwise valid credential was refused.
+        if (typeof payload?.coded_authorization_message === 'string') {
+          authorization = payload.coded_authorization_message
+        }
       } catch {
         // A non-JSON error body keeps the HTTP status message.
       }
-      throw new GatewayError('http', `${options.label} failed: [${code}] ${message}`)
+      const detail = authorization === '' ? message : `${message} (${authorization})`
+      throw new GatewayError('http', `${options.label} failed: [${code}] ${detail}`)
     }
 
     const contentType = response.headers.get('content-type') ?? ''
@@ -227,13 +239,13 @@ export class KnowledgeBaseGateway {
 
   /** The knowledge base path prefix every search call uses. */
   #kbPath() {
-    const kbId = String(this.#config.knowledgeBaseId ?? '').trim()
+    const kbId = String(this.#knowledgeBase.id ?? '').trim()
     if (kbId === '') throw new GatewayError('unconfigured', 'knowledgeBaseId is not set')
     return `/v1/core/knowledge-bases/${encodeURIComponent(kbId)}`
   }
 
   /**
-   * Semantic search over the knowledge base.
+   * Semantic search over one knowledge base.
    *
    * @param {string} query - natural language query
    * @param {{topK?: number, minScore?: number, rerank?: boolean, signal?: AbortSignal, timeoutMs?: number}} [options]
@@ -244,7 +256,7 @@ export class KnowledgeBaseGateway {
     const body = { query }
     if (options.topK !== undefined) body.top_k = options.topK
     if (options.minScore !== undefined) body.min_score = options.minScore
-    body.rerank = options.rerank === undefined ? this.#config.defaults.rerank : options.rerank
+    body.rerank = options.rerank === undefined ? this.#knowledgeBase.defaults.rerank : options.rerank
 
     const payload = await this.request('POST', `${this.#kbPath()}/search`, {
       body,
@@ -253,8 +265,8 @@ export class KnowledgeBaseGateway {
       timeoutMs: options.timeoutMs ?? this.#config.timeoutMs,
     })
 
-    // Normalize the response: every hit satisfies the tool's output contract,
-    // and the server's hit count is reported as the total.
+    // Normalize the response: every hit satisfies the output contract, and the
+    // server's hit count is reported as the total.
     const data = payload !== null && typeof payload === 'object' ? payload : {}
     const entries = Array.isArray(data.search_result_list) ? data.search_result_list : []
     const results = entries

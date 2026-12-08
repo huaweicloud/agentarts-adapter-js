@@ -1,8 +1,9 @@
 /**
  * Integration tests for the plugin entry point (index.js apply function).
  *
- * Verifies that the plugin correctly reads configuration, registers tools,
- * injects system prompt sections, and handles disabled/unconfigured states.
+ * Verifies that the plugin reads the platform's knowledge base list, registers
+ * one tool per knowledge base, injects the system prompt guidance, and stays
+ * inert when it is disabled or unconfigured.
  */
 
 import test, { after, before } from 'node:test'
@@ -11,7 +12,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, name, inject } from '../index.js'
-import { TOOLS_PROMPT } from '../src/tools.js'
 
 // The plugin reads its runtime config file from `$DSH_HOME/plugins/...`; point
 // it at an empty directory so a real installation cannot influence the tests.
@@ -72,14 +72,18 @@ function createMockCtx() {
   }
 }
 
+const KNOWLEDGE_BASE = {
+  id: '123',
+  name: '旅游指导手册',
+  auth_type: 'IAM',
+  endpoint: 'https://agentarts.cn-north-4.myhuaweicloud.com',
+  search_config: { top_k: 5, min_score: 0.5, rerank: false },
+}
+
 const VALID_CONFIG = {
   enabled: true,
-  baseUrl: 'https://api.example.com',
-  knowledgeBaseId: 'kb-123',
-  apiToken: 'test-token',
+  knowledgeBases: [KNOWLEDGE_BASE],
   timeoutMs: 5000,
-  defaults: { topK: 5, minScore: 0.5, rerank: false },
-  injectPromptGuidance: true,
 }
 
 // ── Module exports ──
@@ -94,41 +98,53 @@ test('module declares tools dependency', () => {
 
 // ── apply: happy path ──
 
-test('apply registers knowledge_query tool when fully configured', () => {
+test('apply registers a tool when a knowledge base is configured', () => {
   const ctx = createMockCtx()
   apply(ctx, VALID_CONFIG)
 
   assert.equal(ctx.registered.length, 1)
   assert.equal(ctx.registered[0].name, 'knowledge_query')
+  assert.match(ctx.registered[0].description, /旅游指导手册/)
 })
 
-test('apply registers system prompt section when injectPromptGuidance is true', () => {
+test('apply registers one tool per knowledge base', () => {
+  const ctx = createMockCtx()
+  apply(ctx, {
+    ...VALID_CONFIG,
+    knowledgeBases: [KNOWLEDGE_BASE, { ...KNOWLEDGE_BASE, id: '456', name: '员工手册' }],
+  })
+
+  assert.equal(ctx.registered.length, 2)
+  assert.equal(ctx.registered[0].name, 'knowledge_query_123')
+  assert.equal(ctx.registered[1].name, 'knowledge_query_456')
+})
+
+test('apply registers the system prompt section', () => {
   const ctx = createMockCtx()
   apply(ctx, VALID_CONFIG)
 
   assert.equal(ctx.sections.length, 1)
   assert.equal(ctx.sections[0].name, 'tool:knowledge_base')
   assert.equal(ctx.sections[0].order, 107)
-  assert.equal(ctx.sections[0].text, TOOLS_PROMPT)
+  assert.match(ctx.sections[0].text, /旅游指导手册/)
   // Literal text: the harness would otherwise interpolate `{{variable}}` references.
   assert.equal(ctx.sections[0].interpolate, false)
 })
 
-test('apply skips system prompt section when injectPromptGuidance is false', () => {
-  const ctx = createMockCtx()
-  apply(ctx, { ...VALID_CONFIG, injectPromptGuidance: false })
-
-  assert.equal(ctx.registered.length, 1) // tool still registered
-  assert.equal(ctx.sections.length, 0)    // but no prompt section
-})
-
-test('apply logs active status on success', () => {
+test('apply logs the active knowledge bases', () => {
   const ctx = createMockCtx()
   apply(ctx, VALID_CONFIG)
 
   const infoCalls = ctx.logger.calls.filter(c => c.level === 'info')
   assert.ok(infoCalls.some(c => c.message.includes('active')))
-  assert.ok(infoCalls.some(c => c.message.includes('kb-123')))
+  assert.ok(infoCalls.some(c => c.message.includes('123')))
+})
+
+test('apply warns that the IAM credential is not implemented yet', () => {
+  const ctx = createMockCtx()
+  apply(ctx, VALID_CONFIG)
+
+  assert.ok(ctx.logger.calls.some(c => c.level === 'warn' && /IAM authentication/.test(c.message)))
 })
 
 // ── apply: disabled ──
@@ -143,24 +159,18 @@ test('apply does nothing when enabled is false', () => {
 
 // ── apply: unconfigured ──
 
-test('apply does not register tools when baseUrl is missing', () => {
+test('apply does not register tools when no knowledge base is configured', () => {
   const ctx = createMockCtx()
-  apply(ctx, { ...VALID_CONFIG, baseUrl: '' })
+  apply(ctx, { enabled: true, knowledgeBases: [] })
 
   assert.equal(ctx.registered.length, 0)
   assert.equal(ctx.sections.length, 0)
+  assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /inactive/.test(c.message)))
 })
 
-test('apply does not register tools when knowledgeBaseId is missing', () => {
+test('apply does not register tools when a knowledge base has no endpoint', () => {
   const ctx = createMockCtx()
-  apply(ctx, { ...VALID_CONFIG, knowledgeBaseId: '' })
-
-  assert.equal(ctx.registered.length, 0)
-})
-
-test('apply does not register tools when apiToken is missing', () => {
-  const ctx = createMockCtx()
-  apply(ctx, { ...VALID_CONFIG, apiToken: '' })
+  apply(ctx, { enabled: true, knowledgeBases: [{ id: 'kb-1' }] })
 
   assert.equal(ctx.registered.length, 0)
 })
@@ -194,39 +204,27 @@ test('apply tolerates ctx without get method', () => {
 
 test('apply handles undefined rawConfig (uses defaults)', () => {
   const ctx = createMockCtx()
-  // With no config and no env vars, the plugin will be enabled but unconfigured
-  // (no baseUrl, knowledgeBaseId, apiToken) so no tools should register.
+  // With no config and no env vars, the plugin is enabled but has no knowledge
+  // base, so no tools should register.
   apply(ctx, undefined)
 
   assert.equal(ctx.registered.length, 0)
 })
 
-// ── Environment variable config ──
+// ── Platform payload ──
 
-test('apply reads config from environment variables', () => {
-  const saved = {
-    BASE_URL: process.env.DSH_KB_BASE_URL,
-    KB_ID: process.env.DSH_KB_KNOWLEDGE_BASE_ID,
-    TOKEN: process.env.DSH_KB_API_TOKEN,
-  }
+test('apply reads the knowledge bases from the platform payload', () => {
+  const saved = process.env.DSH_KB_CONFIG
+  process.env.DSH_KB_CONFIG = JSON.stringify([KNOWLEDGE_BASE])
   try {
-    process.env.DSH_KB_BASE_URL = 'https://env.example.com'
-    process.env.DSH_KB_KNOWLEDGE_BASE_ID = 'env-kb'
-    process.env.DSH_KB_API_TOKEN = 'env-token'
-
     const ctx = createMockCtx()
     apply(ctx, { enabled: true })
 
     assert.equal(ctx.registered.length, 1)
     assert.equal(ctx.registered[0].name, 'knowledge_query')
   } finally {
-    // Restore
-    if (saved.BASE_URL === undefined) delete process.env.DSH_KB_BASE_URL
-    else process.env.DSH_KB_BASE_URL = saved.BASE_URL
-    if (saved.KB_ID === undefined) delete process.env.DSH_KB_KNOWLEDGE_BASE_ID
-    else process.env.DSH_KB_KNOWLEDGE_BASE_ID = saved.KB_ID
-    if (saved.TOKEN === undefined) delete process.env.DSH_KB_API_TOKEN
-    else process.env.DSH_KB_API_TOKEN = saved.TOKEN
+    if (saved === undefined) delete process.env.DSH_KB_CONFIG
+    else process.env.DSH_KB_CONFIG = saved
   }
 })
 
@@ -242,15 +240,15 @@ function writeConfigFile(content) {
 test('apply reads the runtime config file and prefers it over the bundle row', () => {
   const dir = writeConfigFile([
     '{',
-    '  // the file carries the deployment coordinates',
-    '  "baseUrl": "https://file.example.com",',
-    '  "knowledgeBaseId": "file-kb",',
-    '  "apiToken": "file-token"',
+    '  // the file carries the deployment knowledge bases',
+    '  "knowledgeBases": [',
+    '    { "id": "file-kb", "name": "文件知识库", "auth_type": "IAM", "endpoint": "https://kb.example" }',
+    '  ]',
     '}',
   ].join('\n'))
   try {
     const ctx = createMockCtx()
-    apply(ctx, { enabled: true, knowledgeBaseId: 'row-kb' })
+    apply(ctx, { enabled: true, knowledgeBases: [{ id: 'row-kb' }] })
 
     assert.equal(ctx.registered.length, 1)
     assert.ok(ctx.logger.calls.some(c => c.level === 'info' && c.message.includes('file-kb')))

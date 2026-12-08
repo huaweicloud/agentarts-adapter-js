@@ -1,13 +1,13 @@
 /**
  * The plugin's runtime configuration file.
  *
- * The file lives next to the installed plugin — `$DSH_HOME/plugins/<package>/config.json`
- * — and carries the same field names as the bundle patch row. It is JSONC: line
- * comments and block comments are allowed, so an operator can annotate it.
+ * The file lives next to the installed plugin —
+ * `$DSH_HOME/plugins/<package>/config.json` — and carries the same field
+ * names as the bundle patch row. It is JSONC: line comments and block comments
+ * are allowed.
  *
- * A missing file is the normal case and is not an error; an unreadable or
- * malformed file is reported to the caller so the plugin can warn and continue
- * with the remaining sources.
+ * A missing file is the normal case; an unreadable or malformed file is
+ * reported to the caller, which warns and continues with the other sources.
  *
  * @module dsh-agentarts-knowledge-base/file-config
  */
