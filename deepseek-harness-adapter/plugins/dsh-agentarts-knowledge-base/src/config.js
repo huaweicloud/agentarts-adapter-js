@@ -24,6 +24,8 @@
  * @module dsh-agentarts-knowledge-base/config
  */
 
+import { AK_ENV as IAM5_AK_ENV, SK_ENV as IAM5_SK_ENV } from './iam-auth.js'
+
 // ── Environment variable names ──
 
 export const ENV_ENABLED = 'DSH_KB_ENABLED'
@@ -198,9 +200,10 @@ export function resolveConfig(raw, env = process.env, fileConfig) {
  * Whether the plugin can talk to the knowledge base API at all.
  *
  * @param {object} config - resolved configuration
+ * @param {import('./iam-auth.js').IamAuth} auth - the IAM credential
  * @returns {{ok: true} | {ok: false, reason: string}}
  */
-export function checkReady(config) {
+export function checkReady(config, auth) {
   if (!config.enabled) return { ok: false, reason: 'plugin disabled (enabled: false)' }
   if (config.knowledgeBases.length === 0) {
     return { ok: false, reason: `no knowledge base is configured (export ${ENV_CONFIG} or set knowledgeBases in config)` }
@@ -208,6 +211,12 @@ export function checkReady(config) {
   const withoutEndpoint = config.knowledgeBases.find(entry => entry.endpoint === '')
   if (withoutEndpoint !== undefined) {
     return { ok: false, reason: `knowledge base "${withoutEndpoint.id}" has no endpoint` }
+  }
+  if (!auth.isConfigured) {
+    return {
+      ok: false,
+      reason: `no delegated IAM credential (export ${IAM5_AK_ENV} and ${IAM5_SK_ENV})`,
+    }
   }
   return { ok: true }
 }

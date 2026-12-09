@@ -11,12 +11,27 @@ import {
 
 class FakeProvider implements CredentialProvider {
   readonly calls: string[] = [];
+  readonly stsCalls: Array<{ provider: string; agencySessionName?: string }> = [];
 
   constructor(private readonly prefix = 'key-for-') {}
 
   async resolveApiKey(providerName: string): Promise<string> {
     this.calls.push(providerName);
     return `${this.prefix}${providerName}`;
+  }
+
+  async resolveStsCredentials(
+    providerName: string,
+    _workloadAccessToken: string,
+    _signal: AbortSignal,
+    agencySessionName?: string,
+  ) {
+    this.stsCalls.push({ provider: providerName, agencySessionName });
+    return {
+      accessKey: `ak-for-${providerName}`,
+      secretKey: `sk-for-${providerName}`,
+      securityToken: `token-for-${providerName}`,
+    };
   }
 }
 
@@ -88,6 +103,46 @@ describe('resolveCredentials', () => {
     expect(credentials.memoryApiKey).toBe('inline-memory');
     expect(credentials.mcpHeaders).toEqual({});
     expect(provider.calls).toEqual([]);
+  });
+
+  it('exchanges the knowledge base delegation for STS credentials', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      knowledge_config: [{ id: 'kb-1', credential_provider_name: 'kb-provider' }],
+    });
+    const provider = new FakeProvider();
+    const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
+    expect(credentials.knowledgeBaseSts).toEqual({
+      accessKey: 'ak-for-kb-provider',
+      secretKey: 'sk-for-kb-provider',
+      securityToken: 'token-for-kb-provider',
+    });
+    expect(provider.stsCalls).toEqual([{ provider: 'kb-provider', agencySessionName: undefined }]);
+  });
+
+  it('passes the named agency session to the delegation exchange', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      knowledge_config: [{
+        id: 'kb-1',
+        credential_provider_name: 'kb-provider',
+        agency_session_name: 'agency-1',
+      }],
+    });
+    const provider = new FakeProvider();
+    await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
+    expect(provider.stsCalls).toEqual([{ provider: 'kb-provider', agencySessionName: 'agency-1' }]);
+  });
+
+  it('does not exchange a delegation when the knowledge base names no provider', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      knowledge_config: [{ id: 'kb-1' }],
+    });
+    const provider = new FakeProvider();
+    const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
+    expect(credentials.knowledgeBaseSts).toBeUndefined();
+    expect(provider.stsCalls).toEqual([]);
   });
 });
 

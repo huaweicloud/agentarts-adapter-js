@@ -229,6 +229,30 @@ describe('child env injection', () => {
     const env = buildChildEnv(config, {});
     expect(env['DSH_KB_CONFIG']).toBeUndefined();
   });
+  it('passes the delegated knowledge base credential to the child', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, {}, {
+      knowledgeBaseSts: {
+        accessKey: 'delegated-ak',
+        secretKey: 'delegated-sk',
+        securityToken: 'delegated-token',
+      },
+      mcpHeaders: {},
+    });
+    expect(env['DSH_KB_AK']).toBe('delegated-ak');
+    expect(env['DSH_KB_SK']).toBe('delegated-sk');
+    expect(env['DSH_KB_SECURITY_TOKEN']).toBe('delegated-token');
+    // The SDK-wide AK/SK stay untouched: other components sign with them.
+    expect(env['HUAWEICLOUD_SDK_AK']).toBeUndefined();
+  });
+  it('keeps an explicitly exported knowledge base credential over the delegated one', () => {
+    const { config } = fixture();
+    const env = buildChildEnv(config, { DSH_KB_AK: 'explicit-ak' }, {
+      knowledgeBaseSts: { accessKey: 'delegated-ak', secretKey: 'delegated-sk' },
+      mcpHeaders: {},
+    });
+    expect(env['DSH_KB_AK']).toBe('explicit-ak');
+  });
 });
 
 describe('profile rendering', () => {

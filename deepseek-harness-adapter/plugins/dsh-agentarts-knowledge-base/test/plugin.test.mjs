@@ -15,17 +15,28 @@ import { apply, name, inject } from '../index.js'
 
 // The plugin reads its runtime config file from `$DSH_HOME/plugins/...`; point
 // it at an empty directory so a real installation cannot influence the tests.
+// The delegated credential comes from the environment.
 let dshHome = ''
 let savedDshHome = process.env.DSH_HOME
+const savedCredential = {
+  ak: process.env.DSH_KB_AK,
+  sk: process.env.DSH_KB_SK,
+}
 
 before(() => {
   dshHome = mkdtempSync(join(tmpdir(), 'kb-plugin-'))
   process.env.DSH_HOME = dshHome
+  process.env.DSH_KB_AK = 'AKIDEXAMPLE'
+  process.env.DSH_KB_SK = 'SECRETEXAMPLE'
 })
 
 after(() => {
   if (savedDshHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = savedDshHome
+  if (savedCredential.ak === undefined) delete process.env.DSH_KB_AK
+  else process.env.DSH_KB_AK = savedCredential.ak
+  if (savedCredential.sk === undefined) delete process.env.DSH_KB_SK
+  else process.env.DSH_KB_SK = savedCredential.sk
   rmSync(dshHome, { recursive: true, force: true })
 })
 
@@ -138,13 +149,25 @@ test('apply logs the active knowledge bases', () => {
   const infoCalls = ctx.logger.calls.filter(c => c.level === 'info')
   assert.ok(infoCalls.some(c => c.message.includes('active')))
   assert.ok(infoCalls.some(c => c.message.includes('123')))
+  assert.ok(infoCalls.some(c => c.message.includes('delegated')))
 })
 
-test('apply warns that the IAM credential is not implemented yet', () => {
-  const ctx = createMockCtx()
-  apply(ctx, VALID_CONFIG)
+test('apply does not register tools when the delegated credential is missing', () => {
+  const saved = { ak: process.env.DSH_KB_AK, sk: process.env.DSH_KB_SK }
+  delete process.env.DSH_KB_AK
+  delete process.env.DSH_KB_SK
+  try {
+    const ctx = createMockCtx()
+    apply(ctx, VALID_CONFIG)
 
-  assert.ok(ctx.logger.calls.some(c => c.level === 'warn' && /IAM authentication/.test(c.message)))
+    assert.equal(ctx.registered.length, 0)
+    assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM credential/.test(c.message)))
+  } finally {
+    if (saved.ak === undefined) delete process.env.DSH_KB_AK
+    else process.env.DSH_KB_AK = saved.ak
+    if (saved.sk === undefined) delete process.env.DSH_KB_SK
+    else process.env.DSH_KB_SK = saved.sk
+  }
 })
 
 // ── apply: disabled ──

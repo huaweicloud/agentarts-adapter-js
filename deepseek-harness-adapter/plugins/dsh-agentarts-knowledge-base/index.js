@@ -68,27 +68,26 @@ export function apply(ctx, rawConfig) {
     log.warn(`config file ignored — ${file.error} (${file.path})`)
   }
   const config = resolveConfig(rawConfig, process.env, file.config)
+  // The IAM credential capability. The delegated credential is read from the
+  // environment at call time, so a rotated credential is picked up without a
+  // restart.
+  const auth = new IamAuth()
   // The master switch: when off, nothing is registered.
   if (!config.enabled) return
 
-  const readiness = checkReady(config)
+  const readiness = checkReady(config, auth)
   if (!readiness.ok) {
     // Unconfigured is a normal state: stay mounted and register nothing.
     log.info(`inactive — ${readiness.reason}`)
     return
   }
 
-  // The IAM credential capability. It refuses to authenticate while the
-  // exchange is unimplemented, so calls fail explicitly.
-  const auth = new IamAuth({ config })
-  log.warn(`IAM authentication is not implemented yet — ${auth.describe()}`)
-
   const total = config.knowledgeBases.length
   for (const knowledgeBase of config.knowledgeBases) {
     // Each request owns its AbortSignal, so the gateway holds nothing to dispose.
     const gateway = new KnowledgeBaseGateway(config, knowledgeBase, auth)
     applyTools(ctx, gateway, knowledgeBase, total)
-    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${gateway.baseUrl}`)
+    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${gateway.baseUrl} — ${auth.describe()}`)
   }
 
   // The prompt registry is read without a hard dependency; `ctx.effect` makes

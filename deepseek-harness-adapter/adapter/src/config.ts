@@ -22,6 +22,7 @@ import { parse } from 'yaml';
 import type {
   AdapterConfig,
   ConfigArgvOverrides,
+  KnowledgeBaseConfig,
   McpUpstream,
   MemorySettings,
   ModelProtocol,
@@ -99,6 +100,17 @@ function optionalString(record: UnknownRecord, key: string, source: string): str
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string') throw new Error(`${source}.${key}: expected a string`);
   return value;
+}
+
+/** Read a numeric field, clamped into range; an unusable value falls back. */
+function numberOr(
+  value: unknown,
+  fallback: number,
+  { min = Number.NEGATIVE_INFINITY, max = Number.POSITIVE_INFINITY } = {},
+): number {
+  const parsed = typeof value === 'number' && Number.isFinite(value) ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
 }
 
 /** Resolve MODEL_PROVIDER (openai|maas|anthropic) into the pi-ai wire protocol. */
@@ -248,6 +260,50 @@ function normalizeMemory(metadata: UnknownRecord): MemorySettings | undefined {
   };
 }
 
+/**
+ * Extract the knowledge bases the platform delegates.
+ *
+ * `agent_metadata.knowledge_config` is a list; each entry names the knowledge
+ * base, its regional control-plane endpoint and the search defaults the
+ * platform fills in for the deployment. The delegation parameters
+ * (`credential_provider_name`, `agency_session_name`) are optional: the
+ * platform does not send them today, so the environment can supply them.
+ */
+function normalizeKnowledgeBases(
+  metadata: UnknownRecord,
+  env: NodeJS.ProcessEnv,
+): KnowledgeBaseConfig[] {
+  const raw = metadata['knowledge_config'];
+  if (!Array.isArray(raw)) return [];
+  const knowledgeBases: KnowledgeBaseConfig[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const id = optionalString(entry, 'id', 'agent_metadata.knowledge_config');
+    if (!id) continue;
+    const search = isRecord(entry['search_config']) ? entry['search_config'] : {};
+    const credentialProviderName =
+      optionalString(entry, 'credential_provider_name', 'agent_metadata.knowledge_config') ??
+      env[ADAPTER_ENV.knowledgeBaseCredentialProvider];
+    const agencySessionName =
+      optionalString(entry, 'agency_session_name', 'agent_metadata.knowledge_config') ??
+      env[ADAPTER_ENV.knowledgeBaseAgencySession];
+    knowledgeBases.push({
+      id,
+      name: optionalString(entry, 'name', 'agent_metadata.knowledge_config') ?? id,
+      authType: optionalString(entry, 'auth_type', 'agent_metadata.knowledge_config') ?? 'IAM',
+      endpoint: optionalString(entry, 'endpoint', 'agent_metadata.knowledge_config') ?? '',
+      searchConfig: {
+        topK: numberOr(search['top_k'], 5, { min: 1, max: 1000 }),
+        minScore: numberOr(search['min_score'], 0.5, { min: 0, max: 1 }),
+        rerank: search['rerank'] === true,
+      },
+      ...(credentialProviderName ? { credentialProviderName } : {}),
+      ...(agencySessionName ? { agencySessionName } : {}),
+    });
+  }
+  return knowledgeBases;
+}
+
 function parseStringArray(value: string | undefined, key: string): readonly string[] {
   if (!value) return [];
   const parsed: unknown = parse(value, { logLevel: 'silent' });
@@ -340,6 +396,7 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
     ...(skills ? { skills } : {}),
     mcps: normalizeMcpGateway(metadata),
     memory: normalizeMemory(metadata),
+    knowledgeBases: normalizeKnowledgeBases(metadata, env),
     dsh: {
       command: argv.dshCommand ?? env[ADAPTER_ENV.dshCommand] ?? 'dsh',
       args: argv.dshArgs ?? parseStringArray(env[ADAPTER_ENV.dshArgs], ADAPTER_ENV.dshArgs),
@@ -437,6 +494,16 @@ export function buildChildEnv(
   const knowledgeConfig = config.metadata['knowledge_config'];
   if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KB_CONFIG'] === undefined) {
     env['DSH_KB_CONFIG'] = JSON.stringify(knowledgeConfig);
+  }
+  // 委托凭据（STS）：AK/SK + 会话令牌，插件用它们做 SDK-HMAC-SHA256 签名。
+  // 变量名与 SDK 的 HUAWEICLOUD_SDK_AK/SK 分开，避免覆盖 OBS 等用途的全局凭据。
+  const kbSts = credentials?.knowledgeBaseSts;
+  if (kbSts !== undefined) {
+    if (env['DSH_KB_AK'] === undefined) env['DSH_KB_AK'] = kbSts.accessKey;
+    if (env['DSH_KB_SK'] === undefined) env['DSH_KB_SK'] = kbSts.secretKey;
+    if (env['DSH_KB_SECURITY_TOKEN'] === undefined && kbSts.securityToken !== undefined) {
+      env['DSH_KB_SECURITY_TOKEN'] = kbSts.securityToken;
+    }
   }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
   env['agent_metadata'] = JSON.stringify(config.metadata);

@@ -165,10 +165,13 @@ test('resolveConfig reads the timeout from the environment', () => {
 
 // ── Readiness ──
 
+const AUTH = { isConfigured: true }
+const NO_AUTH = { isConfigured: false }
+
 test('checkReady returns ok when a knowledge base is configured', () => {
   const config = resolveConfig(undefined, { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
-  assert.deepEqual(checkReady(config), { ok: true })
+  assert.deepEqual(checkReady(config, AUTH), { ok: true })
 })
 
 test('checkReady returns error when the plugin is disabled', () => {
@@ -176,13 +179,13 @@ test('checkReady returns error when the plugin is disabled', () => {
     DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
   })
 
-  const result = checkReady(config)
+  const result = checkReady(config, AUTH)
   assert.equal(result.ok, false)
   assert.match(result.reason, /disabled/)
 })
 
 test('checkReady returns error when no knowledge base is configured', () => {
-  const result = checkReady(resolveConfig(undefined, {}))
+  const result = checkReady(resolveConfig(undefined, {}), AUTH)
 
   assert.equal(result.ok, false)
   assert.match(result.reason, /knowledge base/)
@@ -194,7 +197,16 @@ test('checkReady returns error when a knowledge base has no endpoint', () => {
     DSH_KB_CONFIG: JSON.stringify([{ id: 'kb-1' }]),
   })
 
-  const result = checkReady(config)
+  const result = checkReady(config, AUTH)
   assert.equal(result.ok, false)
   assert.match(result.reason, /endpoint/)
+})
+
+test('checkReady returns error when the delegated credential is missing', () => {
+  const config = resolveConfig(undefined, { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
+
+  const result = checkReady(config, NO_AUTH)
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /IAM credential/)
+  assert.match(result.reason, /DSH_KB_AK/)
 })

@@ -1,21 +1,30 @@
 /**
  * The IAM authentication capability for the AgentArts knowledge base OpenAPI.
  *
- * The platform delegates knowledge base access with `auth_type: "IAM"`. This
- * module owns the credential: one instance per plugin activation, the
- * credential read at call time, and one method that returns the headers to
- * send.
+ * The knowledge base control plane is IAM-protected: the deployment presents a
+ * delegated credential — access key, secret key and delegation session token —
+ * and signs every request with it. The Adapter performs the delegation
+ * exchange and passes the credential in the environment; this capability signs
+ * with it.
  *
- * The IAM exchange itself is not implemented yet, so `authorize()` refuses to
- * authenticate instead of sending an unauthenticated request. Implement the
- * exchange here; nothing else in the plugin changes.
+ * Signing is delegated to the AgentArts SDK
+ * (`@huaweicloud/agentarts-sdk/sdk/utils/signer`), so the produced signature is
+ * the platform's own; nothing about the algorithm is reimplemented here.
+ *
+ * Only the delegated credential is accepted. Falling back to the deployment's
+ * own AK/SK would bypass the scope the delegation grants.
  *
  * @module dsh-agentarts-knowledge-base/iam-auth
  */
 
 import { randomUUID } from 'node:crypto'
 
-/** The IAM exchange is not implemented yet. */
+/** Environment variables carrying the delegated credential. */
+export const AK_ENV = 'DSH_KB_AK'
+export const SK_ENV = 'DSH_KB_SK'
+export const SECURITY_TOKEN_ENV = 'DSH_KB_SECURITY_TOKEN'
+
+/** The delegated credential is missing or unusable. */
 export class IamAuthError extends Error {
   constructor(message) {
     super(message)
@@ -23,26 +32,56 @@ export class IamAuthError extends Error {
   }
 }
 
+/**
+ * Load the SDK signer lazily, so a missing SDK surfaces as a tool error
+ * instead of a failed plugin activation.
+ *
+ * @returns {Promise<{signRequest: Function}>} the SDK signer module
+ */
+async function loadSigner() {
+  return import('@huaweicloud/agentarts-sdk/sdk/utils/signer')
+}
+
+function trimmed(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 /** The IAM credential for one plugin activation. */
 export class IamAuth {
-  #requestId
   #env
-  #config
+  #requestId
+  #loadSigner
 
   /**
    * @param {object} [options]
    * @param {Record<string, string|undefined>} [options.env] - environment source
-   * @param {object} [options.config] - the resolved configuration
+   * @param {string} [options.requestId] - fixed client request id, for reproducible signatures
+   * @param {() => Promise<{signRequest: Function}>} [options.loadSigner] - signer loader, for tests
    */
   constructor(options = {}) {
     this.#env = options.env ?? process.env
-    this.#config = options.config ?? {}
-    this.#requestId = randomUUID()
+    this.#requestId = options.requestId ?? randomUUID()
+    this.#loadSigner = options.loadSigner ?? loadSigner
   }
 
-  /** Whether a credential is available. */
+  /** The delegated access key. */
+  get accessKey() {
+    return trimmed(this.#env[AK_ENV])
+  }
+
+  /** The delegated secret key. */
+  get secretKey() {
+    return trimmed(this.#env[SK_ENV])
+  }
+
+  /** The delegation session token, empty when the delegation carries none. */
+  get securityToken() {
+    return trimmed(this.#env[SECURITY_TOKEN_ENV])
+  }
+
+  /** Whether a usable credential is available. */
   get isConfigured() {
-    return false
+    return this.accessKey !== '' && this.secretKey !== ''
   }
 
   /** The client request id this capability stamps on every request. */
@@ -51,20 +90,37 @@ export class IamAuth {
   }
 
   /**
-   * Apply the IAM credential to one request and return the headers to send.
+   * Sign one request and return the headers to send.
    *
    * @param {object} request - the request to authenticate
    * @param {string} request.method - HTTP method
    * @param {string} request.url - absolute request URL
    * @param {Record<string, string>} [request.headers] - the caller's headers
    * @param {string} [request.body] - the exact request body bytes
-   * @returns {Record<string, string>} the headers to send
-   * @throws {IamAuthError} when no credential can be presented
+   * @returns {Promise<Record<string, string>>} the headers to send
+   * @throws {IamAuthError} when no credential is configured
    */
-  authorize(request) {
-    throw new IamAuthError(
-      'IAM authentication for the AgentArts knowledge base OpenAPI is not implemented yet; '
-      + 'the request was not sent',
+  async authorize(request) {
+    if (!this.isConfigured) {
+      throw new IamAuthError(
+        `the delegated IAM credential is incomplete (export ${AK_ENV} and ${SK_ENV})`,
+      )
+    }
+    const { signRequest } = await this.#loadSigner()
+    // The SDK signer reads the key pair through getAk()/getSk() and the
+    // delegation token from `securityToken`.
+    const credentials = {
+      getAk: () => this.accessKey,
+      getSk: () => this.secretKey,
+      securityToken: this.securityToken,
+    };
+    return await signRequest(
+      request.method,
+      request.url,
+      { ...(request.headers ?? {}), 'X-Client-Request-ID': this.#requestId },
+      request.body,
+      [],
+      credentials,
     )
   }
 
@@ -74,6 +130,8 @@ export class IamAuth {
    * @returns {string}
    */
   describe() {
-    return 'IAM credential: not implemented yet'
+    return this.isConfigured
+      ? `IAM credential: delegated (${AK_ENV})`
+      : 'IAM credential: not configured'
   }
 }

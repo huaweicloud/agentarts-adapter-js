@@ -17,6 +17,9 @@
 #   DSH_KB_CONFIG      (optional; the platform's knowledge base list, JSON)
 #   DSH_KB_TIMEOUT_MS  (optional; positive integer, default 15000)
 #
+# The IAM delegated credential is not configured here: the Adapter injects
+# DSH_KB_AK / DSH_KB_SK / DSH_KB_SECURITY_TOKEN.
+#
 # Inserts one Host plugin row. The master switch can turn the plugin off
 # completely without uninstalling it:
 #

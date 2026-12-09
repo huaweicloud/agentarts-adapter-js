@@ -1,4 +1,4 @@
-﻿/** Exact document-defined environment key carrying the complete agent_metadata JSON object. */
+/** Exact document-defined environment key carrying the complete agent_metadata JSON object. */
 export const AGENT_METADATA_ENV = 'agent_metadata';
 
 /** Upper-case compatibility alias accepted as Adapter input; child injection uses agent_metadata. */

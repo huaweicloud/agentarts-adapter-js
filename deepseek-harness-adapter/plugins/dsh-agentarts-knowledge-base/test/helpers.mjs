@@ -133,7 +133,7 @@ export function createMockCtx() {
  * A stand-in for the IAM credential capability.
  *
  * The gateway and tool tests inject this double so the request pipeline stays
- * testable while the IAM exchange is unimplemented.
+ * testable without the delegated credential.
  *
  * @param {object} [options]
  * @param {string} [options.token] - the token the double presents
@@ -143,7 +143,7 @@ export function createFakeAuth(options = {}) {
   const token = options.token ?? 'fake-token'
   return {
     isConfigured: true,
-    authorize(request) {
+    async authorize(request) {
       return { ...(request.headers ?? {}), authorization: `Bearer ${token}` }
     },
     describe() {

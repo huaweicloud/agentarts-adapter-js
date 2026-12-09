@@ -13,8 +13,8 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 ## 特性
 
-- **零依赖**：纯 JavaScript，无需 TypeScript 编译，无外部依赖
-- **自包含控制面客户端**：直接调用 AgentArts OpenAPI，不依赖官方 SDK
+- **零依赖运行时**：纯 JavaScript，无需 TypeScript 编译；只依赖 AgentArts SDK（签名）
+- **自包含控制面客户端**：直接调用 AgentArts OpenAPI，不依赖官方 SDK 的客户端
 - **平台格式即事实来源**：适配器把 `agent_metadata.knowledge_config` 原样转发，插件按同一格式解析
 
 ## 安装
@@ -53,6 +53,9 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 | `DSH_KB_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
 | `DSH_KB_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
 | `DSH_KB_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
+| `DSH_KB_AK` | 是 | 委托凭据的 access key（适配器注入） |
+| `DSH_KB_SK` | 是 | 委托凭据的 secret key（适配器注入） |
+| `DSH_KB_SECURITY_TOKEN` | 否 | 委托会话令牌（适配器注入） |
 
 ### 运行时配置文件
 
@@ -90,11 +93,20 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 ## IAM 鉴权
 
-平台已确认知识库开放接口使用 **IAM 鉴权**（`auth_type: "IAM"`）。鉴权能力的接口形状已经定下来
-（`src/iam-auth.js`）：每个插件激活一个实例、凭据在调用时读取、一个方法返回要发出的请求头。
+知识库控制面是 IAM 保护的：部署使用**委托凭据**（access key、secret key、委托会话令牌），
+对每个请求做 SDK-HMAC-SHA256 签名，并带上 `X-Security-Token`。
 
-**IAM 交换本身尚未实现**，因此该能力拒绝鉴权：请求不会被发出，调用会得到一条明确的失败信息，
-而不是一个未鉴权的请求。实现只需补 `src/iam-auth.js` 这一个文件。
+- **凭据来源**：适配器用推理请求里的 WAT 向 Agent Identity 服务换取委托凭据，以
+  `DSH_KB_AK` / `DSH_KB_SK` / `DSH_KB_SECURITY_TOKEN` 注入子进程；插件在**每次调用时**读取，
+  轮换凭据无需重启插件。
+- **签名实现**：直接用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`），
+  产出的签名与平台自身一致，插件不重复实现签名算法。
+- **只认委托凭据**：不回退到部署自身的 AK/SK——那会绕过委托划定的权限范围。需要用自己的
+  AK/SK 时，显式导出 `DSH_KB_AK` / `DSH_KB_SK` 即可。
+- **未配置时**：插件保持挂载但不注册工具，日志说明缺少哪个变量。
+
+请求头（由 SDK 签名器产出）：`Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…,
+Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`、`X-Client-Request-ID`。
 
 ## 接口对接
 
@@ -102,7 +114,7 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 - **接口路径**: `POST /v1/core/knowledge-bases/{knowledge_base_id}/search`
 - **操作 ID**: `SearchCoreKnowledgeBase`
-- **鉴权**: IAM（待实现）
+- **鉴权**: IAM 委托凭据 + SDK-HMAC-SHA256 签名
 
 请求体与响应字段的完整说明见 [docs/DETAIL.md](docs/DETAIL.md)。
 
@@ -113,7 +125,7 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 ├── src/
 │   ├── config.js           # 配置解析（环境变量 > 配置文件 > 行内配置 > 默认值）
 │   ├── file-config.js      # 运行时配置文件读取（JSONC）
-│   ├── iam-auth.js         # IAM 鉴权能力（当前为空实现）
+│   ├── iam-auth.js         # IAM 鉴权能力（委托凭据 + SDK 签名）
 │   ├── gateway.js          # HTTP 客户端（AgentArts OpenAPI）
 │   ├── tools.js            # 工具注册（每个知识库一个）
 │   └── log.js              # 日志工具

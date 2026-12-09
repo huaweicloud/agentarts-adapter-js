@@ -8,9 +8,12 @@
 //
 // 配置优先级：环境变量 > 本文件 > bundle patch 行 > 内置默认值。
 // 环境变量清单（设置后覆盖本文件同名字段）：
-//   DSH_KB_ENABLED  — 总开关（true/false）
-//   DSH_KB_CONFIG   — 知识库清单（JSON 数组，同 knowledgeBases 字段）
-//   DSH_KB_TIMEOUT_MS — 请求超时（毫秒，正整数）
+//   DSH_KB_ENABLED     — 总开关（true/false）
+//   DSH_KB_CONFIG      — 知识库清单（JSON 数组，同 knowledgeBases 字段）
+//   DSH_KB_TIMEOUT_MS  — 请求超时（毫秒，正整数）
+//
+// IAM 委托凭据不在这里配置，由适配器注入：
+//   DSH_KB_AK / DSH_KB_SK / DSH_KB_SECURITY_TOKEN
 {
   "enabled": true,
 

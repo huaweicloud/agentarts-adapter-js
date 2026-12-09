@@ -181,7 +181,7 @@ export class KnowledgeBaseGateway {
 
     let headers
     try {
-      headers = this.#auth.authorize({
+      headers = await this.#auth.authorize({
         method,
         url,
         headers: { 'content-type': 'application/json' },

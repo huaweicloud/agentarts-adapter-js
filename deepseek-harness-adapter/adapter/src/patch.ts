@@ -180,6 +180,8 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     package: '@agentarts/dsh-agentarts-knowledge-base',
     vendor: 'vendor/dsh-agentarts-knowledge-base',
     source: '../../plugins/dsh-agentarts-knowledge-base/',
+    // The AgentArts SDK signer is a runtime dependency of this bundle.
+    withDependencies: true,
   },
   {
     // Vendored from the upstream release tarball; see plugins/agentarts-instrumentation-dsh/VENDORED.md.

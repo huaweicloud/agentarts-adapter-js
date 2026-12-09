@@ -34,14 +34,17 @@
 
 ## 3. IAM 鉴权能力
 
-`src/iam-auth.js` 是知识库控制面的鉴权入口，接口形状：
+`src/iam-auth.js` 是知识库控制面的鉴权入口：
 
-- 每个插件激活一个实例；
-- 凭据在**调用时**读取，轮换无需重启；
-- `authorize(request)` 返回要发出的请求头；
-- 没有可用凭据时 `isConfigured` 为 false。
+- 凭据来自环境变量 `DSH_KB_AK` / `DSH_KB_SK` / `DSH_KB_SECURITY_TOKEN`（适配器注入的委托凭据），
+  **每次调用时**读取，轮换无需重启；
+- `authorize(request)` 用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`）
+  产出请求头，签名与平台自身一致，插件不实现签名算法；
+- 请求头包含 `Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…, Signature=…`）、
+  `X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`、`X-Client-Request-ID`；
+- 没有可用凭据时 `isConfigured` 为 false，插件保持挂载但不注册工具。
 
-**IAM 交换尚未实现**，`authorize()` 直接抛错、请求不会被发出。实现只需补这一个文件。
+只接受委托凭据，不回退到部署自身的 AK/SK——那会绕过委托划定的权限范围。
 
 ## 4. 工具命名
 
@@ -59,7 +62,7 @@
 | --- | --- |
 | 接口路径 | `POST /v1/core/knowledge-bases/{knowledge_base_id}/search` |
 | 操作 ID | `SearchCoreKnowledgeBase` |
-| 鉴权 | IAM（待实现） |
+| 鉴权 | IAM 委托凭据：SDK-HMAC-SHA256 签名 + `X-Security-Token` |
 | Content-Type | `application/json` |
 
 请求体：
@@ -109,7 +112,10 @@
 
 ## 6. 已知限制
 
-- IAM 鉴权尚未实现，工具调用会以明确的错误信息失败。
+- 委托凭据会过期：适配器在启动子进程时换取一次，子进程生命周期内不续期；长时间运行的会话
+  需要重启宿主以换取新的凭据。
+- 委托凭据的换取依赖平台下发的凭据提供方名称（`credential_provider_name`）与 IAM 委托会话
+  （`agency_session_name`）；平台当前的知识库配置里没有这两个字段，由部署侧补充。
 - 接口只支持单个知识库 ID；一次调用只检索一个知识库。
 - 检索结果不含图片内容本身：`image_ids` 与 `image_paths` 仅随结果返回，插件不做下载。
 - `min_score` 由服务端在 `top_k` 截断之后应用，因此高 `top_k` 与高 `min_score` 组合的实际命中数可能少于 `top_k`。
