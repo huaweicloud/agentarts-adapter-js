@@ -1,18 +1,31 @@
-import { AgentArtsRuntimeContext, JsonResponse, type RequestContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import { AcpRuntime, handleAction, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
+import { join } from 'node:path'
+import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
+import { ManagedChatSessions, managedChatSessionKey } from './managed-chat-sessions.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
+
+interface ManagedChatTurn {
+    principal: ExecutionPrincipal
+    sessionId: string
+    requestId: string
+    query: string
+    skills?: readonly string[]
+    /** Absolute workspace already authorized by the caller. */
+    cwd?: string
+}
 
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private credentialSetup?: Promise<void>
+    private managedSessions?: ManagedChatSessions
     private readonly shutdown = new AbortController()
 
     constructor({ prepareCredentials, ...config }: HostedDshConfig) {
         this.prepareCredentials = prepareCredentials
-        this.runtime = new AcpRuntime(config)
+        this.runtime = new AcpRuntime(config, true)
     }
 
     async start() {
@@ -25,16 +38,6 @@ export class DshRunner implements HarnessRunner {
     dispose() {
         this.shutdown.abort(new RuntimeError('runtime is shutting down', { code: 'shutting_down', statusCode: 503 }))
         return this.runtime.dispose()
-    }
-
-    async manage(action: string, body: Record<string, unknown>, context?: RequestContext) {
-        // Listing starts the ACP child. Its launch environment must already contain the resolved keys.
-        if (this.prepareCredentials && ['list', 'list_sessions', 'sessions'].includes(action)) {
-            return new JsonResponse({ statusCode: 503, content: { error: {
-                code: 'credentials_pending', message: 'Run a turn with a workload access token before listing sessions',
-            } } })
-        }
-        return handleAction(this.runtime, action, body, context)
     }
 
     async runTurn(request: HarnessRequest, signal?: AbortSignal) {
@@ -55,6 +58,26 @@ export class DshRunner implements HarnessRunner {
                 }
             })(),
         }
+    }
+
+    /** Start one Managed Chat execution. The signal is owned by the execution, not the SSE response. */
+    async runManagedTurn(request: ManagedChatTurn, signal: AbortSignal) {
+        await this.ensureCredentials(signal)
+        const key = managedChatSessionKey(request.principal, request.sessionId)
+        return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd: request.cwd },
+            signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+                interactivePermissions: true, turnControl: true, skills: request.skills })
+            .catch(error => { throw toRuntimeError(error) })
+    }
+
+    getManagedSession(principal: ExecutionPrincipal, sessionId: string) {
+        return this.getManagedSessions().get(managedChatSessionKey(principal, sessionId))
+    }
+
+    private getManagedSessions() {
+        return this.managedSessions ??= new ManagedChatSessions(new FileProtocolStorage(
+            join(this.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat'),
+        ))
     }
 
     private async ensureCredentials(signal?: AbortSignal): Promise<void> {

@@ -1,6 +1,6 @@
 # DeepSeek Harness Adapter — 当前实现说明（ACP 路线）
 
-> 架构权威来源是工作区根目录《架构设计.md》。本文件只记录 **ACP 路线**下的代码落点；旧的 headless 调用方仍可显式选择 `AGENT_RUNTIME_TYPE=DSH_HEADLESS`。
+> 架构权威来源是工作区根目录《架构设计.md》。本文记录 ACP 迁移时的代码落点。当前托管调用见 [Managed Chat 对接指南](DSH-Adapter-Invocation-对接指南.md)。
 
 ## 当前里程碑
 

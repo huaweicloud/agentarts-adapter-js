@@ -1,5 +1,7 @@
 # runtime 包架构说明（`@agentarts/harness-dsh-runtime`）
 
+> 本文记录 Managed Chat 改造前的 runtime 架构。当前托管入口与请求格式见 [ACP 集成说明](ACP-INTEGRATION.md) 和 [Managed Chat 对接指南](DSH-Adapter-Invocation-对接指南.md)。
+
 > **范围**：`runtime/` 目录（TypeScript 源码 `runtime/src`、DSH 插件 `runtime/plugins`、测试 `runtime/test`）。
 > **基线**：当前工作区代码（含未提交改动：`skills-dir.patch.yml`、`sessions-dir.patch.yml`、`src/metadata.ts` 与 `config.ts` 的托管配置改造）。
 > **验证**：`pnpm --filter @agentarts/harness-dsh-runtime test` → 10 个测试文件 / 74 个用例通过；`test:coverage` 行覆盖 84.06%（阈值 80%）。

@@ -2,12 +2,12 @@
 
 本文档描述 **ACP 路线**下 Adapter 与 DSH 的集成方式：以 `dsh acp` 常驻子进程替代旧的 headless 一次性进程，并将 AgentArts 的记忆、OBS 技能与可观测（APM/AOM）三个插件挂载进来。
 
-> 默认托管入口走 ACP。仍使用旧 profile 的调用方可显式选择 `AGENT_RUNTIME_TYPE=DSH_HEADLESS`。
+托管入口使用 ACP。HTTP 调用格式见 [Managed Chat 对接指南](DSH-Adapter-Invocation-对接指南.md)。
 
 ## 1. 总体形态
 
 ```
-平台（/invocations、/ws）
+平台（/v1/chat/completions、/ws）
    │
    ▼
 AgentArts Adapter 服务（主进程，adapter/dist/main.js）
@@ -64,10 +64,10 @@ node adapter/dist/main.js
 
 ### 2.4 发请求（用 Node，避免 PowerShell GBK 编码问题）
 
-下面的示例适用于已配置凭证的部署。通过 `credential_provider_name` 换取凭证的部署，首轮调用需按 [Adapter 调用说明](../adapter/README.md#携带-agent-identity-凭证) 携带 WAT。
+下面的示例适用于已配置模型凭证、并设置了 `AGENTARTS_PROTOCOL_TOKEN` 的测试部署。通过 `credential_provider_name` 换取凭证的部署，首轮调用需按 [Adapter 调用说明](../adapter/README.md#携带-agent-identity-凭证) 携带 WAT。
 
 ```cmd
-node -e "fetch('http://127.0.0.1:18092/invocations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:'demo-1',prompt:'我叫什么？另外，现在支持哪些 skill？',stream:false})}).then(r=>r.text()).then(t=>console.log(t))"
+node -e "fetch('http://127.0.0.1:18092/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+process.env.AGENTARTS_PROTOCOL_TOKEN,'x-hw-agentarts-session-id':'demo-1'},body:JSON.stringify({query:'我叫什么？另外，现在支持哪些 skill？'})}).then(r=>r.text()).then(t=>console.log(t))"
 ```
 
 > **中文注意**：不要用 PowerShell 的 `Invoke-RestMethod` 直接发中文 body（GBK 编码会变成 `?`）。用 Node 的 `fetch`（默认 UTF-8）即可。
@@ -100,7 +100,7 @@ sequenceDiagram
     participant C as AcpClient
     participant D as dsh acp子进程(含插件)
 
-    P->>A: POST /invocations {sessionId, prompt}
+    P->>A: POST /v1/chat/completions {query} + 会话头
     A->>R: runTurn(request)
     R->>R: acquire(sessionId) 同 session 串行
     alt 已有 session（复用）
@@ -118,7 +118,7 @@ sequenceDiagram
     Note over D: 记忆：模型主动 huawei_memory_search（tool 模式）<br/>技能：dsh-skill-obs 已下载到 $AGENTRUN_DIR/skills<br/>MCP：mcp__...__12306_query_train_tickets
     C->>R: 转发 update → text_delta/tool_call/usage
     R-->>A: 事件流
-    A-->>P: SSE / JSON 返回（final）
+    A-->>P: Managed Chat SSE（chat.final）
 ```
 
 ## 5. 多 MCP gateway 支持
