@@ -24,11 +24,10 @@
 缺 `id` 的条目会被丢弃；`name` 缺省取 `id`；`search_config` 缺省时用内置默认值
 （`top_k` 5、`min_score` 0.5、`rerank` false）；`top_k` / `min_score` 会被夹到接口允许的区间。
 
-## 2. 配置来源优先级
+## 2. 配置来源
 
-1. 环境变量 `DSH_KNOWLEDGE_BASE_CONFIG`（平台下发）
-2. 运行时配置文件 `$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC）
-3. bundle patch 行的 `knowledgeBases`
+1. 环境变量 `DSH_KNOWLEDGE_BASE_CONFIG`（平台经适配器转发；本地运行可直接导出）
+2. bundle patch 行的 `knowledgeBases`
 
 知识库清单整份取用，不做逐条合并。`DSH_KNOWLEDGE_BASE_ENABLED` 与 `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` 各来源独立生效。
 

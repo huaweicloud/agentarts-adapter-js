@@ -68,7 +68,6 @@ export class SdkCredentialProvider implements CredentialProvider {
     }
     return apiKey;
   }
-
 }
 
 /** Demo/test provider reading resolved keys from environment: AGENTRUN_CREDENTIAL_<NAME>. */
@@ -113,47 +112,37 @@ export async function waitForCredentialSetup<T>(work: Promise<T>, signal: AbortS
 }
 
 /**
- * Resolve the credentials the child process needs.
- *
- * API keys do not expire, so a previous resolution is reused. The knowledge base
- * delegation is not resolved here: the plugin exchanges it at the identity
- * service per request, so no delegated credential is held by the Adapter.
+ * Resolve the API keys the child process needs, only when the platform did not
+ * already supply them inline. Model and each MCP gateway resolve independently.
  */
 export async function resolveCredentials(
   config: AdapterConfig,
   provider: CredentialProvider,
-  workloadAccessToken: string | undefined,
+  workloadAccessToken: string,
   signal: AbortSignal,
-  previous?: ResolvedCredentials,
 ): Promise<ResolvedCredentials> {
   const resolveApiKey = (providerName: string) => {
     signal.throwIfAborted();
-    if (!workloadAccessToken) {
-      throw new Error(`a workload access token is required to resolve ${providerName}`);
-    }
     return provider.resolveApiKey(providerName, workloadAccessToken, signal);
   };
-  let modelApiKey = previous?.modelApiKey ?? config.model.apiKey;
+  let modelApiKey = config.model.apiKey;
   const modelProvider = modelProviderName(config);
-  if (modelApiKey === undefined && modelProvider !== undefined) {
+  if (modelProvider !== undefined) {
     modelApiKey = await resolveApiKey(modelProvider);
   }
 
-  let memoryApiKey = previous?.memoryApiKey ?? config.memory?.apiKey;
+  let memoryApiKey = config.memory?.apiKey;
   const memoryProvider = memoryProviderName(config);
-  if (memoryApiKey === undefined && memoryProvider !== undefined) {
+  if (memoryProvider !== undefined) {
     memoryApiKey = await resolveApiKey(memoryProvider);
   }
 
-  // The gateway headers are reused as well: they carry the same API keys.
   const mcpHeaders: Record<string, Readonly<Record<string, string>>> = {};
   for (const mcp of config.mcps) {
     const headers = { ...mcp.headers };
     const mcpProvider = mcpProviderName(mcp);
     if (mcpProvider !== undefined) {
-      const resolved = previous?.mcpHeaders[mcp.serverName];
-      const apiKey = resolved?.[mcp.authParamName]?.replace(/^Bearer /, '')
-        ?? await resolveApiKey(mcpProvider);
+      const apiKey = await resolveApiKey(mcpProvider);
       headers[mcp.authParamName] = `Bearer ${apiKey}`;
     }
     mcpHeaders[mcp.serverName] = headers;
@@ -163,46 +152,4 @@ export async function resolveCredentials(
     ...(memoryApiKey === undefined ? {} : { memoryApiKey }),
     mcpHeaders,
   };
-}
-
-/**
- * Resolve deployment credentials across turns, renewing the knowledge base
- * delegation before it expires.
- *
- * The state lives here, so a turn that arrives after the expiry renews the
- * delegation instead of reusing the expired one.
- */
-export class DeploymentCredentialResolver {
-  private readonly config: AdapterConfig;
-  private readonly provider: CredentialProvider;
-  private resolved?: ResolvedCredentials;
-
-  constructor(config: AdapterConfig, provider: CredentialProvider) {
-    this.config = config;
-    this.provider = provider;
-  }
-
-  /** The last resolution, if there was one. */
-  get current(): ResolvedCredentials | undefined {
-    return this.resolved;
-  }
-
-  /**
-   * Resolve the credentials the child process needs.
-   *
-   * @param workloadAccessToken - the request's workload access token, needed for a renewal
-   * @param signal - cancellation
-   * @returns the resolved credentials
-   */
-  async resolve(workloadAccessToken: string | undefined, signal: AbortSignal): Promise<ResolvedCredentials> {
-    const resolved = await resolveCredentials(
-      this.config,
-      this.provider,
-      workloadAccessToken,
-      signal,
-      this.resolved,
-    );
-    this.resolved = resolved;
-    return resolved;
-  }
 }

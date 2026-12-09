@@ -8,36 +8,24 @@
 
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { apply, name, inject } from '../index.js'
 
-// The plugin reads its runtime config file from `$DSH_HOME/plugins/...`; point
-// it at an empty directory so a real installation cannot influence the tests.
 // The IAM delegation comes from the environment.
-let dshHome = ''
-let savedDshHome = process.env.DSH_HOME
 const savedDelegation = {
   wat: process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN,
   provider: process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER,
 }
 
 before(() => {
-  dshHome = mkdtempSync(join(tmpdir(), 'kb-plugin-'))
-  process.env.DSH_HOME = dshHome
   process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = 'workload-token'
   process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = 'kb-provider'
 })
 
 after(() => {
-  if (savedDshHome === undefined) delete process.env.DSH_HOME
-  else process.env.DSH_HOME = savedDshHome
   if (savedDelegation.wat === undefined) delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
   else process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = savedDelegation.wat
   if (savedDelegation.provider === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
   else process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = savedDelegation.provider
-  rmSync(dshHome, { recursive: true, force: true })
 })
 
 function createMockCtx() {
@@ -251,47 +239,5 @@ test('apply reads the knowledge bases from the platform payload', () => {
   } finally {
     if (saved === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CONFIG
     else process.env.DSH_KNOWLEDGE_BASE_CONFIG = saved
-  }
-})
-
-// ── Runtime config file ──
-
-function writeConfigFile(content) {
-  const dir = join(dshHome, 'plugins', 'dsh-agentarts-knowledge-base')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'config.json'), content)
-  return dir
-}
-
-test('apply reads the runtime config file and prefers it over the bundle row', () => {
-  const dir = writeConfigFile([
-    '{',
-    '  // the file carries the deployment knowledge bases',
-    '  "knowledgeBases": [',
-    '    { "id": "file-kb", "name": "文件知识库", "auth_type": "IAM", "endpoint": "https://kb.example" }',
-    '  ]',
-    '}',
-  ].join('\n'))
-  try {
-    const ctx = createMockCtx()
-    apply(ctx, { enabled: true, knowledgeBases: [{ id: 'row-kb' }] })
-
-    assert.equal(ctx.registered.length, 1)
-    assert.ok(ctx.logger.calls.some(c => c.level === 'info' && c.message.includes('file-kb')))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('apply warns and keeps working when the runtime config file is malformed', () => {
-  const dir = writeConfigFile('{ not json')
-  try {
-    const ctx = createMockCtx()
-    apply(ctx, VALID_CONFIG)
-
-    assert.equal(ctx.registered.length, 1)
-    assert.ok(ctx.logger.calls.some(c => c.level === 'warn' && /config file ignored/.test(c.message)))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
   }
 })

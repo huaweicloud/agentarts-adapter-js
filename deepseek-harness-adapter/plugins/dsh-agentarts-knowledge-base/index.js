@@ -19,7 +19,6 @@
  */
 
 import { checkReady, resolveConfig } from './src/config.js'
-import { readFileConfig } from './src/file-config.js'
 import { IamAuth } from './src/iam-auth.js'
 import { KnowledgeBaseGateway } from './src/gateway.js'
 import { applyTools, toolNames } from './src/tools.js'
@@ -62,12 +61,7 @@ function toolPrompt(knowledgeBases) {
  */
 export function apply(ctx, rawConfig) {
   const log = createLogger(ctx, name)
-  const file = readFileConfig()
-  if (file.error !== undefined) {
-    // A malformed file is reported and skipped; the other sources still apply.
-    log.warn(`config file ignored — ${file.error} (${file.path})`)
-  }
-  const config = resolveConfig(rawConfig, process.env, file.config)
+  const config = resolveConfig(rawConfig, process.env)
   // The IAM credential capability. The delegated credential is read from the
   // environment at call time, so a rotated credential is picked up without a
   // restart.

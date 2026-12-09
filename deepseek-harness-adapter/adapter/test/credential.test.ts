@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { loadAdapterConfig } from '../src/config.js';
 import {
-  DeploymentCredentialResolver,
   resolveCredentials,
   resolveRegion,
   SdkCredentialProvider,
@@ -100,19 +99,6 @@ describe('resolveCredentials', () => {
     const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
     expect(credentials).not.toHaveProperty('knowledgeBaseSts');
     expect(provider.calls).toEqual([]);
-  });
-
-  it('reuses the previous resolution instead of exchanging again', async () => {
-    const config = configWith({
-      model_config: { name: 'm', credential_provider_name: 'model-provider' },
-    });
-    const provider = new FakeProvider();
-    const resolver = new DeploymentCredentialResolver(config, provider);
-    await resolver.resolve('request-wat', new AbortController().signal);
-    expect(provider.calls).toEqual(['model-provider']);
-
-    await resolver.resolve('request-wat', new AbortController().signal);
-    expect(provider.calls).toEqual(['model-provider']);
   });
 });
 

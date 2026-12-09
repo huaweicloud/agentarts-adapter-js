@@ -8,7 +8,6 @@ export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private credentialSetup?: Promise<void>
-    private credentialsResolved = false
     private readonly shutdown = new AbortController()
 
     constructor({ prepareCredentials, ...config }: HostedDshConfig) {
@@ -21,10 +20,7 @@ export class DshRunner implements HarnessRunner {
     }
 
     // A deployment waiting for its first authenticated turn must be able to receive it.
-    get ready() {
-        if (this.shutdown.signal.aborted) return false
-        return this.prepareCredentials !== undefined || this.runtime.ready
-    }
+    get ready() { return !this.shutdown.signal.aborted && (this.prepareCredentials !== undefined || this.runtime.ready) }
 
     dispose() {
         this.shutdown.abort(new RuntimeError('runtime is shutting down', { code: 'shutting_down', statusCode: 503 }))
@@ -33,8 +29,7 @@ export class DshRunner implements HarnessRunner {
 
     async manage(action: string, body: Record<string, unknown>, context?: RequestContext) {
         // Listing starts the ACP child. Its launch environment must already contain the resolved keys.
-        if (this.prepareCredentials && !this.credentialsResolved
-            && ['list', 'list_sessions', 'sessions'].includes(action)) {
+        if (this.prepareCredentials && ['list', 'list_sessions', 'sessions'].includes(action)) {
             return new JsonResponse({ statusCode: 503, content: { error: {
                 code: 'credentials_pending', message: 'Run a turn with a workload access token before listing sessions',
             } } })
@@ -69,19 +64,17 @@ export class DshRunner implements HarnessRunner {
         if (signal?.aborted) throw cancelled()
 
         const workloadAccessToken = AgentArtsRuntimeContext.getWorkloadAccessToken()
-        // The first authenticated turn needs a workload access token; later turns
-        // only need one when a credential has to be renewed.
-        if (!workloadAccessToken && !this.credentialsResolved) {
+        if (!workloadAccessToken) {
             throw new RuntimeError('A workload access token is required to resolve deployment credentials', {
                 code: 'missing_workload_access_token', statusCode: 401,
             })
         }
         // Concurrent authenticated turns share the attempt. A failed attempt leaves the next turn free to retry.
-        this.credentialSetup ??= this.prepareCredentials(workloadAccessToken ?? undefined, this.shutdown.signal)
+        this.credentialSetup ??= this.prepareCredentials(workloadAccessToken, this.shutdown.signal)
             .then(config => {
                 this.shutdown.signal.throwIfAborted()
                 Object.assign(this.runtime.config, config)
-                this.credentialsResolved = true
+                this.prepareCredentials = undefined
             })
             .finally(() => { this.credentialSetup = undefined })
 
@@ -90,9 +83,6 @@ export class DshRunner implements HarnessRunner {
             else await this.credentialSetup
         } catch (error) {
             if (signal?.aborted) throw cancelled()
-            // A renewal that fails must not break a turn that the current
-            // credentials can still serve.
-            if (this.credentialsResolved) return
             throw error
         }
     }

@@ -57,32 +57,17 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 | `DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER` | 是 | 委托的凭据提供方名称 |
 | `DSH_KNOWLEDGE_BASE_AGENCY_SESSION` | 否 | 要扮演的 IAM 委托会话 |
 
-### 运行时配置文件
+### 本地运行
 
-本地运行（不经过平台下发）时，可以把同样的结构写进
-`$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC，支持 `//` 与 `/* */` 注释）：
+本地运行（不经过平台下发）时，把同样的结构放进环境变量：
 
-```jsonc
-{
-  "enabled": true,
-  "knowledgeBases": [
-    {
-      "id": "123",
-      "name": "旅游指导手册",
-      "auth_type": "IAM",
-      "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
-      "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false }
-    }
-  ],
-  "timeoutMs": 15000
-}
+```bash
+export DSH_KNOWLEDGE_BASE_CONFIG='[{"id":"123","name":"旅游指导手册","auth_type":"IAM","endpoint":"https://agentarts.cn-north-4.myhuaweicloud.com","search_config":{"top_k":5,"min_score":0.5,"rerank":false}}]'
 ```
-
-文件缺失是正常情况（静默跳过）；文件存在但解析失败时，插件按告警处理并继续使用其余来源。
 
 ### 配置优先级
 
-`DSH_KNOWLEDGE_BASE_CONFIG`（平台）> 运行时配置文件 > bundle patch 行。知识库清单是整份取用，不做逐条合并。
+`DSH_KNOWLEDGE_BASE_CONFIG`（平台或环境变量）> bundle patch 行。知识库清单是整份取用，不做逐条合并。
 
 ### 工具命名
 
@@ -122,14 +107,12 @@ Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`�
 ```
 ├── index.js                # 插件入口
 ├── src/
-│   ├── config.js           # 配置解析（环境变量 > 配置文件 > 行内配置 > 默认值）
-│   ├── file-config.js      # 运行时配置文件读取（JSONC）
+│   ├── config.js           # 配置解析（环境变量 > bundle patch 行 > 默认值）
 │   ├── iam-auth.js         # IAM 鉴权能力（委托凭据 + SDK 签名）
 │   ├── gateway.js          # HTTP 客户端（AgentArts OpenAPI）
 │   ├── tools.js            # 工具注册（每个知识库一个）
 │   └── log.js              # 日志工具
 ├── cordis.patch.yml        # DSH bundle 补丁
-├── config.example.json     # 配置模板
 ├── docs/DETAIL.md          # 接口契约与已知限制
 ├── locale/{en,zh}.json     # 插件管理器元数据
 ├── icon.svg                # 插件图标

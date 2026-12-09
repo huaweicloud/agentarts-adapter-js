@@ -1,7 +1,7 @@
 {
   "name": "@agentarts/dsh-agentarts-knowledge-base",
   "version": "0.1.0",
-  "description": "Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness: semantic search tool with configurable reranking and similarity filtering. Self-contained data-plane client, no build step, no dependencies.",
+  "description": "Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness: semantic search over the knowledge base control plane with IAM delegation signing. No build step.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -34,7 +34,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node --check index.js && node --check src/config.js && node --check src/file-config.js && node --check src/iam-auth.js && node --check src/gateway.js && node --check src/tools.js && node --check src/log.js",
+    "build": "node --check index.js && node --check src/config.js && node --check src/iam-auth.js && node --check src/gateway.js && node --check src/tools.js && node --check src/log.js",
     "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {

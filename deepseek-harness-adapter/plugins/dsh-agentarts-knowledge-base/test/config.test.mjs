@@ -126,13 +126,6 @@ test('resolveConfig reads the knowledge bases from the environment payload', () 
   assert.equal(config.knowledgeBases[0].defaults.topK, 8)
 })
 
-test('resolveConfig reads the knowledge bases from the config file', () => {
-  const config = resolveConfig(undefined, {}, { knowledgeBases: [PLATFORM_ENTRY] })
-
-  assert.equal(config.knowledgeBases.length, 1)
-  assert.equal(config.knowledgeBases[0].id, '123')
-})
-
 test('resolveConfig reads the knowledge bases from the bundle row', () => {
   const config = resolveConfig({ knowledgeBases: [PLATFORM_ENTRY] }, {})
 
@@ -140,25 +133,14 @@ test('resolveConfig reads the knowledge bases from the bundle row', () => {
   assert.equal(config.knowledgeBases[0].id, '123')
 })
 
-test('the environment payload wins over the config file and the row', () => {
+test('the environment payload wins over the bundle row', () => {
   const config = resolveConfig(
     { knowledgeBases: [{ id: 'row' }] },
     { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) },
-    { knowledgeBases: [{ id: 'file' }] },
   )
 
   assert.equal(config.knowledgeBases.length, 1)
   assert.equal(config.knowledgeBases[0].id, '123')
-})
-
-test('the config file wins over the bundle row', () => {
-  const config = resolveConfig(
-    { knowledgeBases: [{ id: 'row' }] },
-    {},
-    { knowledgeBases: [{ id: 'file' }] },
-  )
-
-  assert.equal(config.knowledgeBases[0].id, 'file')
 })
 
 test('resolveConfig reads the enabled switch from the environment', () => {

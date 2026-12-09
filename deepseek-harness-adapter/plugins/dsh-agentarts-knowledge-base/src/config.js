@@ -10,10 +10,10 @@
  *    "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false } }]
  * ```
  *
- * The runtime configuration file and the bundle patch row carry the same
- * shape, so a local run needs no platform metadata.
+ * The bundle patch row carries the same shape, so a local run needs no
+ * platform metadata.
  *
- * Precedence: environment > runtime config file > config.json row > built-in defaults.
+ * Precedence: environment > config.json row > built-in defaults.
  *
  * | variable | required | meaning |
  * | --- | --- | --- |
@@ -154,47 +154,23 @@ export function parseConfigPayload(raw) {
 }
 
 /**
- * Combine the bundle patch row with the runtime config file.
- *
- * The file wins: it is the operator's configuration, the row only carries
- * deployment-local fallbacks.
- *
- * @param {object|undefined} row - config object from the bundle patch row
- * @param {object|undefined} file - config object from the runtime config file
- * @returns {object} the merged configuration layer
- */
-function mergeConfigLayers(row, file) {
-  const base = isPlainObject(row) ? row : {}
-  const override = isPlainObject(file) ? file : {}
-
-  return {
-    ...base,
-    ...override,
-  }
-}
-
-/**
  * Resolve the configuration from every source into one fully defaulted object.
  *
  * @param {object|undefined} raw - config object from the bundle patch row
  * @param {Record<string, string|undefined>} [env] - environment source
- * @param {object|undefined} fileConfig - config object from the runtime config file
  * @returns {object} resolved configuration
  */
-export function resolveConfig(raw, env = process.env, fileConfig) {
-  const layer = mergeConfigLayers(raw, fileConfig)
+export function resolveConfig(raw, env = process.env) {
+  const layer = isPlainObject(raw) ? raw : {}
 
   const fromEnv = parseConfigPayload(env[ENV_CONFIG])
-  const fromFile = parseKnowledgeBases(layer.knowledgeBases)
-  const fromRow = parseKnowledgeBases(
-    isPlainObject(raw) ? raw.knowledgeBases : undefined,
-  )
+  const fromRow = parseKnowledgeBases(layer.knowledgeBases)
 
   return {
     enabled: asBool(env[ENV_ENABLED], asBool(layer.enabled, true)),
     // The list comes whole from the first source that carries one; the sources
     // are alternatives, not layers to merge per knowledge base.
-    knowledgeBases: fromEnv.length > 0 ? fromEnv : fromFile.length > 0 ? fromFile : fromRow,
+    knowledgeBases: fromEnv.length > 0 ? fromEnv : fromRow,
     timeoutMs: asNumber(
       numeric(env[ENV_TIMEOUT_MS]) ?? numeric(layer.timeoutMs),
       DEFAULT_TIMEOUT_MS,
