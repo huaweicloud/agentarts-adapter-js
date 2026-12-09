@@ -2,7 +2,7 @@
  * Config resolution for the knowledge base plugin.
  *
  * The knowledge bases come from `agent_metadata.knowledge_config`, which the
- * Adapter forwards as `DSH_KB_CONFIG`:
+ * Adapter forwards as `DSH_KNOWLEDGE_BASE_CONFIG`:
  *
  * ```json
  * [{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
@@ -17,9 +17,9 @@
  *
  * | variable | required | meaning |
  * | --- | --- | --- |
- * | `DSH_KB_ENABLED` | no | master switch (`true`/`false`) |
- * | `DSH_KB_CONFIG` | yes | the knowledge base list (JSON array) |
- * | `DSH_KB_TIMEOUT_MS` | no | request timeout in ms (positive integer) |
+ * | `DSH_KNOWLEDGE_BASE_ENABLED` | no | master switch (`true`/`false`) |
+ * | `DSH_KNOWLEDGE_BASE_CONFIG` | yes | the knowledge base list (JSON array) |
+ * | `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | no | request timeout in ms (positive integer) |
  *
  * @module dsh-agentarts-knowledge-base/config
  */
@@ -28,9 +28,9 @@ import { AK_ENV as IAM5_AK_ENV, SK_ENV as IAM5_SK_ENV } from './iam-auth.js'
 
 // ── Environment variable names ──
 
-export const ENV_ENABLED = 'DSH_KB_ENABLED'
-export const ENV_CONFIG = 'DSH_KB_CONFIG'
-export const ENV_TIMEOUT_MS = 'DSH_KB_TIMEOUT_MS'
+export const ENV_ENABLED = 'DSH_KNOWLEDGE_BASE_ENABLED'
+export const ENV_CONFIG = 'DSH_KNOWLEDGE_BASE_CONFIG'
+export const ENV_TIMEOUT_MS = 'DSH_KNOWLEDGE_BASE_TIMEOUT_MS'
 
 // ── Defaults ──
 
@@ -129,7 +129,7 @@ export function parseKnowledgeBases(raw) {
 }
 
 /**
- * Parse the platform's `DSH_KB_CONFIG` payload.
+ * Parse the platform's `DSH_KNOWLEDGE_BASE_CONFIG` payload.
  *
  * @param {string|undefined} raw - the JSON text
  * @returns {object[]} the parsed knowledge bases, empty when the payload is absent or unusable

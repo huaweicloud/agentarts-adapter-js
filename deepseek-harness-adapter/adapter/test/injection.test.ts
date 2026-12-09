@@ -177,13 +177,13 @@ describe('child env injection', () => {
   it('passes the knowledge base variables to the child', () => {
     const { config } = fixture();
     const env = buildChildEnv(config, {
-      DSH_KB_CONFIG: '[{"id":"123"}]',
-      DSH_KB_ENABLED: 'false',
-      DSH_KB_TIMEOUT_MS: '9000',
+      DSH_KNOWLEDGE_BASE_CONFIG: '[{"id":"123"}]',
+      DSH_KNOWLEDGE_BASE_ENABLED: 'false',
+      DSH_KNOWLEDGE_BASE_TIMEOUT_MS: '9000',
     });
-    expect(env['DSH_KB_CONFIG']).toBe('[{"id":"123"}]');
-    expect(env['DSH_KB_ENABLED']).toBe('false');
-    expect(env['DSH_KB_TIMEOUT_MS']).toBe('9000');
+    expect(env['DSH_KNOWLEDGE_BASE_CONFIG']).toBe('[{"id":"123"}]');
+    expect(env['DSH_KNOWLEDGE_BASE_ENABLED']).toBe('false');
+    expect(env['DSH_KNOWLEDGE_BASE_TIMEOUT_MS']).toBe('9000');
   });
   it('forwards the platform knowledge base list to the child verbatim', () => {
     const knowledgeConfig = [
@@ -207,7 +207,7 @@ describe('child env injection', () => {
       },
     });
     const env = buildChildEnv(config, {});
-    expect(JSON.parse(env['DSH_KB_CONFIG']!)).toEqual(knowledgeConfig);
+    expect(JSON.parse(env['DSH_KNOWLEDGE_BASE_CONFIG']!)).toEqual(knowledgeConfig);
   });
   it('keeps an explicitly exported knowledge base list over the platform one', () => {
     const config = loadAdapterConfig({
@@ -221,13 +221,13 @@ describe('child env injection', () => {
         }),
       },
     });
-    const env = buildChildEnv(config, { DSH_KB_CONFIG: '[{"id":"explicit"}]' });
-    expect(env['DSH_KB_CONFIG']).toBe('[{"id":"explicit"}]');
+    const env = buildChildEnv(config, { DSH_KNOWLEDGE_BASE_CONFIG: '[{"id":"explicit"}]' });
+    expect(env['DSH_KNOWLEDGE_BASE_CONFIG']).toBe('[{"id":"explicit"}]');
   });
   it('does not invent a knowledge base list when the platform sends none', () => {
     const { config } = fixture();
     const env = buildChildEnv(config, {});
-    expect(env['DSH_KB_CONFIG']).toBeUndefined();
+    expect(env['DSH_KNOWLEDGE_BASE_CONFIG']).toBeUndefined();
   });
   it('passes the delegated knowledge base credential to the child', () => {
     const { config } = fixture();
@@ -239,19 +239,51 @@ describe('child env injection', () => {
       },
       mcpHeaders: {},
     });
-    expect(env['DSH_KB_AK']).toBe('delegated-ak');
-    expect(env['DSH_KB_SK']).toBe('delegated-sk');
-    expect(env['DSH_KB_SECURITY_TOKEN']).toBe('delegated-token');
+    expect(env['DSH_KNOWLEDGE_BASE_AK']).toBe('delegated-ak');
+    expect(env['DSH_KNOWLEDGE_BASE_SK']).toBe('delegated-sk');
+    expect(env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN']).toBe('delegated-token');
     // The SDK-wide AK/SK stay untouched: other components sign with them.
     expect(env['HUAWEICLOUD_SDK_AK']).toBeUndefined();
   });
   it('keeps an explicitly exported knowledge base credential over the delegated one', () => {
     const { config } = fixture();
-    const env = buildChildEnv(config, { DSH_KB_AK: 'explicit-ak' }, {
+    const env = buildChildEnv(config, { DSH_KNOWLEDGE_BASE_AK: 'explicit-ak' }, {
       knowledgeBaseSts: { accessKey: 'delegated-ak', secretKey: 'delegated-sk' },
       mcpHeaders: {},
     });
-    expect(env['DSH_KB_AK']).toBe('explicit-ak');
+    expect(env['DSH_KNOWLEDGE_BASE_AK']).toBe('explicit-ak');
+  });
+  it('reads the knowledge base delegation parameters from the environment', () => {
+    const config = loadAdapterConfig({
+      env: {
+        AGENTRUN_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER: 'kb-provider',
+        AGENTRUN_KNOWLEDGE_BASE_AGENCY_SESSION: 'agency-1',
+      },
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: [{ id: 'kb-1' }],
+          },
+        }),
+      },
+    });
+    expect(config.knowledgeBases[0].credentialProviderName).toBe('kb-provider');
+    expect(config.knowledgeBases[0].agencySessionName).toBe('agency-1');
+  });
+  it('prefers the knowledge base entry delegation parameters over the environment', () => {
+    const config = loadAdapterConfig({
+      env: { AGENTRUN_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER: 'env-provider' },
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: [{ id: 'kb-1', credential_provider_name: 'entry-provider' }],
+          },
+        }),
+      },
+    });
+    expect(config.knowledgeBases[0].credentialProviderName).toBe('entry-provider');
   });
 });
 

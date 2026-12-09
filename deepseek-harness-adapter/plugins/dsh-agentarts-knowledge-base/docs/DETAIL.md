@@ -2,7 +2,7 @@
 
 ## 1. 平台下发的知识库清单
 
-平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KB_CONFIG`
+平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KNOWLEDGE_BASE_CONFIG`
 （JSON 数组）转发给 DSH 子进程，插件按同一格式解析：
 
 ```json
@@ -26,17 +26,17 @@
 
 ## 2. 配置来源优先级
 
-1. 环境变量 `DSH_KB_CONFIG`（平台下发）
+1. 环境变量 `DSH_KNOWLEDGE_BASE_CONFIG`（平台下发）
 2. 运行时配置文件 `$DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json`（JSONC）
 3. bundle patch 行的 `knowledgeBases`
 
-知识库清单整份取用，不做逐条合并。`DSH_KB_ENABLED` 与 `DSH_KB_TIMEOUT_MS` 各来源独立生效。
+知识库清单整份取用，不做逐条合并。`DSH_KNOWLEDGE_BASE_ENABLED` 与 `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` 各来源独立生效。
 
 ## 3. IAM 鉴权能力
 
 `src/iam-auth.js` 是知识库控制面的鉴权入口：
 
-- 凭据来自环境变量 `DSH_KB_AK` / `DSH_KB_SK` / `DSH_KB_SECURITY_TOKEN`（适配器注入的委托凭据），
+- 凭据来自环境变量 `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` / `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN`（适配器注入的委托凭据），
   **每次调用时**读取，轮换无需重启；
 - `authorize(request)` 用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`）
   产出请求头，签名与平台自身一致，插件不实现签名算法；

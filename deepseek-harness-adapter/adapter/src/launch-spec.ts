@@ -17,15 +17,15 @@ const PASSTHROUGH = [
 /**
  * 知识库插件（dsh-agentarts-knowledge-base）环境变量前缀。
  * 匹配此模式的环境变量会被透传给 DSH 子进程，
- * 使知识库插件能在子进程中读取 DSH_KB_CONFIG 等配置。
+ * 使知识库插件能在子进程中读取 DSH_KNOWLEDGE_BASE_CONFIG 等配置。
  */
-const KB_ENV_PREFIX = 'DSH_KB_'
+const KB_ENV_PREFIX = 'DSH_KNOWLEDGE_BASE_'
 
 /**
  * 最小可运行版 LaunchSpec，白名单与凭证逻辑后续扩充，
  * 此处保证适配器独立可运行。不全量继承 Adapter 环境——召回凭证不进子进程。
  * 前缀放行仅 AGENTRUN_*；MCP 只放行端点变量 MCP_*_URL，未列入白名单的凭证类变量一律过滤。
- * DSH_KB_* 放行给知识库插件（知识库清单 DSH_KB_CONFIG 等）。
+ * DSH_KNOWLEDGE_BASE_* 放行给知识库插件（知识库清单 DSH_KNOWLEDGE_BASE_CONFIG 等）。
  */
 export function buildLaunchSpec(req: RoundRequest, recallResult: string): LaunchSpec {
     const env: Record<string, string> = {}

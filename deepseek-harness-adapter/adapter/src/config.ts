@@ -449,7 +449,7 @@ export function buildChildEnv(
       (DATALAKE_CHILD_ENV_PATTERN.test(key) ||
         MCP_URL_ENV_PATTERN.test(key) ||
         BROWSER_CHILD_ENV_PATTERN.test(key) ||
-        key.startsWith('DSH_KB_'))
+        key.startsWith('DSH_KNOWLEDGE_BASE_'))
     ) {
       env[key] = value;
     }
@@ -490,19 +490,19 @@ export function buildChildEnv(
   }
   // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发。字段与
   // agent_metadata.knowledge_config 一致，由插件解析，平台格式是唯一事实来源。
-  // 部署侧显式导出的 DSH_KB_CONFIG 优先。
+  // 部署侧显式导出的 DSH_KNOWLEDGE_BASE_CONFIG 优先。
   const knowledgeConfig = config.metadata['knowledge_config'];
-  if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KB_CONFIG'] === undefined) {
-    env['DSH_KB_CONFIG'] = JSON.stringify(knowledgeConfig);
+  if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KNOWLEDGE_BASE_CONFIG'] === undefined) {
+    env['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeConfig);
   }
   // 委托凭据（STS）：AK/SK + 会话令牌，插件用它们做 SDK-HMAC-SHA256 签名。
   // 变量名与 SDK 的 HUAWEICLOUD_SDK_AK/SK 分开，避免覆盖 OBS 等用途的全局凭据。
   const kbSts = credentials?.knowledgeBaseSts;
   if (kbSts !== undefined) {
-    if (env['DSH_KB_AK'] === undefined) env['DSH_KB_AK'] = kbSts.accessKey;
-    if (env['DSH_KB_SK'] === undefined) env['DSH_KB_SK'] = kbSts.secretKey;
-    if (env['DSH_KB_SECURITY_TOKEN'] === undefined && kbSts.securityToken !== undefined) {
-      env['DSH_KB_SECURITY_TOKEN'] = kbSts.securityToken;
+    if (env['DSH_KNOWLEDGE_BASE_AK'] === undefined) env['DSH_KNOWLEDGE_BASE_AK'] = kbSts.accessKey;
+    if (env['DSH_KNOWLEDGE_BASE_SK'] === undefined) env['DSH_KNOWLEDGE_BASE_SK'] = kbSts.secretKey;
+    if (env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'] === undefined && kbSts.securityToken !== undefined) {
+      env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'] = kbSts.securityToken;
     }
   }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.

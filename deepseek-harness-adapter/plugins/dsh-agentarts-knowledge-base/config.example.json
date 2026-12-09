@@ -3,17 +3,17 @@
 // （DSH_HOME 未设置时为 ~/.dsh/plugins/dsh-agentarts-knowledge-base/config.json）。
 //
 // 平台下发的知识库清单在 agent_metadata.knowledge_config，适配器以
-// DSH_KB_CONFIG（JSON 数组）透传给子进程；本文件是本地运行时的等价写法，
+// DSH_KNOWLEDGE_BASE_CONFIG（JSON 数组）透传给子进程；本文件是本地运行时的等价写法，
 // 字段与平台格式一致。
 //
 // 配置优先级：环境变量 > 本文件 > bundle patch 行 > 内置默认值。
 // 环境变量清单（设置后覆盖本文件同名字段）：
-//   DSH_KB_ENABLED     — 总开关（true/false）
-//   DSH_KB_CONFIG      — 知识库清单（JSON 数组，同 knowledgeBases 字段）
-//   DSH_KB_TIMEOUT_MS  — 请求超时（毫秒，正整数）
+//   DSH_KNOWLEDGE_BASE_ENABLED     — 总开关（true/false）
+//   DSH_KNOWLEDGE_BASE_CONFIG      — 知识库清单（JSON 数组，同 knowledgeBases 字段）
+//   DSH_KNOWLEDGE_BASE_TIMEOUT_MS  — 请求超时（毫秒，正整数）
 //
 // IAM 委托凭据不在这里配置，由适配器注入：
-//   DSH_KB_AK / DSH_KB_SK / DSH_KB_SECURITY_TOKEN
+//   DSH_KNOWLEDGE_BASE_AK / DSH_KNOWLEDGE_BASE_SK / DSH_KNOWLEDGE_BASE_SECURITY_TOKEN
 {
   "enabled": true,
 
@@ -35,6 +35,6 @@
   ],
 
   // 请求超时（毫秒），默认 15000
-  // 环境变量: DSH_KB_TIMEOUT_MS
+  // 环境变量: DSH_KNOWLEDGE_BASE_TIMEOUT_MS
   "timeoutMs": 15000
 }

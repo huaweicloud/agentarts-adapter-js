@@ -19,24 +19,24 @@ import { apply, name, inject } from '../index.js'
 let dshHome = ''
 let savedDshHome = process.env.DSH_HOME
 const savedCredential = {
-  ak: process.env.DSH_KB_AK,
-  sk: process.env.DSH_KB_SK,
+  ak: process.env.DSH_KNOWLEDGE_BASE_AK,
+  sk: process.env.DSH_KNOWLEDGE_BASE_SK,
 }
 
 before(() => {
   dshHome = mkdtempSync(join(tmpdir(), 'kb-plugin-'))
   process.env.DSH_HOME = dshHome
-  process.env.DSH_KB_AK = 'AKIDEXAMPLE'
-  process.env.DSH_KB_SK = 'SECRETEXAMPLE'
+  process.env.DSH_KNOWLEDGE_BASE_AK = 'AKIDEXAMPLE'
+  process.env.DSH_KNOWLEDGE_BASE_SK = 'SECRETEXAMPLE'
 })
 
 after(() => {
   if (savedDshHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = savedDshHome
-  if (savedCredential.ak === undefined) delete process.env.DSH_KB_AK
-  else process.env.DSH_KB_AK = savedCredential.ak
-  if (savedCredential.sk === undefined) delete process.env.DSH_KB_SK
-  else process.env.DSH_KB_SK = savedCredential.sk
+  if (savedCredential.ak === undefined) delete process.env.DSH_KNOWLEDGE_BASE_AK
+  else process.env.DSH_KNOWLEDGE_BASE_AK = savedCredential.ak
+  if (savedCredential.sk === undefined) delete process.env.DSH_KNOWLEDGE_BASE_SK
+  else process.env.DSH_KNOWLEDGE_BASE_SK = savedCredential.sk
   rmSync(dshHome, { recursive: true, force: true })
 })
 
@@ -153,9 +153,9 @@ test('apply logs the active knowledge bases', () => {
 })
 
 test('apply does not register tools when the delegated credential is missing', () => {
-  const saved = { ak: process.env.DSH_KB_AK, sk: process.env.DSH_KB_SK }
-  delete process.env.DSH_KB_AK
-  delete process.env.DSH_KB_SK
+  const saved = { ak: process.env.DSH_KNOWLEDGE_BASE_AK, sk: process.env.DSH_KNOWLEDGE_BASE_SK }
+  delete process.env.DSH_KNOWLEDGE_BASE_AK
+  delete process.env.DSH_KNOWLEDGE_BASE_SK
   try {
     const ctx = createMockCtx()
     apply(ctx, VALID_CONFIG)
@@ -163,10 +163,10 @@ test('apply does not register tools when the delegated credential is missing', (
     assert.equal(ctx.registered.length, 0)
     assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM credential/.test(c.message)))
   } finally {
-    if (saved.ak === undefined) delete process.env.DSH_KB_AK
-    else process.env.DSH_KB_AK = saved.ak
-    if (saved.sk === undefined) delete process.env.DSH_KB_SK
-    else process.env.DSH_KB_SK = saved.sk
+    if (saved.ak === undefined) delete process.env.DSH_KNOWLEDGE_BASE_AK
+    else process.env.DSH_KNOWLEDGE_BASE_AK = saved.ak
+    if (saved.sk === undefined) delete process.env.DSH_KNOWLEDGE_BASE_SK
+    else process.env.DSH_KNOWLEDGE_BASE_SK = saved.sk
   }
 })
 
@@ -237,8 +237,8 @@ test('apply handles undefined rawConfig (uses defaults)', () => {
 // ── Platform payload ──
 
 test('apply reads the knowledge bases from the platform payload', () => {
-  const saved = process.env.DSH_KB_CONFIG
-  process.env.DSH_KB_CONFIG = JSON.stringify([KNOWLEDGE_BASE])
+  const saved = process.env.DSH_KNOWLEDGE_BASE_CONFIG
+  process.env.DSH_KNOWLEDGE_BASE_CONFIG = JSON.stringify([KNOWLEDGE_BASE])
   try {
     const ctx = createMockCtx()
     apply(ctx, { enabled: true })
@@ -246,8 +246,8 @@ test('apply reads the knowledge bases from the platform payload', () => {
     assert.equal(ctx.registered.length, 1)
     assert.equal(ctx.registered[0].name, 'knowledge_query')
   } finally {
-    if (saved === undefined) delete process.env.DSH_KB_CONFIG
-    else process.env.DSH_KB_CONFIG = saved
+    if (saved === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CONFIG
+    else process.env.DSH_KNOWLEDGE_BASE_CONFIG = saved
   }
 })
 

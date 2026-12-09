@@ -7,7 +7,7 @@
  * `@deepseek-ai/*` package or SDK.
  *
  * The knowledge bases come from `agent_metadata.knowledge_config`, which the
- * Adapter forwards as `DSH_KB_CONFIG`:
+ * Adapter forwards as `DSH_KNOWLEDGE_BASE_CONFIG`:
  *
  * ```json
  * [{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",

@@ -69,7 +69,7 @@ test('authorizing without a credential fails instead of sending the request', as
   const auth = new IamAuth({ env: {} })
 
   await assert.rejects(() => auth.authorize(REQUEST), IamAuthError)
-  await assert.rejects(() => auth.authorize(REQUEST), /DSH_KB_AK/)
+  await assert.rejects(() => auth.authorize(REQUEST), /DSH_KNOWLEDGE_BASE_AK/)
 })
 
 test('the signed request carries the SDK signature and the delegation token', async () => {

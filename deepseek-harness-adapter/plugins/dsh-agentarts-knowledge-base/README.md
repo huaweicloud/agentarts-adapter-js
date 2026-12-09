@@ -29,7 +29,7 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 ### 平台下发格式
 
-平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KB_CONFIG`
+平台在 `agent_metadata.knowledge_config` 里下发知识库清单，适配器原样以 `DSH_KNOWLEDGE_BASE_CONFIG`
 （JSON 数组）转发给子进程，插件按同一格式解析：
 
 ```json
@@ -50,12 +50,12 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `DSH_KB_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
-| `DSH_KB_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
-| `DSH_KB_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
-| `DSH_KB_AK` | 是 | 委托凭据的 access key（适配器注入） |
-| `DSH_KB_SK` | 是 | 委托凭据的 secret key（适配器注入） |
-| `DSH_KB_SECURITY_TOKEN` | 否 | 委托会话令牌（适配器注入） |
+| `DSH_KNOWLEDGE_BASE_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
+| `DSH_KNOWLEDGE_BASE_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
+| `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
+| `DSH_KNOWLEDGE_BASE_AK` | 是 | 委托凭据的 access key（适配器注入） |
+| `DSH_KNOWLEDGE_BASE_SK` | 是 | 委托凭据的 secret key（适配器注入） |
+| `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN` | 否 | 委托会话令牌（适配器注入） |
 
 ### 运行时配置文件
 
@@ -82,7 +82,7 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 ### 配置优先级
 
-`DSH_KB_CONFIG`（平台）> 运行时配置文件 > bundle patch 行。知识库清单是整份取用，不做逐条合并。
+`DSH_KNOWLEDGE_BASE_CONFIG`（平台）> 运行时配置文件 > bundle patch 行。知识库清单是整份取用，不做逐条合并。
 
 ### 工具命名
 
@@ -97,12 +97,12 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 对每个请求做 SDK-HMAC-SHA256 签名，并带上 `X-Security-Token`。
 
 - **凭据来源**：适配器用推理请求里的 WAT 向 Agent Identity 服务换取委托凭据，以
-  `DSH_KB_AK` / `DSH_KB_SK` / `DSH_KB_SECURITY_TOKEN` 注入子进程；插件在**每次调用时**读取，
+  `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` / `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN` 注入子进程；插件在**每次调用时**读取，
   轮换凭据无需重启插件。
 - **签名实现**：直接用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`），
   产出的签名与平台自身一致，插件不重复实现签名算法。
 - **只认委托凭据**：不回退到部署自身的 AK/SK——那会绕过委托划定的权限范围。需要用自己的
-  AK/SK 时，显式导出 `DSH_KB_AK` / `DSH_KB_SK` 即可。
+  AK/SK 时，显式导出 `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` 即可。
 - **未配置时**：插件保持挂载但不注册工具，日志说明缺少哪个变量。
 
 请求头（由 SDK 签名器产出）：`Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…,

@@ -1,7 +1,7 @@
 # dsh-agentarts-knowledge-base bundle layer.
 #
 # The platform publishes the knowledge bases in agent_metadata.knowledge_config
-# and the Adapter forwards them as DSH_KB_CONFIG (a JSON array):
+# and the Adapter forwards them as DSH_KNOWLEDGE_BASE_CONFIG (a JSON array):
 #
 #   [{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
 #      "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
@@ -13,12 +13,12 @@
 # row.
 #
 # Environment variables:
-#   DSH_KB_ENABLED     (optional; true/false, default true)
-#   DSH_KB_CONFIG      (optional; the platform's knowledge base list, JSON)
-#   DSH_KB_TIMEOUT_MS  (optional; positive integer, default 15000)
+#   DSH_KNOWLEDGE_BASE_ENABLED     (optional; true/false, default true)
+#   DSH_KNOWLEDGE_BASE_CONFIG      (optional; the platform's knowledge base list, JSON)
+#   DSH_KNOWLEDGE_BASE_TIMEOUT_MS  (optional; positive integer, default 15000)
 #
 # The IAM delegated credential is not configured here: the Adapter injects
-# DSH_KB_AK / DSH_KB_SK / DSH_KB_SECURITY_TOKEN.
+# DSH_KNOWLEDGE_BASE_AK / DSH_KNOWLEDGE_BASE_SK / DSH_KNOWLEDGE_BASE_SECURITY_TOKEN.
 #
 # Inserts one Host plugin row. The master switch can turn the plugin off
 # completely without uninstalling it:
@@ -30,6 +30,6 @@
     - id: dsh-agentarts-knowledge-base
       name: '@agentarts/dsh-agentarts-knowledge-base'
       config:
-        enabled: true                   # fallback: $DSH_KB_ENABLED
-        timeoutMs: 15000                # fallback: $DSH_KB_TIMEOUT_MS
-        knowledgeBases: []              # fallback: $DSH_KB_CONFIG
+        enabled: true                   # fallback: $DSH_KNOWLEDGE_BASE_ENABLED
+        timeoutMs: 15000                # fallback: $DSH_KNOWLEDGE_BASE_TIMEOUT_MS
+        knowledgeBases: []              # fallback: $DSH_KNOWLEDGE_BASE_CONFIG

@@ -107,7 +107,7 @@ test('resolveConfig applies all defaults when no config is provided', () => {
 
 test('resolveConfig reads the knowledge bases from the environment payload', () => {
   const config = resolveConfig(undefined, {
-    DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
+    DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
   })
 
   assert.equal(config.knowledgeBases.length, 1)
@@ -132,7 +132,7 @@ test('resolveConfig reads the knowledge bases from the bundle row', () => {
 test('the environment payload wins over the config file and the row', () => {
   const config = resolveConfig(
     { knowledgeBases: [{ id: 'row' }] },
-    { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) },
+    { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) },
     { knowledgeBases: [{ id: 'file' }] },
   )
 
@@ -151,16 +151,16 @@ test('the config file wins over the bundle row', () => {
 })
 
 test('resolveConfig reads the enabled switch from the environment', () => {
-  assert.equal(resolveConfig({}, { DSH_KB_ENABLED: 'false' }).enabled, false)
-  assert.equal(resolveConfig({}, { DSH_KB_ENABLED: 'true' }).enabled, true)
+  assert.equal(resolveConfig({}, { DSH_KNOWLEDGE_BASE_ENABLED: 'false' }).enabled, false)
+  assert.equal(resolveConfig({}, { DSH_KNOWLEDGE_BASE_ENABLED: 'true' }).enabled, true)
   assert.equal(resolveConfig({ enabled: false }, {}).enabled, false)
 })
 
 test('resolveConfig reads the timeout from the environment', () => {
-  assert.equal(resolveConfig({}, { DSH_KB_TIMEOUT_MS: '8000' }).timeoutMs, 8000)
+  assert.equal(resolveConfig({}, { DSH_KNOWLEDGE_BASE_TIMEOUT_MS: '8000' }).timeoutMs, 8000)
   assert.equal(resolveConfig({ timeoutMs: 4000 }, {}).timeoutMs, 4000)
   assert.equal(resolveConfig({ timeoutMs: '4000' }, {}).timeoutMs, 4000)
-  assert.equal(resolveConfig({}, { DSH_KB_TIMEOUT_MS: 'not-a-number' }).timeoutMs, DEFAULT_TIMEOUT_MS)
+  assert.equal(resolveConfig({}, { DSH_KNOWLEDGE_BASE_TIMEOUT_MS: 'not-a-number' }).timeoutMs, DEFAULT_TIMEOUT_MS)
 })
 
 // ── Readiness ──
@@ -169,14 +169,14 @@ const AUTH = { isConfigured: true }
 const NO_AUTH = { isConfigured: false }
 
 test('checkReady returns ok when a knowledge base is configured', () => {
-  const config = resolveConfig(undefined, { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
+  const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
   assert.deepEqual(checkReady(config, AUTH), { ok: true })
 })
 
 test('checkReady returns error when the plugin is disabled', () => {
   const config = resolveConfig({ enabled: false }, {
-    DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
+    DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
   })
 
   const result = checkReady(config, AUTH)
@@ -189,12 +189,12 @@ test('checkReady returns error when no knowledge base is configured', () => {
 
   assert.equal(result.ok, false)
   assert.match(result.reason, /knowledge base/)
-  assert.match(result.reason, /DSH_KB_CONFIG/)
+  assert.match(result.reason, /DSH_KNOWLEDGE_BASE_CONFIG/)
 })
 
 test('checkReady returns error when a knowledge base has no endpoint', () => {
   const config = resolveConfig(undefined, {
-    DSH_KB_CONFIG: JSON.stringify([{ id: 'kb-1' }]),
+    DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([{ id: 'kb-1' }]),
   })
 
   const result = checkReady(config, AUTH)
@@ -203,10 +203,10 @@ test('checkReady returns error when a knowledge base has no endpoint', () => {
 })
 
 test('checkReady returns error when the delegated credential is missing', () => {
-  const config = resolveConfig(undefined, { DSH_KB_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
+  const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
   const result = checkReady(config, NO_AUTH)
   assert.equal(result.ok, false)
   assert.match(result.reason, /IAM credential/)
-  assert.match(result.reason, /DSH_KB_AK/)
+  assert.match(result.reason, /DSH_KNOWLEDGE_BASE_AK/)
 })

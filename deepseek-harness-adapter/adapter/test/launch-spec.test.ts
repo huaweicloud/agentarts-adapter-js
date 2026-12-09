@@ -93,16 +93,16 @@ describe('buildLaunchSpec', () => {
 
     it('知识库变量按前缀透传，知识库清单进子进程', () => {
         const saved = {
-            config: process.env.DSH_KB_CONFIG,
-            enabled: process.env.DSH_KB_ENABLED,
+            config: process.env.DSH_KNOWLEDGE_BASE_CONFIG,
+            enabled: process.env.DSH_KNOWLEDGE_BASE_ENABLED,
         }
-        process.env.DSH_KB_CONFIG = '[{"id":"123"}]'
-        process.env.DSH_KB_ENABLED = 'true'
+        process.env.DSH_KNOWLEDGE_BASE_CONFIG = '[{"id":"123"}]'
+        process.env.DSH_KNOWLEDGE_BASE_ENABLED = 'true'
         try {
             const spec = buildLaunchSpec(
                 { sessionId: 's', prompt: 'p', eventId: 'e', attempt: 1 }, '')
-            expect(spec.env.DSH_KB_CONFIG).toBe('[{"id":"123"}]')
-            expect(spec.env.DSH_KB_ENABLED).toBe('true')
+            expect(spec.env.DSH_KNOWLEDGE_BASE_CONFIG).toBe('[{"id":"123"}]')
+            expect(spec.env.DSH_KNOWLEDGE_BASE_ENABLED).toBe('true')
         } finally {
             for (const [name, value] of Object.entries(saved)) {
                 if (value === undefined) delete process.env[name]

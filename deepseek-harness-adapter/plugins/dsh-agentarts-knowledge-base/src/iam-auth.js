@@ -20,9 +20,9 @@
 import { randomUUID } from 'node:crypto'
 
 /** Environment variables carrying the delegated credential. */
-export const AK_ENV = 'DSH_KB_AK'
-export const SK_ENV = 'DSH_KB_SK'
-export const SECURITY_TOKEN_ENV = 'DSH_KB_SECURITY_TOKEN'
+export const AK_ENV = 'DSH_KNOWLEDGE_BASE_AK'
+export const SK_ENV = 'DSH_KNOWLEDGE_BASE_SK'
+export const SECURITY_TOKEN_ENV = 'DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'
 
 /** The delegated credential is missing or unusable. */
 export class IamAuthError extends Error {

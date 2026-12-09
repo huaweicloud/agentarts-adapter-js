@@ -25,9 +25,9 @@ export const ADAPTER_ENV = {
   dataLakeEndpoint: 'AGENTRUN_DATALAKE_ENDPOINT',
   dataLakeApiKey: 'AGENTRUN_DATALAKE_API_KEY',
   /** Credential provider the platform delegates the knowledge base access to. */
-  knowledgeBaseCredentialProvider: 'AGENTRUN_KB_CREDENTIAL_PROVIDER',
+  knowledgeBaseCredentialProvider: 'AGENTRUN_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER',
   /** IAM agency session to assume for the knowledge base delegation. */
-  knowledgeBaseAgencySession: 'AGENTRUN_KB_AGENCY_SESSION',
+  knowledgeBaseAgencySession: 'AGENTRUN_KNOWLEDGE_BASE_AGENCY_SESSION',
 } as const;
 
 /** Standard model environment consumed by DSH's DeepSeek provider. */
