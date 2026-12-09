@@ -17,8 +17,9 @@
 #   DSH_KNOWLEDGE_BASE_CONFIG      (optional; the platform's knowledge base list, JSON)
 #   DSH_KNOWLEDGE_BASE_TIMEOUT_MS  (optional; positive integer, default 15000)
 #
-# The IAM delegated credential is not configured here: the Adapter injects
-# DSH_KNOWLEDGE_BASE_AK / DSH_KNOWLEDGE_BASE_SK / DSH_KNOWLEDGE_BASE_SECURITY_TOKEN.
+# The IAM delegation is not configured here: the Adapter forwards the workload
+# access token, the credential provider and the agency session, and the plugin
+# exchanges them for credentials at the identity service per request.
 #
 # Inserts one Host plugin row. The master switch can turn the plugin off
 # completely without uninstalling it:

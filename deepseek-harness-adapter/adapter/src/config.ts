@@ -23,6 +23,7 @@ import type {
   AdapterConfig,
   ConfigArgvOverrides,
   KnowledgeBaseConfig,
+  KnowledgeBaseDelegation,
   McpUpstream,
   MemorySettings,
   ModelProtocol,
@@ -304,6 +305,59 @@ function normalizeKnowledgeBases(
   return knowledgeBases;
 }
 
+/**
+ * Resolve the IAM delegation the knowledge bases are reached through.
+ *
+ * The provider and the agency session always come from the same knowledge
+ * base: a deployment delegates one credential to all of its knowledge bases, so
+ * entries that disagree are a configuration error rather than something to
+ * merge.
+ */
+function resolveKnowledgeBaseDelegation(
+  knowledgeBases: readonly KnowledgeBaseConfig[],
+  env: NodeJS.ProcessEnv,
+): KnowledgeBaseDelegation | undefined {
+  // The knowledge base plugin's master switch. A deployment that turned the
+  // plugin off needs no delegation, so no credential is resolved for it.
+  if (!knowledgeBasesEnabled(env)) return undefined;
+
+  const declarations = knowledgeBases
+    .map(knowledgeBase => ({
+      id: knowledgeBase.id,
+      providerName: knowledgeBase.credentialProviderName
+        ?? env[ADAPTER_ENV.knowledgeBaseCredentialProvider],
+      agencySessionName: knowledgeBase.credentialProviderName !== undefined
+        ? knowledgeBase.agencySessionName
+        : knowledgeBase.agencySessionName ?? env[ADAPTER_ENV.knowledgeBaseAgencySession],
+    }))
+    .filter(declaration => declaration.providerName !== undefined);
+  if (declarations.length === 0) return undefined;
+
+  const first = declarations[0]!;
+  const conflict = declarations.find(declaration =>
+    declaration.providerName !== first.providerName
+    || declaration.agencySessionName !== first.agencySessionName);
+  if (conflict !== undefined) {
+    throw new Error(
+      'agent_metadata.knowledge_config: knowledge bases '
+      + `"${first.id}" and "${conflict.id}" declare different IAM delegations; `
+      + 'one deployment delegates one credential to all of its knowledge bases',
+    );
+  }
+  return {
+    providerName: first.providerName!,
+    ...(first.agencySessionName === undefined ? {} : { agencySessionName: first.agencySessionName }),
+  };
+}
+
+/** Whether the knowledge base plugin is switched on for this deployment. */
+function knowledgeBasesEnabled(env: NodeJS.ProcessEnv): boolean {
+  const raw = env['DSH_KNOWLEDGE_BASE_ENABLED'];
+  if (typeof raw !== 'string') return true;
+  const value = raw.trim().toLowerCase();
+  return value !== 'false' && value !== '0';
+}
+
 function parseStringArray(value: string | undefined, key: string): readonly string[] {
   if (!value) return [];
   const parsed: unknown = parse(value, { logLevel: 'silent' });
@@ -380,6 +434,9 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new Error('timeoutMs: expected a positive integer');
 
+  const knowledgeBases = normalizeKnowledgeBases(metadata, env);
+  const knowledgeBaseDelegation = resolveKnowledgeBaseDelegation(knowledgeBases, env);
+
   return {
     metadata,
     model: {
@@ -396,7 +453,8 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
     ...(skills ? { skills } : {}),
     mcps: normalizeMcpGateway(metadata),
     memory: normalizeMemory(metadata),
-    knowledgeBases: normalizeKnowledgeBases(metadata, env),
+    knowledgeBases,
+    ...(knowledgeBaseDelegation === undefined ? {} : { knowledgeBaseDelegation }),
     dsh: {
       command: argv.dshCommand ?? env[ADAPTER_ENV.dshCommand] ?? 'dsh',
       args: argv.dshArgs ?? parseStringArray(env[ADAPTER_ENV.dshArgs], ADAPTER_ENV.dshArgs),
@@ -495,14 +553,16 @@ export function buildChildEnv(
   if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KNOWLEDGE_BASE_CONFIG'] === undefined) {
     env['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeConfig);
   }
-  // 委托凭据（STS）：AK/SK + 会话令牌，插件用它们做 SDK-HMAC-SHA256 签名。
-  // 变量名与 SDK 的 HUAWEICLOUD_SDK_AK/SK 分开，避免覆盖 OBS 等用途的全局凭据。
-  const kbSts = credentials?.knowledgeBaseSts;
-  if (kbSts !== undefined) {
-    if (env['DSH_KNOWLEDGE_BASE_AK'] === undefined) env['DSH_KNOWLEDGE_BASE_AK'] = kbSts.accessKey;
-    if (env['DSH_KNOWLEDGE_BASE_SK'] === undefined) env['DSH_KNOWLEDGE_BASE_SK'] = kbSts.secretKey;
-    if (env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'] === undefined && kbSts.securityToken !== undefined) {
-      env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'] = kbSts.securityToken;
+  // IAM 委托：只把委托信息交给插件，凭据由插件自己向 identity 服务换取，
+  // 适配器不持有也不落盘任何委托凭据。
+  const delegation = config.knowledgeBaseDelegation;
+  if (delegation !== undefined) {
+    if (env['DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER'] === undefined) {
+      env['DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER'] = delegation.providerName;
+    }
+    if (delegation.agencySessionName !== undefined
+      && env['DSH_KNOWLEDGE_BASE_AGENCY_SESSION'] === undefined) {
+      env['DSH_KNOWLEDGE_BASE_AGENCY_SESSION'] = delegation.agencySessionName;
     }
   }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.

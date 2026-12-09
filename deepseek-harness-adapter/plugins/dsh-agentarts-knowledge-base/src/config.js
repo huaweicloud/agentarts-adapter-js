@@ -24,7 +24,7 @@
  * @module dsh-agentarts-knowledge-base/config
  */
 
-import { AK_ENV as IAM5_AK_ENV, SK_ENV as IAM5_SK_ENV } from './iam-auth.js'
+import { PROVIDER_ENV, WAT_ENV } from './iam-auth.js'
 
 // ── Environment variable names ──
 
@@ -115,15 +115,22 @@ export function parseKnowledgeBase(raw) {
 /**
  * Parse a knowledge base list.
  *
+ * Entries are keyed by `id`: the same id is the same knowledge base, so a
+ * repeated id keeps the first entry and the rest are dropped.
+ *
  * @param {unknown} raw - a list of knowledge base entries
- * @returns {object[]} the parsed entries, skipping unusable ones
+ * @returns {object[]} the parsed entries, skipping unusable and duplicate ones
  */
 export function parseKnowledgeBases(raw) {
   if (!Array.isArray(raw)) return []
   const parsed = []
+  const seen = new Set()
   for (const entry of raw) {
     const knowledgeBase = parseKnowledgeBase(entry)
-    if (knowledgeBase !== undefined) parsed.push(knowledgeBase)
+    if (knowledgeBase === undefined) continue
+    if (seen.has(knowledgeBase.id)) continue
+    seen.add(knowledgeBase.id)
+    parsed.push(knowledgeBase)
   }
   return parsed
 }
@@ -215,7 +222,7 @@ export function checkReady(config, auth) {
   if (!auth.isConfigured) {
     return {
       ok: false,
-      reason: `no delegated IAM credential (export ${IAM5_AK_ENV} and ${IAM5_SK_ENV})`,
+      reason: `no IAM delegation (export ${WAT_ENV} and ${PROVIDER_ENV})`,
     }
   }
   return { ok: true }

@@ -15,28 +15,28 @@ import { apply, name, inject } from '../index.js'
 
 // The plugin reads its runtime config file from `$DSH_HOME/plugins/...`; point
 // it at an empty directory so a real installation cannot influence the tests.
-// The delegated credential comes from the environment.
+// The IAM delegation comes from the environment.
 let dshHome = ''
 let savedDshHome = process.env.DSH_HOME
-const savedCredential = {
-  ak: process.env.DSH_KNOWLEDGE_BASE_AK,
-  sk: process.env.DSH_KNOWLEDGE_BASE_SK,
+const savedDelegation = {
+  wat: process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN,
+  provider: process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER,
 }
 
 before(() => {
   dshHome = mkdtempSync(join(tmpdir(), 'kb-plugin-'))
   process.env.DSH_HOME = dshHome
-  process.env.DSH_KNOWLEDGE_BASE_AK = 'AKIDEXAMPLE'
-  process.env.DSH_KNOWLEDGE_BASE_SK = 'SECRETEXAMPLE'
+  process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = 'workload-token'
+  process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = 'kb-provider'
 })
 
 after(() => {
   if (savedDshHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = savedDshHome
-  if (savedCredential.ak === undefined) delete process.env.DSH_KNOWLEDGE_BASE_AK
-  else process.env.DSH_KNOWLEDGE_BASE_AK = savedCredential.ak
-  if (savedCredential.sk === undefined) delete process.env.DSH_KNOWLEDGE_BASE_SK
-  else process.env.DSH_KNOWLEDGE_BASE_SK = savedCredential.sk
+  if (savedDelegation.wat === undefined) delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
+  else process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = savedDelegation.wat
+  if (savedDelegation.provider === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
+  else process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = savedDelegation.provider
   rmSync(dshHome, { recursive: true, force: true })
 })
 
@@ -152,21 +152,24 @@ test('apply logs the active knowledge bases', () => {
   assert.ok(infoCalls.some(c => c.message.includes('delegated')))
 })
 
-test('apply does not register tools when the delegated credential is missing', () => {
-  const saved = { ak: process.env.DSH_KNOWLEDGE_BASE_AK, sk: process.env.DSH_KNOWLEDGE_BASE_SK }
-  delete process.env.DSH_KNOWLEDGE_BASE_AK
-  delete process.env.DSH_KNOWLEDGE_BASE_SK
+test('apply does not register tools when the IAM delegation is missing', () => {
+  const saved = {
+    wat: process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN,
+    provider: process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER,
+  }
+  delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
+  delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
   try {
     const ctx = createMockCtx()
     apply(ctx, VALID_CONFIG)
 
     assert.equal(ctx.registered.length, 0)
-    assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM credential/.test(c.message)))
+    assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM delegation/.test(c.message)))
   } finally {
-    if (saved.ak === undefined) delete process.env.DSH_KNOWLEDGE_BASE_AK
-    else process.env.DSH_KNOWLEDGE_BASE_AK = saved.ak
-    if (saved.sk === undefined) delete process.env.DSH_KNOWLEDGE_BASE_SK
-    else process.env.DSH_KNOWLEDGE_BASE_SK = saved.sk
+    if (saved.wat === undefined) delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
+    else process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = saved.wat
+    if (saved.provider === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
+    else process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = saved.provider
   }
 })
 

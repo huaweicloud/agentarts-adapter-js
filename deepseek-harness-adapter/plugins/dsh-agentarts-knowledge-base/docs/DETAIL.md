@@ -36,15 +36,19 @@
 
 `src/iam-auth.js` 是知识库控制面的鉴权入口：
 
-- 凭据来自环境变量 `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` / `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN`（适配器注入的委托凭据），
-  **每次调用时**读取，轮换无需重启；
+- 委托信息来自环境变量：`DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN`（WAT）、
+  `DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER`（凭据提供方）、可选的
+  `DSH_KNOWLEDGE_BASE_AGENCY_SESSION`（委托会话）；
+- **每次调用都换一次委托凭据**：用 WAT 到 identity 服务换 STS 凭据，签完这一个请求即丢弃——
+  委托凭据不落盘、不进环境变量、不进其它进程；
 - `authorize(request)` 用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`）
   产出请求头，签名与平台自身一致，插件不实现签名算法；
 - 请求头包含 `Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…, Signature=…`）、
   `X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`、`X-Client-Request-ID`；
-- 没有可用凭据时 `isConfigured` 为 false，插件保持挂载但不注册工具。
+- 委托不完整或换证失败时，调用以 `GatewayError('auth')` 失败，插件保持挂载。
 
-只接受委托凭据，不回退到部署自身的 AK/SK——那会绕过委托划定的权限范围。
+换证用 AgentArts SDK 的 `IdentityClient.getResourceStsToken({providerName, workloadAccessToken,
+agencySessionName})`，区域取自 SDK 的 `getRegion()`（环境变量链）。
 
 ## 4. 工具命名
 
@@ -112,10 +116,13 @@
 
 ## 6. 已知限制
 
-- 委托凭据会过期：适配器在启动子进程时换取一次，子进程生命周期内不续期；长时间运行的会话
-  需要重启宿主以换取新的凭据。
-- 委托凭据的换取依赖平台下发的凭据提供方名称（`credential_provider_name`）与 IAM 委托会话
+- 委托的换取依赖平台下发的凭据提供方名称（`credential_provider_name`）与 IAM 委托会话
   （`agency_session_name`）；平台当前的知识库配置里没有这两个字段，由部署侧补充。
+- 一个部署只委托一份凭据：多个知识库声明不同委托时，适配器在启动前报冲突，不会混用。
+- WAT 由适配器在启动子进程时下发给插件，整个会话内有效；子进程的环境变量在启动时固定，
+  因此换证用的就是这个 WAT。
+- 每次知识库调用多一次 identity 服务往返；如需降频，可在本能力内加一层按到期时间续用的内存缓存
+  （凭据仍只存在于内存）。
 - 接口只支持单个知识库 ID；一次调用只检索一个知识库。
 - 检索结果不含图片内容本身：`image_ids` 与 `image_paths` 仅随结果返回，插件不做下载。
 - `min_score` 由服务端在 `top_k` 截断之后应用，因此高 `top_k` 与高 `min_score` 组合的实际命中数可能少于 `top_k`。

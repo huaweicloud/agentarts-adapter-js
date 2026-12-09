@@ -7,7 +7,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toolFailure, applyTools, toolName, TOOL_NAME } from '../src/tools.js'
+import { toolFailure, applyTools, toolName, toolNames, TOOL_NAME } from '../src/tools.js'
 import { GatewayError } from '../src/gateway.js'
 
 // ── Helpers ──
@@ -108,11 +108,26 @@ test('an unusable id falls back to the plain tool name', () => {
   assert.equal(toolName({ id: 'a b' }, 2), 'knowledge_query_a_b')
 })
 
+test('ids that sanitize to the same name get distinct tool names', () => {
+  const names = toolNames([
+    { id: 'kb.1' },
+    { id: 'kb/1' },
+    { id: 'kb-1' },
+  ])
+
+  assert.deepEqual(names, ['knowledge_query_kb_1', 'knowledge_query_kb_1_2', 'knowledge_query_kb-1'])
+  assert.equal(new Set(names).size, names.length)
+})
+
+test('a single knowledge base keeps the plain tool name', () => {
+  assert.deepEqual(toolNames([{ id: 'kb-1' }]), ['knowledge_query'])
+})
+
 // ── applyTools ──
 
 test('applyTools registers exactly one tool named knowledge_query', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
 
   assert.equal(ctx.registered.length, 1)
   assert.equal(ctx.registered[0].name, 'knowledge_query')
@@ -120,21 +135,21 @@ test('applyTools registers exactly one tool named knowledge_query', () => {
 
 test('applyTools names the tool after the knowledge base when there are several', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 2)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query_123')
 
   assert.equal(ctx.registered[0].name, 'knowledge_query_123')
 })
 
 test('the tool description carries the knowledge base name', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
 
   assert.match(ctx.registered[0].description, /旅游指导手册/)
 })
 
 test('applyTools wraps registration in ctx.effect for cleanup', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
 
   assert.equal(ctx.effects.length, 1)
   assert.match(ctx.effects[0].label, /knowledge base/)
@@ -146,7 +161,7 @@ test('applyTools wraps registration in ctx.effect for cleanup', () => {
 
 test('registered tool has correct parameter schema', () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
 
   const tool = ctx.registered[0]
   assert.equal(tool.parameters.type, 'object')
@@ -167,7 +182,7 @@ test('registered tool description references the knowledge base defaults', () =>
     ...KNOWLEDGE_BASE,
     defaults: { topK: 20, minScore: 0.8, rerank: true },
   }
-  applyTools(ctx, gatewayStub(), knowledgeBase, 1)
+  applyTools(ctx, gatewayStub(), knowledgeBase, 'knowledge_query')
 
   const tool = ctx.registered[0]
   assert.match(tool.parameters.properties.top_k.description, /20/)
@@ -179,7 +194,7 @@ test('registered tool description references the knowledge base defaults', () =>
 
 test('execute: rejects empty query', async () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   await assert.rejects(
@@ -198,7 +213,7 @@ test('execute: rejects empty query', async () => {
 
 test('execute: rejects a query longer than the search API accepts', async () => {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   await assert.rejects(
@@ -215,7 +230,7 @@ test('execute: passes query and the knowledge base defaults to gateway.search', 
   })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   const result = await tool.execute({ query: '报销流程' }, {})
@@ -236,7 +251,7 @@ test('execute: overrides defaults with explicit args', async () => {
   })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   await tool.execute({ query: 'q', top_k: 20, min_score: 0.9, rerank: true }, {})
@@ -253,7 +268,7 @@ test('execute: clamps top_k and min_score into the range the search API accepts'
   })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   await tool.execute({ query: 'q', top_k: 5000, min_score: 5 }, {})
@@ -273,7 +288,7 @@ test('execute: passes exec.signal to gateway', async () => {
   })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   const controller = new AbortController()
@@ -287,7 +302,7 @@ test('execute: gateway failure is wrapped through toolFailure', async () => {
   })
 
   const ctx = createMockCtx()
-  applyTools(ctx, gateway, KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gateway, KNOWLEDGE_BASE, 'knowledge_query')
   const tool = ctx.registered[0]
 
   await assert.rejects(
@@ -303,7 +318,7 @@ test('execute: gateway failure is wrapped through toolFailure', async () => {
 
 function render(value) {
   const ctx = createMockCtx()
-  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 1)
+  applyTools(ctx, gatewayStub(), KNOWLEDGE_BASE, 'knowledge_query')
   return ctx.registered[0].output.render({}, value)
 }
 

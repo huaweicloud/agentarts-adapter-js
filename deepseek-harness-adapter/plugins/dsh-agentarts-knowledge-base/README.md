@@ -53,9 +53,9 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 | `DSH_KNOWLEDGE_BASE_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
 | `DSH_KNOWLEDGE_BASE_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
 | `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
-| `DSH_KNOWLEDGE_BASE_AK` | 是 | 委托凭据的 access key（适配器注入） |
-| `DSH_KNOWLEDGE_BASE_SK` | 是 | 委托凭据的 secret key（适配器注入） |
-| `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN` | 否 | 委托会话令牌（适配器注入） |
+| `DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN` | 是 | IAM 委托的工作负载访问令牌（WAT），适配器下发 |
+| `DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER` | 是 | 委托的凭据提供方名称 |
+| `DSH_KNOWLEDGE_BASE_AGENCY_SESSION` | 否 | 要扮演的 IAM 委托会话 |
 
 ### 运行时配置文件
 
@@ -93,16 +93,15 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 
 ## IAM 鉴权
 
-知识库控制面是 IAM 保护的：部署使用**委托凭据**（access key、secret key、委托会话令牌），
-对每个请求做 SDK-HMAC-SHA256 签名，并带上 `X-Security-Token`。
+知识库控制面是 IAM 保护的：部署持有 **IAM 委托**（工作负载访问令牌 WAT + 凭据提供方名称 +
+可选的委托会话），换取的**委托凭据**只用于给单个请求签名。
 
-- **凭据来源**：适配器用推理请求里的 WAT 向 Agent Identity 服务换取委托凭据，以
-  `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` / `DSH_KNOWLEDGE_BASE_SECURITY_TOKEN` 注入子进程；插件在**每次调用时**读取，
-  轮换凭据无需重启插件。
+- **凭据不落盘、不进环境变量**：每次知识库调用都现查一次 STS——用 WAT 到 identity 服务换取
+  委托凭据，签完这一个请求即丢弃。委托凭据不会出现在文件、环境变量或任何其它进程里。
+- **永远是最新的**：每次调用都换一次，不存在"用着过期凭据"的窗口期；会话再长也不受凭据
+  有效期影响。
 - **签名实现**：直接用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`），
   产出的签名与平台自身一致，插件不重复实现签名算法。
-- **只认委托凭据**：不回退到部署自身的 AK/SK——那会绕过委托划定的权限范围。需要用自己的
-  AK/SK 时，显式导出 `DSH_KNOWLEDGE_BASE_AK` / `DSH_KNOWLEDGE_BASE_SK` 即可。
 - **未配置时**：插件保持挂载但不注册工具，日志说明缺少哪个变量。
 
 请求头（由 SDK 签名器产出）：`Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…,

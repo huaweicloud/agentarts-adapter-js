@@ -81,6 +81,17 @@ test('parseKnowledgeBases keeps the usable entries in order', () => {
   assert.equal(parsed[1].id, 'kb-2')
 })
 
+test('parseKnowledgeBases keeps the first entry of a repeated id', () => {
+  const parsed = parseKnowledgeBases([
+    PLATFORM_ENTRY,
+    { ...PLATFORM_ENTRY, name: '重复条目', endpoint: 'https://other.example' },
+  ])
+
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].name, '旅游指导手册')
+  assert.equal(parsed[0].endpoint, 'https://agentarts.cn-north-4.myhuaweicloud.com')
+})
+
 test('parseConfigPayload reads the platform JSON payload', () => {
   const parsed = parseConfigPayload(JSON.stringify([PLATFORM_ENTRY]))
 
@@ -202,11 +213,11 @@ test('checkReady returns error when a knowledge base has no endpoint', () => {
   assert.match(result.reason, /endpoint/)
 })
 
-test('checkReady returns error when the delegated credential is missing', () => {
+test('checkReady returns error when the IAM delegation is missing', () => {
   const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
   const result = checkReady(config, NO_AUTH)
   assert.equal(result.ok, false)
-  assert.match(result.reason, /IAM credential/)
-  assert.match(result.reason, /DSH_KNOWLEDGE_BASE_AK/)
+  assert.match(result.reason, /IAM delegation/)
+  assert.match(result.reason, /DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN/)
 })

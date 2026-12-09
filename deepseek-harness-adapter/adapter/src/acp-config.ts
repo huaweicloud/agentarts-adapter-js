@@ -1,14 +1,14 @@
 import { loadConfig, parseAcpChildEnv, RuntimeError, type RuntimeConfig } from '@agentarts/harness-dsh-runtime'
 import { buildChildEnv, loadAdapterConfig } from './config.js'
 import {
-    needsDeploymentCredentials, resolveCredentials, resolveRegion, SdkCredentialProvider,
+    DeploymentCredentialResolver, needsDeploymentCredentials, resolveRegion, SdkCredentialProvider,
     waitForCredentialSetup, type CredentialProvider, type ResolvedCredentials,
 } from './credential.js'
 import { ADAPTER_ENV } from './adapter-env.js'
 import type { AdapterConfig } from './types.js'
 
 export interface HostedDshConfig extends RuntimeConfig {
-    prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal) =>
+    prepareCredentials?: (workloadAccessToken: string | undefined, signal: AbortSignal) =>
         Promise<Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>>
 }
 
@@ -26,20 +26,29 @@ export async function loadHostedDshConfig(
     const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
+    const resolver = new DeploymentCredentialResolver(config, provider)
 
     return {
         ...runtimeConfig,
         async prepareCredentials(workloadAccessToken, signal) {
-            const credentials = await resolveDeploymentCredentials(config, provider, workloadAccessToken, signal, timeoutMs)
-            const { acpEnv, deployedMcpServers } = buildRuntimeConfig(config, env, childEnvOverrides, credentials)
+            const credentials = await resolveDeploymentCredentials(
+                config, resolver, workloadAccessToken, signal, timeoutMs)
+            const { acpEnv, deployedMcpServers } = buildRuntimeConfig(
+                config, env, childEnvOverrides, credentials, workloadAccessToken)
             return { acpEnv, deployedMcpServers }
         },
     }
 }
 
 function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
-    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials): RuntimeConfig {
+    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials,
+    workloadAccessToken?: string): RuntimeConfig {
     const childEnv = buildChildEnv(config, env, credentials)
+    // The knowledge base plugin exchanges the IAM delegation at the identity
+    // service per request; it needs the delegation token, not a credential.
+    if (workloadAccessToken !== undefined && config.knowledgeBaseDelegation !== undefined) {
+        childEnv['DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN'] = workloadAccessToken
+    }
     childEnv.agent_metadata = JSON.stringify({
         skills: config.skills,
         skills_config: config.metadata.skills_config,
@@ -72,12 +81,12 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
     })
 }
 
-async function resolveDeploymentCredentials(config: AdapterConfig, provider: CredentialProvider,
-    workloadAccessToken: string, shutdown: AbortSignal, timeoutMs: number): Promise<ResolvedCredentials> {
+async function resolveDeploymentCredentials(config: AdapterConfig, resolver: DeploymentCredentialResolver,
+    workloadAccessToken: string | undefined, shutdown: AbortSignal, timeoutMs: number): Promise<ResolvedCredentials> {
     const deadline = AbortSignal.timeout(timeoutMs)
     const signal = AbortSignal.any([shutdown, deadline])
     try {
-        return await waitForCredentialSetup(resolveCredentials(config, provider, workloadAccessToken, signal), signal)
+        return await waitForCredentialSetup(resolver.resolve(workloadAccessToken, signal), signal)
     } catch (cause) {
         if (shutdown.aborted) throw shutdown.reason
         if (deadline.aborted) {

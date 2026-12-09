@@ -1,30 +1,32 @@
 /**
  * The IAM authentication capability for the AgentArts knowledge base OpenAPI.
  *
- * The knowledge base control plane is IAM-protected: the deployment presents a
- * delegated credential — access key, secret key and delegation session token —
- * and signs every request with it. The Adapter performs the delegation
- * exchange and passes the credential in the environment; this capability signs
- * with it.
+ * The control plane is IAM-protected. The deployment holds an IAM delegation — a
+ * workload access token — and exchanges it at the identity service for
+ * delegated credentials. This capability performs that exchange per request:
+ *
+ * - the delegated credential is created, used to sign one request and dropped;
+ *   it never reaches the environment, a file or another process;
+ * - the credential in use is always the current one, so an expired delegation
+ *   cannot leave a session with stale access.
  *
  * Signing is delegated to the AgentArts SDK
  * (`@huaweicloud/agentarts-sdk/sdk/utils/signer`), so the produced signature is
  * the platform's own; nothing about the algorithm is reimplemented here.
- *
- * Only the delegated credential is accepted. Falling back to the deployment's
- * own AK/SK would bypass the scope the delegation grants.
  *
  * @module dsh-agentarts-knowledge-base/iam-auth
  */
 
 import { randomUUID } from 'node:crypto'
 
-/** Environment variables carrying the delegated credential. */
-export const AK_ENV = 'DSH_KNOWLEDGE_BASE_AK'
-export const SK_ENV = 'DSH_KNOWLEDGE_BASE_SK'
-export const SECURITY_TOKEN_ENV = 'DSH_KNOWLEDGE_BASE_SECURITY_TOKEN'
+/** The workload access token the platform delegates the deployment with. */
+export const WAT_ENV = 'DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN'
+/** The credential provider the delegation names. */
+export const PROVIDER_ENV = 'DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER'
+/** The IAM agency session to assume. */
+export const AGENCY_SESSION_ENV = 'DSH_KNOWLEDGE_BASE_AGENCY_SESSION'
 
-/** The delegated credential is missing or unusable. */
+/** The delegation is missing or the identity service refused the exchange. */
 export class IamAuthError extends Error {
   constructor(message) {
     super(message)
@@ -33,60 +35,76 @@ export class IamAuthError extends Error {
 }
 
 /**
- * Load the SDK signer lazily, so a missing SDK surfaces as a tool error
+ * Load the SDK modules lazily, so a missing SDK surfaces as a tool error
  * instead of a failed plugin activation.
+ *
+ * @returns {Promise<{IdentityClient: Function, getRegion: Function}>} the identity client
+ */
+async function loadIdentity() {
+  const [identity, constants] = await Promise.all([
+    import('@huaweicloud/agentarts-sdk/sdk/service/identity'),
+    import('@huaweicloud/agentarts-sdk/sdk/utils/constant'),
+  ]);
+  return { IdentityClient: identity.IdentityClient, getRegion: constants.getRegion };
+}
+
+/**
+ * Load the SDK signer lazily.
  *
  * @returns {Promise<{signRequest: Function}>} the SDK signer module
  */
 async function loadSigner() {
-  return import('@huaweicloud/agentarts-sdk/sdk/utils/signer')
+  return import('@huaweicloud/agentarts-sdk/sdk/utils/signer');
 }
 
 function trimmed(value) {
-  return typeof value === 'string' ? value.trim() : ''
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 /** The IAM credential for one plugin activation. */
 export class IamAuth {
   #env
   #requestId
+  #loadIdentity
   #loadSigner
 
   /**
    * @param {object} [options]
    * @param {Record<string, string|undefined>} [options.env] - environment source
    * @param {string} [options.requestId] - fixed client request id, for reproducible signatures
+   * @param {() => Promise<{IdentityClient: Function, getRegion: Function}>} [options.loadIdentity] - identity loader, for tests
    * @param {() => Promise<{signRequest: Function}>} [options.loadSigner] - signer loader, for tests
    */
   constructor(options = {}) {
-    this.#env = options.env ?? process.env
-    this.#requestId = options.requestId ?? randomUUID()
-    this.#loadSigner = options.loadSigner ?? loadSigner
+    this.#env = options.env ?? process.env;
+    this.#requestId = options.requestId ?? randomUUID();
+    this.#loadIdentity = options.loadIdentity ?? loadIdentity;
+    this.#loadSigner = options.loadSigner ?? loadSigner;
   }
 
-  /** The delegated access key. */
-  get accessKey() {
-    return trimmed(this.#env[AK_ENV])
+  /** The workload access token the platform delegates the deployment with. */
+  get workloadAccessToken() {
+    return trimmed(this.#env[WAT_ENV]);
   }
 
-  /** The delegated secret key. */
-  get secretKey() {
-    return trimmed(this.#env[SK_ENV])
+  /** The credential provider the delegation names. */
+  get providerName() {
+    return trimmed(this.#env[PROVIDER_ENV]);
   }
 
-  /** The delegation session token, empty when the delegation carries none. */
-  get securityToken() {
-    return trimmed(this.#env[SECURITY_TOKEN_ENV])
+  /** The IAM agency session to assume. */
+  get agencySessionName() {
+    return trimmed(this.#env[AGENCY_SESSION_ENV]);
   }
 
-  /** Whether a usable credential is available. */
+  /** Whether the delegation is complete enough to reach the identity service. */
   get isConfigured() {
-    return this.accessKey !== '' && this.secretKey !== ''
+    return this.workloadAccessToken !== '' && this.providerName !== '';
   }
 
   /** The client request id this capability stamps on every request. */
   get requestId() {
-    return this.#requestId
+    return this.#requestId;
   }
 
   /**
@@ -98,21 +116,17 @@ export class IamAuth {
    * @param {Record<string, string>} [request.headers] - the caller's headers
    * @param {string} [request.body] - the exact request body bytes
    * @returns {Promise<Record<string, string>>} the headers to send
-   * @throws {IamAuthError} when no credential is configured
+   * @throws {IamAuthError} when the delegation is missing or the exchange fails
    */
   async authorize(request) {
-    if (!this.isConfigured) {
-      throw new IamAuthError(
-        `the delegated IAM credential is incomplete (export ${AK_ENV} and ${SK_ENV})`,
-      )
-    }
-    const { signRequest } = await this.#loadSigner()
+    const credentials = await this.exchange();
+    const { signRequest } = await this.#loadSigner();
     // The SDK signer reads the key pair through getAk()/getSk() and the
     // delegation token from `securityToken`.
-    const credentials = {
-      getAk: () => this.accessKey,
-      getSk: () => this.secretKey,
-      securityToken: this.securityToken,
+    const signing = {
+      getAk: () => credentials.accessKeyId,
+      getSk: () => credentials.secretAccessKey,
+      securityToken: credentials.securityToken,
     };
     return await signRequest(
       request.method,
@@ -120,8 +134,43 @@ export class IamAuth {
       { ...(request.headers ?? {}), 'X-Client-Request-ID': this.#requestId },
       request.body,
       [],
-      credentials,
-    )
+      signing,
+    );
+  }
+
+  /**
+   * Exchange the delegation for credentials at the identity service.
+   *
+   * The credentials live in the returned value only: the caller signs one
+   * request with them and drops them.
+   *
+   * @returns {Promise<{accessKeyId: string, secretAccessKey: string, securityToken?: string}>} the delegated credentials
+   * @throws {IamAuthError} when the delegation is incomplete or the exchange fails
+   */
+  async exchange() {
+    if (!this.isConfigured) {
+      throw new IamAuthError(
+        `the IAM delegation is incomplete (export ${WAT_ENV} and ${PROVIDER_ENV})`,
+      );
+    }
+    const { IdentityClient, getRegion } = await this.#loadIdentity();
+    try {
+      const client = new IdentityClient(getRegion(), null);
+      const credentials = await client.getResourceStsToken({
+        providerName: this.providerName,
+        workloadAccessToken: this.workloadAccessToken,
+        agencySessionName: this.agencySessionName,
+      });
+      if (typeof credentials?.accessKeyId !== 'string' || credentials.accessKeyId === '') {
+        throw new IamAuthError('the identity service returned no delegated access key');
+      }
+      return credentials;
+    } catch (cause) {
+      if (cause instanceof IamAuthError) throw cause;
+      throw new IamAuthError(
+        `the identity service refused the delegation: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
   }
 
   /**
@@ -131,7 +180,7 @@ export class IamAuth {
    */
   describe() {
     return this.isConfigured
-      ? `IAM credential: delegated (${AK_ENV})`
-      : 'IAM credential: not configured'
+      ? 'IAM credential: delegated (exchanged per request)'
+      : 'IAM credential: not configured';
   }
 }

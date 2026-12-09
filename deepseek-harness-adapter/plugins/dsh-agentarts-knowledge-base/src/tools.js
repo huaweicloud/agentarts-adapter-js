@@ -53,6 +53,26 @@ export function toolName(knowledgeBase, total) {
 }
 
 /**
+ * The tool names for every knowledge base.
+ *
+ * Ids that sanitize to the same name would collide in the tool registry, so a
+ * repeated name gets a sequence suffix (`knowledge_query_kb_1_2`).
+ *
+ * @param {object[]} knowledgeBases - the knowledge bases the plugin serves
+ * @returns {string[]} the tool names, in the order of the knowledge bases
+ */
+export function toolNames(knowledgeBases) {
+  const total = knowledgeBases.length
+  const used = new Map()
+  return knowledgeBases.map(knowledgeBase => {
+    const name = toolName(knowledgeBase, total)
+    const count = used.get(name) ?? 0
+    used.set(name, count + 1)
+    return count === 0 ? name : `${name}_${count + 1}`
+  })
+}
+
+/**
  * Turn a gateway failure into the message a tool call should fail with.
  *
  * @param {unknown} error - whatever the gateway threw
@@ -136,12 +156,12 @@ function renderSearchResult(_args, value) {
  * @param {object} ctx - Cordis plugin context
  * @param {import('./gateway.js').KnowledgeBaseGateway} gateway - knowledge base gateway
  * @param {object} knowledgeBase - the knowledge base the tool serves
- * @param {number} total - how many knowledge bases the plugin serves
+ * @param {string} name - the tool name
  */
-export function applyTools(ctx, gateway, knowledgeBase, total) {
+export function applyTools(ctx, gateway, knowledgeBase, name) {
   const defaults = knowledgeBase.defaults
   own(ctx, () => ctx.tools.register({
-    name: toolName(knowledgeBase, total),
+    name,
     description:
       `从华为云 AgentArts 知识库「${knowledgeBase.name}」中检索与查询内容相关的文档片段。`
       + '返回按相似度排序的文档列表，包含标题、内容、分类、标签等信息。',

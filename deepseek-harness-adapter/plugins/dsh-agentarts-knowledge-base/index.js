@@ -22,7 +22,7 @@ import { checkReady, resolveConfig } from './src/config.js'
 import { readFileConfig } from './src/file-config.js'
 import { IamAuth } from './src/iam-auth.js'
 import { KnowledgeBaseGateway } from './src/gateway.js'
-import { applyTools } from './src/tools.js'
+import { applyTools, toolNames } from './src/tools.js'
 import { createLogger } from './src/log.js'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -82,13 +82,13 @@ export function apply(ctx, rawConfig) {
     return
   }
 
-  const total = config.knowledgeBases.length
-  for (const knowledgeBase of config.knowledgeBases) {
+  const names = toolNames(config.knowledgeBases)
+  config.knowledgeBases.forEach((knowledgeBase, index) => {
     // Each request owns its AbortSignal, so the gateway holds nothing to dispose.
     const gateway = new KnowledgeBaseGateway(config, knowledgeBase, auth)
-    applyTools(ctx, gateway, knowledgeBase, total)
+    applyTools(ctx, gateway, knowledgeBase, names[index])
     log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${gateway.baseUrl} — ${auth.describe()}`)
-  }
+  })
 
   // The prompt registry is read without a hard dependency; `ctx.effect` makes
   // the section disappear when the plugin unloads.

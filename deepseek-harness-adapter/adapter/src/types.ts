@@ -85,6 +85,17 @@ export interface KnowledgeBaseConfig {
   readonly agencySessionName?: string;
 }
 
+/**
+ * The IAM delegation the knowledge bases are reached through.
+ *
+ * A deployment delegates one credential to all of its knowledge bases, so the
+ * provider and the agency session always belong to the same knowledge base.
+ */
+export interface KnowledgeBaseDelegation {
+  readonly providerName: string;
+  readonly agencySessionName?: string;
+}
+
 /** DSH executable resolution, separate from agent_metadata so images can use their own launcher. */
 export interface DshSettings {
   readonly command: string;
@@ -107,6 +118,8 @@ export interface AdapterConfig {
   readonly mcps: readonly McpUpstream[];
   readonly memory?: MemorySettings;
   readonly knowledgeBases: readonly KnowledgeBaseConfig[];
+  /** The IAM delegation the knowledge bases are reached through, if any. */
+  readonly knowledgeBaseDelegation?: KnowledgeBaseDelegation;
   readonly dsh: DshSettings;
 }
 
