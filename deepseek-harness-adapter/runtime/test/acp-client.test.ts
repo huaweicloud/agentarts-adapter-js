@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +10,7 @@ import { AcpClient } from '../src/acp-client.js'
 import * as childStderr from '../plugins/child-stderr.mjs'
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+const pipeFixture = fileURLToPath(new URL('./fixtures/stderr-pipe-child.mjs', import.meta.url))
 const dirs: string[] = []
 
 function client(forwardStderr?: boolean): AcpClient {
@@ -26,6 +28,38 @@ function client(forwardStderr?: boolean): AcpClient {
         requestTimeoutMs: 2000,
         ...(forwardStderr === undefined ? {} : { forwardStderr }),
     })
+}
+
+async function runWithClosedStderrPipe(mode: 'acp' | 'logger' | 'bridge'): Promise<string> {
+    const child = spawn(process.execPath, [pipeFixture, mode], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let output = ''
+    let errors = ''
+    let closed = false
+    child.stdout.on('data', (chunk) => {
+        output += String(chunk)
+        if (!closed && output.includes('ready\n')) {
+            closed = true
+            child.stderr.destroy()
+        }
+    })
+    child.stderr.on('error', () => undefined)
+    child.stderr.on('data', chunk => { errors += String(chunk) })
+    const timer = setTimeout(() => { child.kill() }, 5000)
+    try {
+        const code = await new Promise<number | null>((resolve, reject) => {
+            child.once('error', reject)
+            child.once('exit', (value) => { resolve(value) })
+        })
+        expect(code, `stdout=${output}; stderr=${errors}`).toBe(0)
+        const marker = mode === 'acp' ? 'acp-ok\n' : mode === 'logger' ? 'logger-ok\n' : 'bridge-ok\n'
+        expect(output).toContain(marker)
+        return output
+    } finally {
+        clearTimeout(timer)
+        if (child.exitCode === null && child.signalCode === null) child.kill()
+    }
 }
 
 afterEach(() => {
@@ -53,6 +87,23 @@ describe('ACP child stderr', () => {
         }
     })
 
+    it('reuses the process-level stderr guard across client recreation', async () => {
+        vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+        const first = client(true)
+        await first.start()
+        await first.initialize()
+        await first.dispose()
+        const listeners = process.stderr.listenerCount('error')
+        const second = client(true)
+        try {
+            await second.start()
+            await second.initialize()
+            expect(process.stderr.listenerCount('error')).toBe(listeners)
+        } finally {
+            await second.dispose()
+        }
+    })
+
     it('does not fail ACP message handling when the parent stderr is closed', async () => {
         vi.spyOn(process.stderr, 'write').mockImplementation(() => { throw new Error('stderr closed') })
         const child = client(true)
@@ -63,6 +114,10 @@ describe('ACP child stderr', () => {
         } finally {
             await child.dispose()
         }
+    })
+
+    it.each(['acp', 'logger', 'bridge'] as const)('survives a real closed stderr pipe in %s mode', async (mode) => {
+        await runWithClosedStderrPipe(mode)
     })
 })
 

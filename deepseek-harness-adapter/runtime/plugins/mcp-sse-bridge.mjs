@@ -26,6 +26,10 @@ let postUrl = null;
 let chain = Promise.resolve();
 let closed = false;
 let endpointReady = false;
+let stderrBroken = false;
+
+// Diagnostics must not terminate the bridge when the reader closes its pipe.
+process.stderr.on('error', () => { stderrBroken = true });
 
 /**
  * @param {string | undefined} value
@@ -50,10 +54,14 @@ function parseHeaders(value) {
  * @param {string} message
  */
 function log(message) {
+  if (stderrBroken || process.stderr.destroyed) {
+    stderrBroken = true;
+    return;
+  }
   try {
     process.stderr.write(`[mcp-sse-bridge] ${message}\n`);
   } catch {
-    // Ignore.
+    stderrBroken = true;
   }
 }
 

@@ -4,7 +4,7 @@
 
 > **范围**：`runtime/` 目录（TypeScript 源码 `runtime/src`、DSH 插件 `runtime/plugins`、测试 `runtime/test`）。
 > **基线**：当前工作区代码（含未提交改动：`skills-dir.patch.yml`、`sessions-dir.patch.yml`、`src/metadata.ts` 与 `config.ts` 的托管配置改造）。
-> **验证**：`pnpm --filter @agentarts/harness-dsh-runtime test` → 10 个测试文件 / 74 个用例通过；`test:coverage` 行覆盖 84.06%（阈值 80%）。
+> **验证**：`pnpm --filter @agentarts/harness-dsh-runtime test` → 13 个测试文件 / 121 个用例通过；`test:coverage` 行覆盖 84.06%（阈值 80%）。
 > **代码规模**：`src/` 14 个模块共 2570 行；测试 10 个文件共 1138 行 + 1 个 ACP 假进程夹具；插件 3 个 `.mjs` + 4 个 `.patch.yml`。
 > **行号提示**：代码仍在演进，文中 `file:line` 为写作时行号，可能漂移；定位请以函数/类名（符号）为准。
 
@@ -573,13 +573,13 @@ export type * from './types.js'
 | `permission.test.ts` | 11 | allow/reject/cancel 策略、回调成功/裸 decision/HTTP 错误/超时、无回调 fallback、已 abort、无匹配 kind 选首项、`permissionOutcome` 序列化 |
 | `prompt.test.ts` | 6 | 模式别名、256KB 上下界、`SystemPromptStore` 文件名净化/写入/幂等删除/非法输入/不可写目录 |
 | `async-queue.test.ts` | 4 | 大事件直投、超大事件替换为提示帧、`fail()` 拒绝等待者与后续迭代、`end()` 后忽略 push、禁用队列不缓存 |
-| `acp-client.test.ts` | 7 | stderr 默认/显式 capture、forward 实时输出、16KB tail 保留、stdout 握手正常、父 stderr 写入失败隔离、真实 Cordis logger 转发与卸载 |
+| `acp-client.test.ts` | 11 | stderr capture/forward、tail 保留、stdout 握手、同步/异步写入失败隔离、真实关闭管道（ACP/logger/SSE bridge）、进程级监听器复用、logger 卸载 |
 | `metadata.test.ts` | 7 | `DSH_ACP_CHILD_ENV` 非法输入、托管元数据映射到 model/persona、平台凭证不进子进程、并发上限回退、删除的 `mcp_gateway_config` 不再生效 |
 | `mcp-startup.test.ts` | 11 | 真实 Cordis 下 create/resume 非阻塞、真实 Fiber 清理、多 MCP 并发、后台重试、非 MCP 不受影响、foreground/strict、卸载恢复及非法配置 |
 | `runtime.test.ts` | 10 | token 流 + 提交文本为最终 output、会话复用、FIFO 与 abort、排队超时、非响应 prompt 退役、事件预算与 `output_limit`、Gateway 发现期取消、模型路由与部署级 MCP |
 | `runtime-management.test.ts` | 9 | `list`、`close`（重复关闭）、`setConfig`（全字段 + 404）、`cancelSession`、cwd 冲突 409、dispose 幂等与 503；resume 沿用请求 id 且不建新会话、resume 失败映射（409/404/409）、缺 id → 502 |
 | `index.test.ts` | 1 | 包入口可导入 |
-| **合计** | **105** | 12 个文件全部通过 |
+| **合计** | **121** | 13 个文件全部通过 |
 
 未被单测覆盖的关键路径（供补充用例参考）：子进程崩溃后的 `ensureClient` 竞态重建、`text_correction` 对账、`replace-all` 提示词、`prune` 的实际淘汰、`mcp-sse-bridge.mjs` 的 SSE 中继。
 
