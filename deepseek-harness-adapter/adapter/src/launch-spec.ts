@@ -5,7 +5,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { buildChildEnv, loadAdapterConfig } from './config.js'
+import { KNOWLEDGE_BASE_CHILD_ENV, buildChildEnv, loadAdapterConfig } from './config.js'
 import { headlessFrames } from './headless-frames.js'
 
 /** 精确白名单；DataLake 端点凭证变量名待确认后补充 */
@@ -14,14 +14,11 @@ const PASSTHROUGH = [
     'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL',
 ]
 
-/** 知识库插件（dsh-agentarts-knowledge-base）的配置变量前缀。 */
-const KB_ENV_PREFIX = 'DSH_KNOWLEDGE_BASE_'
-
 /**
  * 最小可运行版 LaunchSpec，白名单与凭证逻辑后续扩充，
  * 此处保证适配器独立可运行。不全量继承 Adapter 环境——召回凭证不进子进程。
- * 前缀放行仅 AGENTRUN_*；MCP 只放行端点变量 MCP_*_URL，未列入白名单的凭证类变量一律过滤。
- * DSH_KNOWLEDGE_BASE_* 放行给知识库插件（知识库清单 DSH_KNOWLEDGE_BASE_CONFIG 等）。
+ * 前缀放行 AGENTRUN_*；MCP 只放行端点变量 MCP_*_URL，未列入白名单的凭证类变量一律过滤。
+ * 知识库插件（dsh-agentarts-knowledge-base）的变量按确切名称放行，见 KNOWLEDGE_BASE_CHILD_ENV。
  */
 export function buildLaunchSpec(req: RoundRequest, recallResult: string): LaunchSpec {
     const env: Record<string, string> = {}
@@ -29,7 +26,7 @@ export function buildLaunchSpec(req: RoundRequest, recallResult: string): Launch
         if (value === undefined) continue
         if (PASSTHROUGH.includes(key)
             || key.startsWith('AGENTRUN_')
-            || key.startsWith(KB_ENV_PREFIX)
+            || KNOWLEDGE_BASE_CHILD_ENV.includes(key)
             || (key.startsWith('MCP_') && key.endsWith('_URL'))) {
             env[key] = value
         }

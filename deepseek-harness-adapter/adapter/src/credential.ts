@@ -94,17 +94,8 @@ function mcpProviderName(mcp: AdapterConfig['mcps'][number]): string | undefined
   return Object.keys(mcp.headers).length === 0 ? mcp.credentialProviderName : undefined;
 }
 
-/**
- * Whether the deployment needs the request-scoped assembly step.
- *
- * A credential provider means credentials are missing and have to be resolved.
- * An IAM delegation means the workload access token has to be forwarded to the
- * child, which happens in the same step — the delegation is exchanged by the
- * child, so it cannot fail the resolution here.
- */
 export function needsDeploymentCredentials(config: AdapterConfig): boolean {
   return modelProviderName(config) !== undefined || memoryProviderName(config) !== undefined ||
-    config.iamDelegation !== undefined ||
     config.mcps.some(mcp => mcpProviderName(mcp) !== undefined);
 }
 

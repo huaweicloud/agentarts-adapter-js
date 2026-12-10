@@ -7,12 +7,13 @@
 import { createServer } from 'node:http'
 
 /**
- * Start a local HTTP stub server that records requests and responds with
- * configurable status, body, and optional delay. The server always binds
- * to 127.0.0.1 on a random port so tests can run in parallel.
+ * Start a local HTTP stub server that records requests and responds with a
+ * configurable status, headers, body, and optional delay. The server always
+ * binds to 127.0.0.1 on a random port so tests can run in parallel.
  *
  * @param {object} [options]
  * @param {number} [options.status=200] - HTTP status code to respond with.
+ * @param {Record<string, string>} [options.headers] - Response headers.
  * @param {unknown} [options.body] - JSON-serializable body (will be JSON.stringify'd).
  * @param {string} [options.rawBody] - Raw response body string; when set, `body` is ignored.
  * @param {string} [options.contentType='application/json'] - Response content-type header.
@@ -55,7 +56,7 @@ export async function startStub(options = {}) {
         } else {
           responseBody = '{}'
         }
-        res.writeHead(status, { 'content-type': contentType })
+        res.writeHead(status, { 'content-type': contentType, ...options.headers })
         res.end(responseBody)
       }
 
@@ -79,75 +80,17 @@ export async function startStub(options = {}) {
 }
 
 /**
- * Create a mock Cordis context that records registered tools, effects, and
- * system prompt sections. The mock is intentionally minimal: it captures
- * just enough to verify plugin registration behavior.
+ * A stand-in for the request signer.
  *
- * @returns {{tools: {register: Function, registered: Array}, effect: Function, effects: Array, get: Function, systemPrompt: {section: Function, sections: Array}, logger: {info: Function, warn: Function, calls: Array}}}
+ * The gateway tests inject this double so the request pipeline stays testable
+ * without real credentials.
+ *
+ * @returns {{authorize: Function}}
  */
-export function createMockCtx() {
-  const ctx = {
-    tools: {
-      registered: [],
-      register(definition) {
-        ctx.tools.registered.push(definition)
-        return () => {
-          const idx = ctx.tools.registered.indexOf(definition)
-          if (idx !== -1) ctx.tools.registered.splice(idx, 1)
-        }
-      },
-    },
-    effects: [],
-    effect(fn, label) {
-      const dispose = fn()
-      ctx.effects.push({ label, dispose })
-    },
-    systemPrompt: {
-      sections: [],
-      section(config) {
-        ctx.systemPrompt.sections.push(config)
-        return () => {
-          const idx = ctx.systemPrompt.sections.indexOf(config)
-          if (idx !== -1) ctx.systemPrompt.sections.splice(idx, 1)
-        }
-      },
-    },
-    get(name) {
-      if (name === 'systemPrompt') return ctx.systemPrompt
-      return undefined
-    },
-    logger: {
-      calls: [],
-      info(message) {
-        ctx.logger.calls.push({ level: 'info', message })
-      },
-      warn(message) {
-        ctx.logger.calls.push({ level: 'warn', message })
-      },
-    },
-  }
-  return ctx
-}
-
-/**
- * A stand-in for the IAM credential capability.
- *
- * The gateway and tool tests inject this double so the request pipeline stays
- * testable without the delegated credential.
- *
- * @param {object} [options]
- * @param {string} [options.token] - the token the double presents
- * @returns {{isConfigured: boolean, authorize: Function, describe: Function}}
- */
-export function createFakeAuth(options = {}) {
-  const token = options.token ?? 'fake-token'
+export function createFakeAuth() {
   return {
-    isConfigured: true,
     async authorize(request) {
-      return { ...(request.headers ?? {}), authorization: `Bearer ${token}` }
-    },
-    describe() {
-      return 'IAM credential: test double'
+      return { ...(request.headers ?? {}), authorization: 'Bearer fake-token' }
     },
   }
 }

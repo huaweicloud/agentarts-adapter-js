@@ -59,40 +59,6 @@ export interface MemorySettings {
   readonly strategyId?: string;
 }
 
-/**
- * One knowledge base the platform delegates to the deployment.
- *
- * The shape mirrors `agent_metadata.knowledge_config`: `id` identifies the
- * knowledge base in the request path, `name` is the label the model sees,
- * `auth_type` selects the authentication shape and `endpoint` is the regional
- * control-plane address. `search_config` carries the per-knowledge-base search
- * defaults the platform fills in. The list carries no delegation information.
- */
-export interface KnowledgeBaseConfig {
-  readonly id: string;
-  readonly name: string;
-  /** Authentication type; the platform currently delegates IAM only. */
-  readonly authType: string;
-  readonly endpoint: string;
-  readonly searchConfig: {
-    readonly topK: number;
-    readonly minScore: number;
-    readonly rerank: boolean;
-  };
-}
-
-/**
- * The IAM delegation the deployment's AgentArts access is reached through.
- *
- * The platform's metadata carries no delegation information: the deployment
- * names the delegation in the environment, and every component that needs
- * delegated credentials uses this one delegation.
- */
-export interface IamDelegation {
-  readonly providerName: string;
-  readonly agencySessionName?: string;
-}
-
 /** DSH executable resolution, separate from agent_metadata so images can use their own launcher. */
 export interface DshSettings {
   readonly command: string;
@@ -114,9 +80,6 @@ export interface AdapterConfig {
   readonly skills?: string;
   readonly mcps: readonly McpUpstream[];
   readonly memory?: MemorySettings;
-  readonly knowledgeBases: readonly KnowledgeBaseConfig[];
-  /** The IAM delegation the deployment's AgentArts access uses, if any. */
-  readonly iamDelegation?: IamDelegation;
   readonly dsh: DshSettings;
 }
 

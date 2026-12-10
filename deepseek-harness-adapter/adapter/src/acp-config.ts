@@ -31,22 +31,15 @@ export async function loadHostedDshConfig(
         ...runtimeConfig,
         async prepareCredentials(workloadAccessToken, signal) {
             const credentials = await resolveDeploymentCredentials(config, provider, workloadAccessToken, signal, timeoutMs)
-            const { acpEnv, deployedMcpServers } = buildRuntimeConfig(
-                config, env, childEnvOverrides, credentials, workloadAccessToken)
+            const { acpEnv, deployedMcpServers } = buildRuntimeConfig(config, env, childEnvOverrides, credentials)
             return { acpEnv, deployedMcpServers }
         },
     }
 }
 
 function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
-    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials,
-    workloadAccessToken?: string): RuntimeConfig {
+    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials): RuntimeConfig {
     const childEnv = buildChildEnv(config, env, credentials)
-    // The IAM delegation is deployment-level: the child needs the workload
-    // access token so its components can exchange the delegation themselves.
-    if (workloadAccessToken !== undefined && config.iamDelegation !== undefined) {
-        childEnv['DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN'] = workloadAccessToken
-    }
     childEnv.agent_metadata = JSON.stringify({
         skills: config.skills,
         skills_config: config.metadata.skills_config,

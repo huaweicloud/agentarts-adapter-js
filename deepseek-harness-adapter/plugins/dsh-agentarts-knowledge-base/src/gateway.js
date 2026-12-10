@@ -7,17 +7,32 @@
  * | --- | --- |
  * | search | `POST /v1/core/knowledge-bases/{knowledge_base_id}/search` |
  *
- * Authentication is the IAM credential owned by
- * {@link import('./iam-auth.js').IamAuth}. Failures become {@link GatewayError}
- * so callers can degrade gracefully.
+ * Request signing is delegated to {@link import('./iam-auth.js').IamAuth}.
+ * Failures are reported as {@link GatewayError}; the caller's own cancellation
+ * is rethrown unchanged.
  *
  * @module dsh-agentarts-knowledge-base/gateway
  */
 
-/** Failure of one gateway call. `code` is stable and safe to branch on. */
+import { IamAuthError } from './iam-auth.js'
+
+/**
+ * Failure of one gateway call. `code` names the failure:
+ *
+ * | code | failure |
+ * | --- | --- |
+ * | `auth` | no signing credentials are available, or the SDK cannot be loaded |
+ * | `timeout` | the call exceeded its deadline |
+ * | `http` | the control plane answered with a status other than 2xx |
+ * | `network` | the request could not be completed |
+ * | `protocol` | a 2xx answer that is not a search response |
+ *
+ * The caller's own cancellation is not a `GatewayError`: it is rethrown as
+ * is, so the caller recognizes it by identity.
+ */
 export class GatewayError extends Error {
   /**
-   * @param {string} code - `unconfigured` | `auth` | `timeout` | `aborted` | `http` | `network`
+   * @param {string} code - `auth` | `timeout` | `http` | `network` | `protocol`
    * @param {string} message - human readable detail
    */
   constructor(code, message) {
@@ -53,7 +68,7 @@ export class GatewayError extends Error {
 
 /**
  * @param {unknown} value - candidate value
- * @returns {string} the trimmed string, or `''`
+ * @returns {string} the string, or `''` when the value is not a string
  */
 function text(value) {
   return typeof value === 'string' ? value : ''
@@ -77,6 +92,48 @@ function stringList(value) {
 }
 
 /**
+ * The error to throw when a failed call was aborted.
+ *
+ * A caller may cancel with any reason, so its cancellation is recognized by
+ * identity and returned unchanged; only the plugin's own deadline becomes a
+ * `timeout` failure.
+ *
+ * @param {unknown} error - the failure the call threw
+ * @param {AbortSignal|undefined} caller - the caller's cancellation signal
+ * @param {AbortSignal} deadline - the plugin's own deadline
+ * @param {string} label - the call's label, for the timeout message
+ * @param {number} timeoutMs - the deadline in milliseconds
+ * @returns {Error|undefined} the error to throw, or `undefined` when the failure is neither
+ */
+function abortFailure(error, caller, deadline, label, timeoutMs) {
+  if (caller !== undefined && error === caller.reason) return /** @type {Error} */ (error)
+  if (deadline.aborted) return new GatewayError('timeout', `${label} exceeded ${timeoutMs}ms`)
+  return undefined
+}
+
+/**
+ * Stop waiting for work that cannot be cancelled once the signal fires. The
+ * work keeps running in the background and its result is dropped.
+ *
+ * @param {Promise<any>} work - the work to wait for
+ * @param {AbortSignal} signal - the cancellation signal
+ * @returns {Promise<any>} the work's result
+ */
+function untilAborted(work, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
+/** Whether a failed `fetch` was refused because the endpoint answered with a redirect. */
+function refusedRedirect(error) {
+  return error?.cause?.code === 'unexpected redirect' || error?.cause?.message === 'unexpected redirect'
+}
+
+/**
  * Normalize one search hit into the tool's canonical output shape.
  *
  * `doc_id`, `chunk_id`, `title`, `chunk_text` and `score` are present on every
@@ -87,7 +144,7 @@ function stringList(value) {
  * @param {unknown} entry - one entry of `search_result_list`
  * @returns {KnowledgeSearchResult|undefined} the normalized hit, absent when the entry is not an object
  */
-export function normalizeHit(entry) {
+function normalizeHit(entry) {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return undefined
   const hit = /** @type {Record<string, unknown>} */ (entry)
 
@@ -135,7 +192,7 @@ export class KnowledgeBaseGateway {
   /**
    * @param {object} config - resolved configuration (see `resolveConfig`)
    * @param {object} knowledgeBase - the knowledge base this gateway serves
-   * @param {import('./iam-auth.js').IamAuth} auth - the IAM credential
+   * @param {import('./iam-auth.js').IamAuth} auth - the request signer
    */
   constructor(config, knowledgeBase, auth) {
     this.#config = config
@@ -146,11 +203,6 @@ export class KnowledgeBaseGateway {
   /** The knowledge base this gateway serves. */
   get knowledgeBase() {
     return this.#knowledgeBase
-  }
-
-  /** The request deadline applied to every call, in milliseconds. */
-  get timeoutMs() {
-    return this.#config.timeoutMs
   }
 
   /** Control-plane base URL for this gateway (no trailing slash). */
@@ -168,12 +220,12 @@ export class KnowledgeBaseGateway {
    *
    * @param {string} method - HTTP method
    * @param {string} path - path beginning with `/`
-   * @param {{body?: unknown, signal?: AbortSignal, label: string, timeoutMs?: number}} options
+   * @param {{body?: unknown, signal?: AbortSignal, label: string}} options
    * @returns {Promise<any>} parsed JSON body
    */
   async request(method, path, options) {
     const url = `${this.baseUrl}${path}`
-    const timeoutMs = options.timeoutMs ?? this.#config.timeoutMs
+    const timeoutMs = this.#config.timeoutMs
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal =
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
@@ -181,35 +233,31 @@ export class KnowledgeBaseGateway {
 
     let headers
     try {
-      headers = await this.#auth.authorize({
+      // Signing resolves credentials from the SDK credential chain, which
+      // cannot be cancelled; the wait for it ends with the call.
+      headers = await untilAborted(this.#auth.authorize({
         method,
         url,
         headers: { 'content-type': 'application/json' },
         body,
-      }, signal)
+      }), signal)
     } catch (error) {
-      if (error instanceof Error && error.name === 'IamAuthError') {
-        throw new GatewayError('auth', error.message)
-      }
-      // The identity exchange waits on the same deadline as the search call.
-      if (error?.name === 'TimeoutError') {
-        throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
-      }
-      if (error?.name === 'AbortError') {
-        throw new GatewayError('aborted', `${options.label} aborted`)
-      }
+      const aborted = abortFailure(error, options.signal, timeout, options.label, timeoutMs)
+      if (aborted !== undefined) throw aborted
+      if (error instanceof IamAuthError) throw new GatewayError('auth', error.message)
       throw error
     }
 
     let response
     try {
-      response = await fetch(url, { method, headers, body, signal })
+      // The endpoint addresses the control plane directly; a redirect would
+      // forward the signed request to another host.
+      response = await fetch(url, { method, headers, body, signal, redirect: 'error' })
     } catch (error) {
-      if (error?.name === 'TimeoutError') {
-        throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
-      }
-      if (error?.name === 'AbortError') {
-        throw new GatewayError('aborted', `${options.label} aborted`)
+      const aborted = abortFailure(error, options.signal, timeout, options.label, timeoutMs)
+      if (aborted !== undefined) throw aborted
+      if (refusedRedirect(error)) {
+        throw new GatewayError('http', `${options.label} failed: unexpected redirect`)
       }
       throw new GatewayError('network', `${options.label} failed: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -234,28 +282,27 @@ export class KnowledgeBaseGateway {
     }
 
     const contentType = response.headers.get('content-type') ?? ''
-    if (contentType.startsWith('application/json')) {
-      try {
-        return await response.json()
-      } catch (error) {
-        throw new GatewayError('network', `${options.label} returned unparseable JSON: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    // A successful status with another content type is not a search response.
+    if (!contentType.startsWith('application/json')) {
+      throw new GatewayError('protocol', `${options.label} returned a non-JSON response`)
     }
-    return {}
+    try {
+      return await response.json()
+    } catch (error) {
+      throw new GatewayError('protocol', `${options.label} returned unparseable JSON: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
-  /** The knowledge base path prefix every search call uses. */
-  #kbPath() {
-    const kbId = String(this.#knowledgeBase.id ?? '').trim()
-    if (kbId === '') throw new GatewayError('unconfigured', 'knowledgeBaseId is not set')
-    return `/v1/core/knowledge-bases/${encodeURIComponent(kbId)}`
+  /** The path of the search call for this knowledge base. */
+  #searchPath() {
+    return `/v1/core/knowledge-bases/${encodeURIComponent(this.#knowledgeBase.id)}/search`
   }
 
   /**
    * Semantic search over one knowledge base.
    *
    * @param {string} query - natural language query
-   * @param {{topK?: number, minScore?: number, rerank?: boolean, signal?: AbortSignal, timeoutMs?: number}} [options]
+   * @param {{topK?: number, minScore?: number, rerank?: boolean, signal?: AbortSignal}} [options]
    * @returns {Promise<KnowledgeSearchResponse>}
    */
   async search(query, options = {}) {
@@ -265,15 +312,15 @@ export class KnowledgeBaseGateway {
     if (options.minScore !== undefined) body.min_score = options.minScore
     body.rerank = options.rerank === undefined ? this.#knowledgeBase.defaults.rerank : options.rerank
 
-    const payload = await this.request('POST', `${this.#kbPath()}/search`, {
+    const payload = await this.request('POST', this.#searchPath(), {
       body,
       signal: options.signal,
       label: 'knowledge base search',
-      timeoutMs: options.timeoutMs ?? this.#config.timeoutMs,
     })
 
-    // Normalize the response: every hit satisfies the output contract, and the
-    // server's hit count is reported as the total.
+    // Normalize the response: every hit satisfies the output contract, and
+    // `total` is the server's hit count, or the number of hits when the server
+    // sends no finite count.
     const data = payload !== null && typeof payload === 'object' ? payload : {}
     const entries = Array.isArray(data.search_result_list) ? data.search_result_list : []
     const results = entries

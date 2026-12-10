@@ -1,10 +1,11 @@
 /**
  * dsh-agentarts-knowledge-base — Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness.
  *
- * A dependency-free Host bundle that registers one `knowledge_query` tool,
- * letting the model search the deployment's knowledge bases by semantic
- * similarity. It carries its own control-plane client (`src/gateway.js`) and
- * imports no `@deepseek-ai/*` package or SDK.
+ * A Host bundle that registers one `knowledge_query` tool, letting the model
+ * search the deployment's knowledge bases by semantic similarity. It carries
+ * its own control-plane client (`src/gateway.js`) and imports no
+ * `@deepseek-ai/*` package; the credentials and the request signing come from
+ * the AgentArts SDK.
  *
  * The knowledge bases and the configuration sources are described in
  * `src/config.js`.
@@ -25,8 +26,8 @@ export const name = 'dsh-agentarts-knowledge-base'
 export const inject = ['tools']
 
 /**
- * System-prompt section order for the tool guidance. Third-party tool guidance
- * lives in the 100-199 band, below the repository's own tool sections.
+ * System-prompt section order for the tool guidance, below the repository's
+ * own tool sections, which start at 1000.
  */
 const PROMPT_ORDER = 107
 
@@ -54,13 +55,13 @@ function toolPrompt() {
 export function apply(ctx, rawConfig) {
   const log = createLogger(ctx, name)
   const config = resolveConfig(rawConfig, process.env)
-  // The IAM capability: it exchanges the delegation at the identity service
-  // per request, so the credential in use is always the current one.
-  const auth = new IamAuth()
+  // Request signing: each request takes fresh credentials from the AgentArts
+  // SDK credential chain.
+  const auth = new IamAuth({ log })
   // The master switch: when off, nothing is registered.
   if (!config.enabled) return
 
-  const readiness = checkReady(config, auth)
+  const readiness = checkReady(config)
   if (!readiness.ok) {
     // Unconfigured is a normal state: stay mounted and register nothing.
     log.info(`inactive — ${readiness.reason}`)
@@ -72,8 +73,9 @@ export function apply(ctx, rawConfig) {
   for (const knowledgeBase of config.knowledgeBases) {
     // Each request owns its AbortSignal, so the gateway holds nothing to dispose.
     gateways.set(knowledgeBase.id, new KnowledgeBaseGateway(config, knowledgeBase, auth))
-    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${auth.describe()}`)
+    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id})`)
   }
+  log.info('request signing — AK/SK from the AgentArts SDK credential chain')
   applyTools(ctx, gateways, config.knowledgeBases)
 
   // The prompt registry is read without a hard dependency; `ctx.effect` makes
@@ -83,7 +85,7 @@ export function apply(ctx, rawConfig) {
     ctx.effect(
       () =>
         systemPrompt.section({
-          name: 'tool:knowledge_base',
+          name: 'tool:knowledge_query',
           order: PROMPT_ORDER,
           text: toolPrompt(),
           interpolate: false,

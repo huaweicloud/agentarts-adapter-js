@@ -6,27 +6,9 @@
  * is disabled or unconfigured.
  */
 
-import test, { after, before } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, name, inject } from '../index.js'
-
-// The IAM delegation comes from the environment.
-const savedDelegation = {
-  wat: process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN,
-  provider: process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER,
-}
-
-before(() => {
-  process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = 'workload-token'
-  process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = 'kb-provider'
-})
-
-after(() => {
-  if (savedDelegation.wat === undefined) delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
-  else process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = savedDelegation.wat
-  if (savedDelegation.provider === undefined) delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
-  else process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = savedDelegation.provider
-})
 
 function createMockCtx() {
   const registered = []
@@ -106,7 +88,7 @@ test('apply registers a tool when a knowledge base is configured', () => {
   assert.match(ctx.registered[0].description, /旅游指导手册/)
 })
 
-test('apply registers one tool for every knowledge base', () => {
+test('apply registers a single tool for all knowledge bases', () => {
   const ctx = createMockCtx()
   apply(ctx, {
     ...VALID_CONFIG,
@@ -115,7 +97,7 @@ test('apply registers one tool for every knowledge base', () => {
 
   assert.equal(ctx.registered.length, 1)
   assert.equal(ctx.registered[0].name, 'knowledge_query')
-  // The knowledge bases are the tool's argument, not separate tools.
+  // The knowledge base ids are the knowledge_base enum.
   assert.deepEqual(ctx.registered[0].parameters.properties.knowledge_base.enum, ['123', '456'])
   assert.match(ctx.registered[0].description, /员工手册/)
 })
@@ -125,7 +107,7 @@ test('apply registers the system prompt section', () => {
   apply(ctx, VALID_CONFIG)
 
   assert.equal(ctx.sections.length, 1)
-  assert.equal(ctx.sections[0].name, 'tool:knowledge_base')
+  assert.equal(ctx.sections[0].name, 'tool:knowledge_query')
   assert.equal(ctx.sections[0].order, 107)
   assert.match(ctx.sections[0].text, /knowledge_query/)
   // Literal text: the harness would otherwise interpolate `{{variable}}` references.
@@ -139,7 +121,7 @@ test('apply logs the active knowledge bases', () => {
   const infoCalls = ctx.logger.calls.filter(c => c.level === 'info')
   assert.ok(infoCalls.some(c => c.message.includes('active')))
   assert.ok(infoCalls.some(c => c.message.includes('123')))
-  assert.ok(infoCalls.some(c => c.message.includes('delegated')))
+  assert.ok(infoCalls.some(c => c.message.includes('AK/SK')))
 })
 
 test('the tool description carries the knowledge base names and ids', () => {
@@ -157,32 +139,11 @@ test('the tool description carries the knowledge base names and ids', () => {
     for (const id of ['123', '456']) assert.match(tool.description, new RegExp(id))
     assert.match(tool.description, /手册甲/)
     assert.match(tool.description, /手册乙/)
-    // The guidance names the tool that is registered.
     assert.equal(ctx.sections.length, 1)
     assert.match(ctx.sections[0].text, /knowledge_query/)
   } finally {
     if (saved === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CONFIG
     else process.env.DSH_KNOWLEDGE_BASE_CONFIG = saved
-  }
-})
-test('apply does not register tools when the IAM delegation is missing', () => {
-  const saved = {
-    wat: process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN,
-    provider: process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER,
-  }
-  delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
-  delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
-  try {
-    const ctx = createMockCtx()
-    apply(ctx, VALID_CONFIG)
-
-    assert.equal(ctx.registered.length, 0)
-    assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM delegation/.test(c.message)))
-  } finally {
-    if (saved.wat === undefined) delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
-    else process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = saved.wat
-    if (saved.provider === undefined) delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
-    else process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = saved.provider
   }
 })
 

@@ -24,10 +24,6 @@ export const ADAPTER_ENV = {
   attempt: 'AGENTRUN_DSH_ATTEMPT',
   dataLakeEndpoint: 'AGENTRUN_DATALAKE_ENDPOINT',
   dataLakeApiKey: 'AGENTRUN_DATALAKE_API_KEY',
-  /** The STS credential provider the deployment delegates its AgentArts access to. */
-  iamCredentialProvider: 'AGENTRUN_IAM_CREDENTIAL_PROVIDER',
-  /** The IAM agency session to assume for the delegation. */
-  iamAgencySession: 'AGENTRUN_IAM_AGENCY_SESSION',
 } as const;
 
 /** Standard model environment consumed by DSH's DeepSeek provider. */

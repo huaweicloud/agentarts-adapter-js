@@ -1,7 +1,7 @@
 {
   "name": "@agentarts/dsh-agentarts-knowledge-base",
   "version": "0.1.0",
-  "description": "Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness: semantic search over the knowledge base control plane with IAM delegation signing. No build step.",
+  "description": "Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness: semantic search over the knowledge base control plane, signed with AK/SK from the AgentArts SDK credential chain. No build step.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.9"
+    "@huaweicloud/agentarts-sdk": "0.0.10"
   },
   "dsh": {
     "bundle": {

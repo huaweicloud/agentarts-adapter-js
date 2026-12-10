@@ -229,74 +229,13 @@ describe('child env injection', () => {
     const env = buildChildEnv(config, {});
     expect(env['DSH_KNOWLEDGE_BASE_CONFIG']).toBeUndefined();
   });
-  it('publishes the knowledge base delegation to the child without any credential', () => {
-    const { config } = fixture();
-    const env = buildChildEnv(config, {}, { mcpHeaders: {} });
-    // Only the delegation is forwarded; the plugin exchanges it for credentials
-    // at the identity service per request.
-    expect(env['DSH_KNOWLEDGE_BASE_CREDENTIAL_FILE']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_AK']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_SK']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN']).toBeUndefined();
+  it('redacts secret fields inside the forwarded knowledge base list', () => {
+    const redacted = redactEnv({
+      DSH_KNOWLEDGE_BASE_CONFIG: '[{"id":"kb-1","api_key":"secret"}]',
+    });
+    expect(redacted['DSH_KNOWLEDGE_BASE_CONFIG']).toBe('[{"id":"kb-1","api_key":"<redacted>"}]');
   });
-  it('reads the knowledge base delegation parameters from the environment', () => {
-    const config = loadAdapterConfig({
-      env: {
-        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'kb-provider',
-        AGENTRUN_IAM_AGENCY_SESSION: 'agency-1',
-      },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1' }],
-          },
-        }),
-      },
-    });
-    expect(config.iamDelegation).toEqual({
-      providerName: 'kb-provider',
-      agencySessionName: 'agency-1',
-    });
-  });
-  it('takes the delegation from the environment, not from the knowledge base list', () => {
-    const config = loadAdapterConfig({
-      env: {
-        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'env-provider',
-        AGENTRUN_IAM_AGENCY_SESSION: 'env-session',
-      },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1' }],
-          },
-        }),
-      },
-    });
-    expect(config.iamDelegation).toEqual({
-      providerName: 'env-provider',
-      agencySessionName: 'env-session',
-    });
-    // The knowledge base list carries no delegation information.
-    expect(config.knowledgeBases[0]).not.toHaveProperty('credentialProviderName');
-    expect(config.knowledgeBases[0]).not.toHaveProperty('agencySessionName');
-  });
-  it('resolves the delegation without an agency session when the deployment names none', () => {
-    const config = loadAdapterConfig({
-      env: { AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'env-provider' },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1' }],
-          },
-        }),
-      },
-    });
-    expect(config.iamDelegation).toEqual({ providerName: 'env-provider' });
-  });
-  it('resolves no delegation when the deployment names no credential provider', () => {
+  it('adds no IAM delegation variable to the child environment', () => {
     const config = loadAdapterConfig({
       env: {},
       argv: {
@@ -308,36 +247,11 @@ describe('child env injection', () => {
         }),
       },
     });
-    expect(config.iamDelegation).toBeUndefined();
-  });
-  it('publishes the knowledge base delegation to the child without any credential', () => {
-    const { config } = fixture();
     const env = buildChildEnv(config, {}, { mcpHeaders: {} });
-    // Only the delegation is forwarded; the plugin exchanges it for credentials
-    // at the identity service per request.
-    expect(env['DSH_KNOWLEDGE_BASE_CREDENTIAL_FILE']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_AK']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_SK']).toBeUndefined();
-    expect(env['DSH_KNOWLEDGE_BASE_SECURITY_TOKEN']).toBeUndefined();
-  });
-  it('forwards the credential provider and the agency session of the delegation', () => {
-    const config = loadAdapterConfig({
-      env: {
-        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'kb-provider',
-        AGENTRUN_IAM_AGENCY_SESSION: 'agency-1',
-      },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1' }],
-          },
-        }),
-      },
-    });
-    const env = buildChildEnv(config, {}, { mcpHeaders: {} });
-    expect(env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER']).toBe('kb-provider');
-    expect(env['DSH_AGENTARTS_IAM_AGENCY_SESSION']).toBe('agency-1');
+    // The knowledge base plugin signs with the SDK credential chain, so the
+    // workload access token is not handed to the child process.
+    expect(Object.keys(env).filter(key => key.startsWith('DSH_AGENTARTS_IAM_'))).toEqual([]);
+    expect(env['DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN']).toBeUndefined();
   });
 });
 

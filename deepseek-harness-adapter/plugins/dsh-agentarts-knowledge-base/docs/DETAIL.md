@@ -29,26 +29,22 @@
 1. 环境变量 `DSH_KNOWLEDGE_BASE_CONFIG`（平台经适配器转发；本地运行可直接导出）
 2. bundle patch 行的 `knowledgeBases`
 
-知识库清单整份取用，不做逐条合并。`DSH_KNOWLEDGE_BASE_ENABLED` 与 `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` 各来源独立生效。
+知识库清单整份取用，不做逐条合并。`DSH_KNOWLEDGE_BASE_ENABLED` 与 `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` 各自按“环境变量优先于 bundle patch 行，再次为内置默认值”取值。
 
-## 3. IAM 鉴权能力
+## 3. IAM 鉴权
 
-`src/iam-auth.js` 是知识库控制面的鉴权入口：
+`src/iam-auth.js` 是知识库控制面的鉴权入口。签名凭据的来源与 `dsh-skill-obs` 访问 OBS 相同
+（AgentArts SDK 的 `createCredential()` 凭据链），签名使用 SDK 的 `signRequest()`：
 
-- 委托信息来自环境变量：`DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN`（WAT）、
-  `DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER`（凭据提供方）、可选的
-  `DSH_AGENTARTS_IAM_AGENCY_SESSION`（委托会话）。这一组变量是**部署级**的，适配器统一下发，
-  任何需要 IAM 委托的组件都从同一处读取；
-- **每次调用都换一次委托凭据**：用 WAT 到 identity 服务换 STS 凭据，签完这一个请求即丢弃——
-  委托凭据不落盘、不进环境变量、不进其它进程；
-- `authorize(request)` 用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`）
-  产出请求头，签名与平台自身一致，插件不实现签名算法；
+- **凭据来源**：AgentArts SDK 的凭据链 `createCredential()`，依次是 `HUAWEICLOUD_SDK_AK` /
+  `HUAWEICLOUD_SDK_SK` / `HUAWEICLOUD_SDK_SECURITY_TOKEN` 环境变量、`~/.huaweicloud/credentials`、
+  AgentArts 运行时的元数据服务。在运行时里，元数据服务返回运行时委托的临时凭据，无需配置；
+- **每次请求重新获取**：临时凭据有有效期，插件不缓存凭据；
+- `authorize(request)` 把凭据链返回的凭据原样交给 SDK 的签名器
+  （`@huaweicloud/agentarts-sdk/sdk/utils/signer`），签名与平台自身一致，插件不实现签名算法；
 - 请求头包含 `Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…, Signature=…`）、
   `X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`、`X-Client-Request-ID`；
-- 委托不完整或换证失败时，调用以 `GatewayError('auth')` 失败，插件保持挂载。
-
-换证用 AgentArts SDK 的 `IdentityClient.getResourceStsToken({providerName, workloadAccessToken,
-agencySessionName})`，区域取自 SDK 的 `getRegion()`（环境变量链）。
+- 取不到凭据或 SDK 无法加载时，调用以 `GatewayError('auth')` 失败，插件保持挂载。
 
 ## 4. 工具
 
@@ -63,7 +59,7 @@ agencySessionName})`，区域取自 SDK 的 `getRegion()`（环境变量链）�
 工具描述里列出可检索的知识库（id 与名称），模型据此选择。执行时按 id 找到对应的控制面客户端，
 并套用该知识库的搜索默认值；id 不在清单里时调用以明确的错误失败。
 
-工具列表不随知识库数量增长，系统提示里的工具指引因此始终指向真实存在的工具名。
+工具列表不随知识库数量增长。
 
 ## 5. 对接的 API 接口
 
@@ -71,7 +67,7 @@ agencySessionName})`，区域取自 SDK 的 `getRegion()`（环境变量链）�
 | --- | --- |
 | 接口路径 | `POST /v1/core/knowledge-bases/{knowledge_base_id}/search` |
 | 操作 ID | `SearchCoreKnowledgeBase` |
-| 鉴权 | IAM 委托凭据：SDK-HMAC-SHA256 签名 + `X-Security-Token` |
+| 鉴权 | AK/SK 签名：`SDK-HMAC-SHA256`，使用临时凭据时附带 `X-Security-Token` |
 | Content-Type | `application/json` |
 
 请求体：
@@ -121,17 +117,11 @@ agencySessionName})`，区域取自 SDK 的 `getRegion()`（环境变量链）�
 
 ## 6. 已知限制
 
-- **WAT 必须覆盖整个会话**：插件每次调用都用适配器下发的 WAT 换证，WAT 取自会话的第一次
-  推理请求。平台已确认该 WAT 在会话期间有效；若平台改为按轮次下发 WAT，会话中途的换证会失败，
-  此时需重启会话重新取得 WAT（子进程的环境变量在启动时固定，运行中的子进程拿不到新的 WAT）。
-  换证被拒时，工具错误会直接指出这一点。
-- 委托信息**只来自部署环境变量**：`AGENTRUN_IAM_CREDENTIAL_PROVIDER`（凭据提供方）与
-  可选的 `AGENTRUN_IAM_AGENCY_SESSION`（委托会话）。平台下发的知识库清单里没有这两个字段。委托会话可选：没配时换证不带该参数。
-- 凭据提供方与委托会话按**同一对**使用：会话只对它被创建的那个提供方有意义，所以两者始终成对
-  出现，不会出现"一个提供方配上另一个提供方的会话"。
-- 每次知识库调用多一次 identity 服务往返；如需降频，可在本能力内加一层按到期时间续用的内存缓存
-  （凭据仍只存在于内存）。
-- 换证与检索共用同一个时限：超时或取消时工具立即返回，不会继续发出检索请求。
+- **签名凭据的权限**：用于签名的凭据来自 SDK 凭据链，在运行时里即运行时委托的临时凭据，它需要有权
+  调用知识库检索接口。运行时委托的推荐策略不包含知识库权限，权限不足时接口返回 403，需要给运行时委托
+  附加相应权限。
+- 取凭据与检索共用同一个时限：时限从取凭据开始计时，超时或取消后调用立即返回，不再发出检索请求；
+  进行中的取凭据请求无法中止，会在后台结束。
 - 接口只支持单个知识库 ID；一次调用只检索一个知识库。
 - 检索结果不含图片内容本身：`image_ids` 与 `image_paths` 仅随结果返回，插件不做下载。
 - `min_score` 由服务端在 `top_k` 截断之后应用，因此高 `top_k` 与高 `min_score` 组合的实际命中数可能少于 `top_k`。

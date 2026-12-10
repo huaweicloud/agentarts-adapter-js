@@ -140,8 +140,8 @@ importers:
   plugins/dsh-agentarts-knowledge-base:
     dependencies:
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.9
-        version: 0.0.9(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.10
+        version: 0.0.10(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
 
   plugins/dsh-agentarts-memory: {}
 
@@ -806,6 +806,19 @@ packages:
 
   '@huaweicloud/agentarts-sdk@0.0.1':
     resolution: {integrity: sha512-R287IQxwh9OL4stjWocMT1ua3GpfaCpGNj2jzpbCIGb0/SUthQjXfrdJKgrm6Jmptx9B3lxs3D71vYEq7fq1hA==}
+    engines: {node: '>=20.0.0'}
+    hasBin: true
+    peerDependencies:
+      '@langchain/core': '>=1.0.0'
+      '@langchain/langgraph': '>=1.0.0'
+    peerDependenciesMeta:
+      '@langchain/core':
+        optional: true
+      '@langchain/langgraph':
+        optional: true
+
+  '@huaweicloud/agentarts-sdk@0.0.10':
+    resolution: {integrity: sha512-Ol+vJVvJuJiFT1J/jzCLF5bfW8iBtI1F8DCSNDGewrcMpWmkfci3y6ncZ8cj1hCM3VdKcqp9PGQ1JYPN5XEE5w==}
     engines: {node: '>=20.0.0'}
     hasBin: true
     peerDependencies:
@@ -2490,6 +2503,28 @@ snapshots:
       - utf-8-validate
       - zod
     optional: true
+
+  '@huaweicloud/agentarts-sdk@0.0.10(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)':
+    dependencies:
+      '@huaweicloud/huaweicloud-sdk-agentidentity': 0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-core': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-iam': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-swr': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@types/ws': 8.18.2
+      commander: 15.1.0
+      undici: 7.30.2
+      uuid: 14.0.3
+      ws: 8.23.0
+      yaml: 2.9.1
+    optionalDependencies:
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@7.2.0)(zod@4.6.7)
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - bufferutil
+      - debug
+      - supports-color
+      - utf-8-validate
+      - zod
 
   '@huaweicloud/agentarts-sdk@0.0.9(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)':
     dependencies:

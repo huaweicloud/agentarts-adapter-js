@@ -88,10 +88,9 @@ it('times out a credential provider without waiting for an uninterruptible reque
     expect(resolveApiKey).toHaveBeenCalledTimes(1)
 })
 
-it('forwards the workload access token to a knowledge base only deployment', async () => {
+it('needs no workload access token for a knowledge base only deployment', async () => {
     const resolveApiKey = vi.fn(async (provider: string) => provider + '-key')
     const config = await loadHostedDshConfig({
-        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'kb-provider',
         agent_metadata: JSON.stringify({
             agent_metadata: {
                 model_config: { name: 'inline-model', api_key: 'inline-key' },
@@ -99,16 +98,9 @@ it('forwards the workload access token to a knowledge base only deployment', asy
             },
         }),
     }, { resolveApiKey })
-
-    // The knowledge base needs the delegation token in the child, so the
-    // request-scoped step runs even though no credential has to be resolved.
-    expect(config.prepareCredentials).toBeDefined()
-    const resolved = await config.prepareCredentials!('request-wat', new AbortController().signal)
-    expect(resolved.acpEnv.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN).toBe('request-wat')
-    expect(resolved.acpEnv.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER).toBe('kb-provider')
-    expect(resolved.acpEnv.DSH_KNOWLEDGE_BASE_AK).toBeUndefined()
-    expect(resolved.acpEnv.DSH_KNOWLEDGE_BASE_SK).toBeUndefined()
-    expect(resolved.acpEnv.DSH_KNOWLEDGE_BASE_SECURITY_TOKEN).toBeUndefined()
+    // The knowledge base plugin signs with the SDK credential chain, so the
+    // request-scoped step has nothing to do.
+    expect(config.prepareCredentials).toBeUndefined()
     expect(resolveApiKey).not.toHaveBeenCalled()
 })
 

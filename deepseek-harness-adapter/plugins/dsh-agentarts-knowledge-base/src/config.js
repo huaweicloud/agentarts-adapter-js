@@ -13,24 +13,22 @@
  * The bundle patch row carries the same shape, so a local run needs no
  * platform metadata.
  *
- * Precedence: environment > config.json row > built-in defaults.
+ * Precedence: environment > bundle patch row > built-in defaults.
  *
  * | variable | required | meaning |
  * | --- | --- | --- |
  * | `DSH_KNOWLEDGE_BASE_ENABLED` | no | master switch (`true`/`false`) |
- * | `DSH_KNOWLEDGE_BASE_CONFIG` | yes | the knowledge base list (JSON array) |
- * | `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | no | request timeout in ms (positive integer) |
+ * | `DSH_KNOWLEDGE_BASE_CONFIG` | to register the tool | the knowledge base list (JSON array) |
+ * | `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | no | request deadline in ms (clamped to 100-120000) |
  *
  * @module dsh-agentarts-knowledge-base/config
  */
 
-import { PROVIDER_ENV, WAT_ENV } from './iam-auth.js'
-
 // ── Environment variable names ──
 
-export const ENV_ENABLED = 'DSH_KNOWLEDGE_BASE_ENABLED'
-export const ENV_CONFIG = 'DSH_KNOWLEDGE_BASE_CONFIG'
-export const ENV_TIMEOUT_MS = 'DSH_KNOWLEDGE_BASE_TIMEOUT_MS'
+const ENV_ENABLED = 'DSH_KNOWLEDGE_BASE_ENABLED'
+const ENV_CONFIG = 'DSH_KNOWLEDGE_BASE_CONFIG'
+const ENV_TIMEOUT_MS = 'DSH_KNOWLEDGE_BASE_TIMEOUT_MS'
 
 // ── Defaults ──
 
@@ -39,7 +37,13 @@ export const DEFAULT_TOP_K = 5
 export const DEFAULT_MIN_SCORE = 0.5
 export const DEFAULT_RERANK = false
 
-/** The only authentication type the platform currently delegates. */
+/** The search API accepts `top_k` between 1 and 1000. */
+export const TOP_K_RANGE = { min: 1, max: 1000 }
+
+/** The search API accepts `min_score` between 0 and 1. */
+export const MIN_SCORE_RANGE = { min: 0, max: 1 }
+
+/** The only authentication type the plugin accepts. */
 export const AUTH_TYPE_IAM = 'IAM'
 
 // ── Helpers ──
@@ -87,11 +91,12 @@ function isPlainObject(value) {
  * Parse one knowledge base entry.
  *
  * `id` identifies the knowledge base in the request path, `name` labels it for
- * the model, `auth_type` selects the authentication shape and `endpoint` is the
- * regional control-plane address. `search_config` carries the search defaults.
+ * the model, `auth_type` must be `IAM`, the only supported authentication type,
+ * and `endpoint` is the regional control-plane address. `search_config`
+ * carries the search defaults; out-of-range values are clamped.
  *
  * @param {unknown} raw - one entry of the knowledge base list
- * @returns {object|undefined} the parsed entry, absent when it has no id
+ * @returns {object|undefined} the parsed entry, absent when the entry is not an object or has no id
  */
 export function parseKnowledgeBase(raw) {
   if (!isPlainObject(raw)) return undefined
@@ -105,8 +110,8 @@ export function parseKnowledgeBase(raw) {
     authType: asString(raw.auth_type) || AUTH_TYPE_IAM,
     endpoint: asString(raw.endpoint),
     defaults: {
-      topK: Math.round(asNumber(search.top_k, DEFAULT_TOP_K, { min: 1, max: 1000 })),
-      minScore: asNumber(search.min_score, DEFAULT_MIN_SCORE, { min: 0, max: 1 }),
+      topK: Math.round(asNumber(search.top_k, DEFAULT_TOP_K, TOP_K_RANGE)),
+      minScore: asNumber(search.min_score, DEFAULT_MIN_SCORE, MIN_SCORE_RANGE),
       rerank: asBool(search.rerank, DEFAULT_RERANK),
     },
   }
@@ -180,14 +185,15 @@ export function resolveConfig(raw, env = process.env) {
 }
 
 /**
- * Whether the plugin can talk to the knowledge base API at all.
+ * Whether the plugin has everything it needs to register its tool.
+ *
+ * Signing credentials are not checked here: like `dsh-skill-obs`, the plugin
+ * takes them from the AgentArts SDK credential chain when a request is made.
  *
  * @param {object} config - resolved configuration
- * @param {import('./iam-auth.js').IamAuth} auth - the IAM credential
  * @returns {{ok: true} | {ok: false, reason: string}}
  */
-export function checkReady(config, auth) {
-  if (!config.enabled) return { ok: false, reason: 'plugin disabled (enabled: false)' }
+export function checkReady(config) {
   if (config.knowledgeBases.length === 0) {
     return { ok: false, reason: `no knowledge base is configured (export ${ENV_CONFIG} or set knowledgeBases in config)` }
   }
@@ -198,12 +204,6 @@ export function checkReady(config, auth) {
   const otherAuth = config.knowledgeBases.find(entry => entry.authType !== AUTH_TYPE_IAM)
   if (otherAuth !== undefined) {
     return { ok: false, reason: `knowledge base "${otherAuth.id}" uses the unsupported auth type "${otherAuth.authType}"` }
-  }
-  if (!auth.isConfigured) {
-    return {
-      ok: false,
-      reason: `no IAM delegation (export ${WAT_ENV} and ${PROVIDER_ENV})`,
-    }
   }
   return { ok: true }
 }

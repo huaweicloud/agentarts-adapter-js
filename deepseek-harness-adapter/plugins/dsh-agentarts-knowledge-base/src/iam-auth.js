@@ -1,34 +1,25 @@
 /**
- * The IAM authentication capability for the AgentArts knowledge base OpenAPI.
+ * The IAM authentication for the AgentArts knowledge base OpenAPI.
  *
- * The control plane is IAM-protected. The deployment holds an IAM delegation — a
- * workload access token — and exchanges it at the identity service for
- * delegated credentials. This capability performs that exchange per request, so
- * the delegated credential exists only for the request it signs and is never
- * the expired one.
+ * The control plane is IAM-protected and accepts AK/SK signing. The signing
+ * credentials come from the AgentArts SDK credential chain
+ * (`createCredential()`): the `HUAWEICLOUD_SDK_*` environment variables,
+ * `~/.huaweicloud/credentials`, or the runtime metadata service, which returns
+ * the temporary credentials of the runtime delegation. This is the credential
+ * resolution `dsh-skill-obs` uses for OBS.
  *
- * Signing is delegated to the AgentArts SDK
- * (`@huaweicloud/agentarts-sdk/sdk/utils/signer`), so the produced signature is
- * the platform's own; nothing about the algorithm is reimplemented here.
+ * The request signing is the SDK's own (`signRequest`).
  *
  * @module dsh-agentarts-knowledge-base/iam-auth
  */
 
 import { randomUUID } from 'node:crypto'
 
-/**
- * The workload access token the platform delegates the deployment with.
- *
- * The delegation is a deployment-level capability: every component that reaches
- * an IAM-protected AgentArts control plane exchanges it for itself.
- */
-export const WAT_ENV = 'DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN'
-/** The credential provider the delegation names. */
-export const PROVIDER_ENV = 'DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER'
-/** The IAM agency session to assume. */
-export const AGENCY_SESSION_ENV = 'DSH_AGENTARTS_IAM_AGENCY_SESSION'
+/** The environment variables the SDK credential chain reads first; named in failure messages. */
+export const AK_ENV = 'HUAWEICLOUD_SDK_AK'
+export const SK_ENV = 'HUAWEICLOUD_SDK_SK'
 
-/** The delegation is missing or the identity service refused the exchange. */
+/** No signing credentials are available, or the SDK could not be loaded. */
 export class IamAuthError extends Error {
   constructor(message) {
     super(message)
@@ -36,112 +27,116 @@ export class IamAuthError extends Error {
   }
 }
 
-/**
- * Load the SDK modules lazily, so a missing SDK surfaces as a tool error
- * instead of a failed plugin activation.
- *
- * The identity client is imported from its own module: the package's
- * `sdk/service/identity` entry point re-exports nothing.
- *
- * @returns {Promise<{IdentityClient: Function, getRegion: Function}>} the identity client
- */
-export async function loadIdentity() {
-  const [identity, constants] = await Promise.all([
-    import('@huaweicloud/agentarts-sdk/sdk/service/identity/identity-client'),
-    import('@huaweicloud/agentarts-sdk/sdk/utils/constant'),
-  ]);
-  return { IdentityClient: identity.IdentityClient, getRegion: constants.getRegion };
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
- * Load the SDK signer lazily.
+ * Build the failure message for missing signing credentials, followed by the
+ * SDK's detail when there is one.
  *
- * @returns {Promise<{signRequest: Function}>} the SDK signer module
+ * @param {string} detail - the SDK's own description of what it looked for
+ * @returns {string} the failure message
  */
-async function loadSigner() {
-  return import('@huaweicloud/agentarts-sdk/sdk/utils/signer');
-}
-
-function trimmed(value) {
-  return typeof value === 'string' ? value.trim() : '';
+function credentialsMissing(detail) {
+  const guidance = `knowledge base search requires credentials via agentarts-sdk createCredential() or ${AK_ENV}/${SK_ENV}`
+  return detail === '' ? guidance : `${guidance}: ${detail}`
 }
 
 /**
- * End the wait when the signal fires, even if the underlying call cannot be
- * cancelled.
+ * Report a failure of the SDK as a typed error.
  *
- * The identity service call does not take a signal, so the SDK request keeps
- * running in the background; the caller stops waiting for it.
+ * An SDK that cannot be loaded is a deployment defect. Its detail can contain
+ * local paths, so it goes to the log and the error keeps a fixed message.
  *
- * @param {Promise<any>} work - the call to wait for
- * @param {AbortSignal} signal - the cancellation signal
- * @returns {Promise<any>} the call's result
+ * @param {unknown} cause - the failure the SDK threw
+ * @param {{warn: (message: string) => void}|undefined} log - receives the detail of an SDK that cannot be loaded
+ * @returns {IamAuthError} the error to throw
  */
-function waitFor(work, signal) {
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-  });
+function sdkFailure(cause, log) {
+  if (cause?.code === 'ERR_MODULE_NOT_FOUND' || cause?.code === 'MODULE_NOT_FOUND') {
+    log?.warn(`the AgentArts SDK could not be loaded: ${messageOf(cause)}`)
+    return new IamAuthError('the AgentArts SDK could not be loaded')
+  }
+  // The SDK's own message names the credential sources it looked at.
+  return new IamAuthError(credentialsMissing(messageOf(cause)))
 }
 
-/** The IAM credential for one plugin activation. */
+/** @returns {Promise<typeof import('@huaweicloud/agentarts-sdk/sdk/utils/metadata')>} the SDK module that provides `createCredential` */
+async function loadCredentialModule() {
+  return import('@huaweicloud/agentarts-sdk/sdk/utils/metadata')
+}
+
+/**
+ * Resolve the signing credentials through the SDK credential chain.
+ *
+ * The chain is environment variables -> `~/.huaweicloud/credentials` -> runtime
+ * metadata service. Credentials are resolved per request and never cached: the
+ * temporary ones the metadata service returns expire.
+ *
+ * @param {object} [options]
+ * @param {() => Promise<{ak?: string, sk?: string}>} [options.credentialFactory] - credential source; defaults to the SDK credential chain
+ * @param {typeof loadCredentialModule} [options.loadCredentialModule] - module loader, for tests
+ * @param {{warn: (message: string) => void}} [options.log] - receives the detail when the SDK cannot be loaded
+ * @returns {Promise<object>} the SDK credentials, accepted as they are by the SDK signer
+ * @throws {IamAuthError} when no credentials are available or the SDK cannot be loaded
+ */
+export async function resolveCredentials(options = {}) {
+  const credentialFactory = options.credentialFactory
+  const loadModule = options.loadCredentialModule ?? loadCredentialModule
+  let credentials
+  try {
+    credentials = credentialFactory === undefined
+      ? await (await loadModule()).createCredential()
+      : await credentialFactory()
+  } catch (cause) {
+    throw sdkFailure(cause, options.log)
+  }
+  if (!credentials?.ak || !credentials?.sk) {
+    throw new IamAuthError(credentialsMissing(''))
+  }
+  return credentials
+}
+
+/**
+ * Load the SDK signer, reporting an SDK that cannot be loaded as a typed
+ * failure.
+ *
+ * @param {() => Promise<{signRequest: Function}>} load - the signer loader
+ * @param {{warn: (message: string) => void}|undefined} log - receives the detail when the SDK cannot be loaded
+ * @returns {Promise<{signRequest: Function}>} the signer module
+ * @throws {IamAuthError} when the module cannot be loaded
+ */
+async function loadSigner(load, log) {
+  try {
+    return await load()
+  } catch (cause) {
+    throw sdkFailure(cause, log)
+  }
+}
+
+/** Signs knowledge base requests with the credentials the SDK credential chain provides. */
 export class IamAuth {
-  #env
   #newRequestId
-  #loadIdentity
+  #credentialFactory
+  #loadCredentialModule
   #loadSigner
-  #identityClient
+  #log
 
   /**
    * @param {object} [options]
-   * @param {Record<string, string|undefined>} [options.env] - environment source
    * @param {() => string} [options.newRequestId] - client request id factory, for reproducible signatures
-   * @param {() => Promise<{IdentityClient: Function, getRegion: Function}>} [options.loadIdentity] - identity loader, for tests
+   * @param {() => Promise<{ak?: string, sk?: string}>} [options.credentialFactory] - credential source, for tests
+   * @param {typeof loadCredentialModule} [options.loadCredentialModule] - module loader, for tests
    * @param {() => Promise<{signRequest: Function}>} [options.loadSigner] - signer loader, for tests
+   * @param {{warn: (message: string) => void}} [options.log] - receives the detail when the SDK cannot be loaded
    */
   constructor(options = {}) {
-    this.#env = options.env ?? process.env;
-    this.#newRequestId = options.newRequestId ?? (() => randomUUID());
-    this.#loadIdentity = options.loadIdentity ?? loadIdentity;
-    this.#loadSigner = options.loadSigner ?? loadSigner;
-  }
-
-  /** The workload access token the platform delegates the deployment with. */
-  get workloadAccessToken() {
-    return trimmed(this.#env[WAT_ENV]);
-  }
-
-  /** The credential provider the delegation names. */
-  get providerName() {
-    return trimmed(this.#env[PROVIDER_ENV]);
-  }
-
-  /** The IAM agency session to assume. */
-  get agencySessionName() {
-    return trimmed(this.#env[AGENCY_SESSION_ENV]);
-  }
-
-  /** Whether the delegation is complete enough to reach the identity service. */
-  get isConfigured() {
-    return this.workloadAccessToken !== '' && this.providerName !== '';
-  }
-
-  /**
-   * The identity service client.
-   *
-   * The client is built once: constructing it resolves the SDK credential chain
-   * and opens the connection, which is too expensive to repeat per request.
-   *
-   * @returns {Promise<object>} the identity client
-   */
-  async #client() {
-    this.#identityClient ??= (async () => {
-      const { IdentityClient, getRegion } = await this.#loadIdentity();
-      return new IdentityClient(getRegion(), null);
-    })();
-    return this.#identityClient;
+    this.#newRequestId = options.newRequestId ?? (() => randomUUID())
+    this.#credentialFactory = options.credentialFactory
+    this.#loadCredentialModule = options.loadCredentialModule
+    this.#loadSigner = options.loadSigner ?? (() => import('@huaweicloud/agentarts-sdk/sdk/utils/signer'))
+    this.#log = options.log
   }
 
   /**
@@ -151,79 +146,26 @@ export class IamAuth {
    * @param {string} request.method - HTTP method
    * @param {string} request.url - absolute request URL
    * @param {Record<string, string>} [request.headers] - the caller's headers
-   * @param {string} [request.body] - the exact request body bytes
-   * @param {AbortSignal} [signal] - the deadline and cancellation of the call
+   * @param {string} [request.body] - the exact request body text that is sent
    * @returns {Promise<Record<string, string>>} the headers to send
-   * @throws {IamAuthError} when the delegation is missing or the exchange fails
+   * @throws {IamAuthError} when no credentials are available or the SDK cannot be loaded
    */
-  async authorize(request, signal) {
-    const credentials = await this.exchange(signal);
-    const { signRequest } = await this.#loadSigner();
-    // The SDK signer reads the key pair through getAk()/getSk() and the
-    // delegation token from `securityToken`.
-    const signing = {
-      getAk: () => credentials.accessKeyId,
-      getSk: () => credentials.secretAccessKey,
-      securityToken: credentials.securityToken,
-    };
+  async authorize(request) {
+    const credentials = await resolveCredentials({
+      credentialFactory: this.#credentialFactory,
+      loadCredentialModule: this.#loadCredentialModule,
+      log: this.#log,
+    })
+    const { signRequest } = await loadSigner(this.#loadSigner, this.#log)
+    // The SDK signer takes the credentials the chain returned as they are: it
+    // reads the key pair through getAk()/getSk() and the token from `securityToken`.
     return await signRequest(
       request.method,
       request.url,
       { ...(request.headers ?? {}), 'X-Client-Request-ID': this.#newRequestId() },
       request.body,
       [],
-      signing,
-    );
-  }
-
-  /**
-   * Exchange the delegation for credentials at the identity service.
-   *
-   * The credentials live in the returned value only: the caller signs one
-   * request with them and drops them.
-   *
-   * @param {AbortSignal} [signal] - the deadline and cancellation of the call
-   * @returns {Promise<{accessKeyId: string, secretAccessKey: string, securityToken?: string}>} the delegated credentials
-   * @throws {IamAuthError} when the delegation is incomplete or the exchange fails
-   */
-  async exchange(signal) {
-    if (!this.isConfigured) {
-      throw new IamAuthError(
-        `the IAM delegation is incomplete (export ${WAT_ENV} and ${PROVIDER_ENV})`,
-      );
-    }
-    const client = await this.#client();
-    try {
-      const call = client.getResourceStsToken({
-        providerName: this.providerName,
-        workloadAccessToken: this.workloadAccessToken,
-        // The agency session is optional; an empty name is not a name.
-        ...(this.agencySessionName === '' ? {} : { agencySessionName: this.agencySessionName }),
-      });
-      const credentials = signal === undefined ? await call : await waitFor(call, signal);
-      if (typeof credentials?.accessKeyId !== 'string' || credentials.accessKeyId === '') {
-        throw new IamAuthError('the identity service returned no delegated access key');
-      }
-      return credentials;
-    } catch (cause) {
-      if (cause instanceof IamAuthError) throw cause;
-      // A cancelled or expired deadline is not an authentication failure.
-      if (cause?.name === 'AbortError' || cause?.name === 'TimeoutError') throw cause;
-      throw new IamAuthError(
-        `the identity service refused the delegation: ${cause instanceof Error ? cause.message : String(cause)}.`
-        + ' The deployment\'s workload access token may have expired — restart the session to obtain a new one.',
-      );
-    }
-  }
-
-  /**
-   * A redacted one-line summary for logs and diagnostics.
-   *
-   * @returns {string}
-   */
-  describe() {
-    return this.isConfigured
-      ? 'IAM credential: delegated (exchanged per request)'
-      : 'IAM credential: not configured';
+      credentials,
+    )
   }
 }

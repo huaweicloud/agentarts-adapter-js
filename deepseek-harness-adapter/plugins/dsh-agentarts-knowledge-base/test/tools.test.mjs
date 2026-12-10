@@ -1,5 +1,5 @@
 /**
- * Tests for toolFailure, applyTools, tool execute, and renderSearchResult.
+ * Tests for applyTools, tool execute, and renderSearchResult.
  *
  * The tool's `render` function is not exported, so we test it indirectly
  * through the registered tool definition's `output.render`.
@@ -7,7 +7,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toolFailure, applyTools, TOOL_NAME } from '../src/tools.js'
+import { applyTools, TOOL_NAME } from '../src/tools.js'
 import { GatewayError } from '../src/gateway.js'
 
 // ── Helpers ──
@@ -52,7 +52,6 @@ const SECOND_KNOWLEDGE_BASE = {
 function gatewayStub(search, knowledgeBase = KNOWLEDGE_BASE) {
   return {
     knowledgeBase,
-    timeoutMs: 5000,
     search: search ?? (() => Promise.resolve({ total: 0, search_result_list: [] })),
   }
 }
@@ -61,30 +60,9 @@ function gatewaysOf(...gateways) {
   return new Map(gateways.map(gateway => [gateway.knowledgeBase.id, gateway]))
 }
 
-// ── toolFailure ──
-
-test('toolFailure: a gateway failure keeps its detail', () => {
-  for (const [code, message] of [
-    ['unconfigured', 'knowledgeBaseId is not set'],
-    ['auth', 'the delegation was refused'],
-    ['timeout', 'exceeded 5000ms'],
-    ['http', 'knowledge base search failed: [AgentArts.05010001] 请求参数错误'],
-  ]) {
-    const err = toolFailure(new GatewayError(code, message))
-    assert.ok(err instanceof Error)
-    assert.match(err.message, new RegExp(message.slice(0, 12)))
-  }
-})
-
-test('toolFailure: a plain error passes through and anything else is wrapped', () => {
-  assert.equal(toolFailure(new Error('boom')).message, 'boom')
-  assert.equal(toolFailure('nope').message, 'nope')
-  assert.equal(toolFailure(null).message, 'null')
-})
-
 // ── applyTools ──
 
-test('applyTools registers one tool for every knowledge base', () => {
+test('applyTools registers a single tool for all knowledge bases', () => {
   const ctx = createMockCtx()
   applyTools(ctx, gatewaysOf(gatewayStub(), gatewayStub(undefined, SECOND_KNOWLEDGE_BASE)),
     [KNOWLEDGE_BASE, SECOND_KNOWLEDGE_BASE])
@@ -125,7 +103,7 @@ test('registered tool has correct parameter schema', () => {
   assert.equal(tool.parameters.properties.rerank.type, 'boolean')
 })
 
-test('the parameter descriptions point at the configured default instead of one value', () => {
+test('the parameter descriptions point at the configured default', () => {
   const ctx = createMockCtx()
   applyTools(ctx, gatewaysOf(gatewayStub()), [KNOWLEDGE_BASE])
 
@@ -167,7 +145,7 @@ test('execute: rejects a query longer than the search API accepts', async () => 
   )
 })
 
-test('execute: rejects a knowledge base the deployment does not delegate', async () => {
+test('execute: rejects a knowledge base that is not configured', async () => {
   const ctx = createMockCtx()
   applyTools(ctx, gatewaysOf(gatewayStub()), [KNOWLEDGE_BASE])
   const tool = ctx.registered[0]
@@ -219,7 +197,6 @@ test('execute: passes query and the knowledge base defaults to gateway.search', 
   assert.equal(calls[0].opts.topK, 5)
   assert.equal(calls[0].opts.minScore, 0.5)
   assert.equal(calls[0].opts.rerank, false)
-  assert.equal(calls[0].opts.timeoutMs, 5000)
   assert.equal(result.total, 0)
 })
 
@@ -294,9 +271,9 @@ test('execute: passes exec.signal to gateway', async () => {
   assert.equal(calls[0].signal, controller.signal)
 })
 
-test('execute: gateway failure is wrapped through toolFailure', async () => {
+test('execute: a gateway failure reaches the model with its detail', async () => {
   const gateway = gatewayStub(() => {
-    throw new GatewayError('auth', 'IAM authentication is not implemented yet')
+    throw new GatewayError('auth', 'knowledge base search requires credentials via agentarts-sdk createCredential()')
   })
 
   const ctx = createMockCtx()
@@ -306,10 +283,28 @@ test('execute: gateway failure is wrapped through toolFailure', async () => {
   await assert.rejects(
     () => tool.execute({ query: 'q', knowledge_base: '123' }, {}),
     (err) => {
-      assert.match(err.message, /not implemented/)
+      assert.match(err.message, /requires credentials/)
       return true
     },
   )
+})
+
+test('execute: a cancelled search fails with the caller\'s own reason', async () => {
+  const reason = new Error('stopped by the user')
+  // The search stays in flight until it is cancelled.
+  const gateway = gatewayStub((_query, opts) => new Promise((_resolve, reject) => {
+    opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true })
+  }))
+
+  const ctx = createMockCtx()
+  applyTools(ctx, gatewaysOf(gateway), [KNOWLEDGE_BASE])
+  const tool = ctx.registered[0]
+
+  const controller = new AbortController()
+  const pending = tool.execute({ query: 'q', knowledge_base: '123' }, { signal: controller.signal })
+  controller.abort(reason)
+  // The harness records the call as cancelled by recognizing this reason.
+  await assert.rejects(() => pending, (err) => err === reason)
 })
 
 // ── render ──
@@ -380,9 +375,4 @@ test('render: falls back to "无标题" and "（空内容）" for missing title/
   const blocks = render({ total: 1, search_result_list: [{ doc_id: 'd1', score: 0.5 }] })
   assert.match(blocks[0].text, /无标题/)
   assert.match(blocks[0].text, /（空内容）/)
-})
-
-test('render: shows N/A when score is not a number', () => {
-  const blocks = render({ total: 1, search_result_list: [{ doc_id: 'd1', title: 'T', chunk_text: 'c' }] })
-  assert.match(blocks[0].text, /N\/A/)
 })

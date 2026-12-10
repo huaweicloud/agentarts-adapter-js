@@ -67,7 +67,7 @@ test('parseKnowledgeBase clamps the search defaults into range', () => {
   assert.equal(knowledgeBase.defaults.minScore, 1)
 })
 
-test('parseKnowledgeBase rejects an entry without an id', () => {
+test('parseKnowledgeBase omits an entry without an id', () => {
   assert.equal(parseKnowledgeBase({ name: 'no id' }), undefined)
   assert.equal(parseKnowledgeBase('not an object'), undefined)
   assert.equal(parseKnowledgeBase(undefined), undefined)
@@ -158,60 +158,38 @@ test('resolveConfig reads the timeout from the environment', () => {
 
 // ── Readiness ──
 
-const AUTH = { isConfigured: true }
-const NO_AUTH = { isConfigured: false }
-
 test('checkReady returns ok when a knowledge base is configured', () => {
   const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
-  assert.deepEqual(checkReady(config, AUTH), { ok: true })
+  assert.deepEqual(checkReady(config), { ok: true })
 })
 
-test('checkReady returns error when the plugin is disabled', () => {
-  const config = resolveConfig({ enabled: false }, {
-    DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]),
-  })
-
-  const result = checkReady(config, AUTH)
-  assert.equal(result.ok, false)
-  assert.match(result.reason, /disabled/)
-})
-
-test('checkReady returns error when no knowledge base is configured', () => {
-  const result = checkReady(resolveConfig(undefined, {}), AUTH)
+test('checkReady reports when no knowledge base is configured', () => {
+  const result = checkReady(resolveConfig(undefined, {}))
 
   assert.equal(result.ok, false)
   assert.match(result.reason, /knowledge base/)
   assert.match(result.reason, /DSH_KNOWLEDGE_BASE_CONFIG/)
 })
 
-test('checkReady returns error when a knowledge base has no endpoint', () => {
+test('checkReady reports when a knowledge base has no endpoint', () => {
   const config = resolveConfig(undefined, {
     DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([{ id: 'kb-1' }]),
   })
 
-  const result = checkReady(config, AUTH)
+  const result = checkReady(config)
   assert.equal(result.ok, false)
   assert.match(result.reason, /endpoint/)
 })
 
-test('checkReady returns error when a knowledge base uses another auth type', () => {
+test('checkReady reports when a knowledge base uses another auth type', () => {
   const config = resolveConfig(undefined, {
     DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([
       { ...PLATFORM_ENTRY, auth_type: 'API_KEY' },
     ]),
   })
 
-  const result = checkReady(config, AUTH)
+  const result = checkReady(config)
   assert.equal(result.ok, false)
   assert.match(result.reason, /auth type/)
-})
-
-test('checkReady returns error when the IAM delegation is missing', () => {
-  const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
-
-  const result = checkReady(config, NO_AUTH)
-  assert.equal(result.ok, false)
-  assert.match(result.reason, /IAM delegation/)
-  assert.match(result.reason, /DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN/)
 })

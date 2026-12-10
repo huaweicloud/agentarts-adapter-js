@@ -5,22 +5,23 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 ## 功能
 
 - 模型按需调用，通过自然语言检索知识库文档
-- 平台下发多个知识库时，每个知识库注册一个工具，描述里带知识库名称
+- 平台下发多个知识库时只注册一个 `knowledge_query` 工具，由参数 `knowledge_base` 选择知识库，描述里列出各知识库名称
 - 支持相似度过滤（`min_score`）、结果数量控制（`top_k`）、重排序（`rerank`），默认值按知识库下发
 - 注册系统提示引导，告知模型何时使用知识库
-- 配置优先级：环境变量 > 运行时配置文件 > bundle patch 行 > 内置默认值
+- 配置优先级：环境变量 > bundle patch 行 > 内置默认值
 - 优雅降级：没有配置知识库时插件保持挂载但不注册任何工具，不阻塞会话
 
 ## 特性
 
-- **零依赖运行时**：纯 JavaScript，无需 TypeScript 编译；只依赖 AgentArts SDK（签名）
-- **自包含控制面客户端**：直接调用 AgentArts OpenAPI，不依赖官方 SDK 的客户端
+- **无需构建**：纯 JavaScript，无需 TypeScript 编译；只依赖 AgentArts SDK（凭据与签名）
+- **检索请求自包含**：检索请求直接调用 AgentArts OpenAPI，不经官方 SDK 的客户端
 - **平台格式即事实来源**：适配器把 `agent_metadata.knowledge_config` 原样转发，插件按同一格式解析
 
 ## 安装
 
 适配器部署会自动 vendor 本插件，无需单独安装：`adapter/src/patch.ts` 的 `HOST_PLUGINS`
-把它复制进 profile 的 `vendor/` 与 `node_modules/`，并登记进 profile 的 bundle 列表。
+把它复制进 profile 的 `vendor/` 与 `node_modules/`；`profile/package.json` 的 `dsh.profile.bundles`
+登记该 bundle，`materializeProfile` 核对两者一致。
 
 独立安装 DSH 时，在 **Plugins → Add plugin** 里选择本目录
 （`deepseek-harness-adapter/plugins/dsh-agentarts-knowledge-base`）即可，无需构建步骤。
@@ -46,30 +47,26 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 | `endpoint` | 该 region 的控制面地址（同一 region 所有用户相同） |
 | `search_config` | 该知识库的检索默认值（`top_k` / `min_score` / `rerank`） |
 
-清单里**没有** IAM 委托信息：委托由部署侧用环境变量给出。
+清单里不包含鉴权信息：签名凭据由 AgentArts SDK 的凭据链提供，见下文“IAM 鉴权”。
 
 ### 环境变量
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `AGENTRUN_IAM_CREDENTIAL_PROVIDER` | 是 | 委托的凭据提供方名称（部署侧配置） |
-| `AGENTRUN_IAM_AGENCY_SESSION` | 否 | 要扮演的 IAM 委托会话（部署侧配置） |
-| `DSH_KNOWLEDGE_BASE_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组） |
+| `DSH_KNOWLEDGE_BASE_CONFIG` | 是 | 平台下发的知识库清单（JSON 数组）；未配置时插件不注册工具 |
 | `DSH_KNOWLEDGE_BASE_ENABLED` | 否 | 总开关（`true`/`false`，默认 `true`） |
-| `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | 否 | 请求超时（毫秒，正整数，默认 `15000`） |
-| `DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN` | 是 | IAM 委托的工作负载访问令牌（WAT），适配器下发 |
-| `DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER` | 是 | 委托的凭据提供方名称 |
-| `DSH_AGENTARTS_IAM_AGENCY_SESSION` | 否 | 要扮演的 IAM 委托会话 |
-
-委托是**部署级**能力，不绑定插件：适配器把委托信息统一下发给子进程，任何需要 IAM 委托的组件都从
-`DSH_AGENTARTS_*` 这一组变量读取。
+| `DSH_KNOWLEDGE_BASE_TIMEOUT_MS` | 否 | 请求时限（毫秒，默认 `15000`，取值限制在 100 到 120000 之间） |
+| `HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` / `HUAWEICLOUD_SDK_SECURITY_TOKEN` | 否 | 签名凭据，仅在本地运行时需要。在 AgentArts 运行时里无需设置，凭据来自元数据服务 |
 
 ### 本地运行
 
-本地运行（不经过平台下发）时，把同样的结构放进环境变量：
+本地运行（不经过平台下发）时，把同样的结构放进环境变量，并按 AgentArts SDK 的方式提供签名凭据
+（与 `dsh-skill-obs` 相同）：
 
 ```bash
 export DSH_KNOWLEDGE_BASE_CONFIG='[{"id":"123","name":"旅游指导手册","auth_type":"IAM","endpoint":"https://agentarts.cn-north-4.myhuaweicloud.com","search_config":{"top_k":5,"min_score":0.5,"rerank":false}}]'
+export HUAWEICLOUD_SDK_AK='...'
+export HUAWEICLOUD_SDK_SK='...'
 ```
 
 ### 配置优先级
@@ -91,22 +88,25 @@ export DSH_KNOWLEDGE_BASE_CONFIG='[{"id":"123","name":"旅游指导手册","auth
 
 ### IAM 鉴权
 
-知识库控制面是 IAM 保护的：部署持有 **IAM 委托**（工作负载访问令牌 WAT + 凭据提供方名称 +
-可选的委托会话），换取的**委托凭据**只用于给单个请求签名。
+知识库控制面是 IAM 保护的，请求用 AK/SK 签名。签名凭据的来源与 `dsh-skill-obs` 访问 OBS 相同
+（AgentArts SDK 的 `createCredential()` 凭据链），签名使用 SDK 的 `signRequest()`：
 
-- **凭据不落盘、不进环境变量**：每次知识库调用都现查一次 STS——用 WAT 到 identity 服务换取
-  委托凭据，签完这一个请求即丢弃。委托凭据不会出现在文件、环境变量或任何其它进程里。
-- **永远是最新的**：每次调用都换一次，不存在"用着过期凭据"的窗口期；会话再长也不受委托凭据
-  有效期影响。
-- **WAT 的前提**：WAT 由适配器在会话第一次推理时下发，平台已确认它在会话期间有效。若它失效，
-  工具错误会指出这一点，重启会话即可重新取得（运行中的子进程拿不到新的 WAT）。
+- **凭据来源**：直接使用 AgentArts SDK 的凭据链（`createCredential()`），依次从 `HUAWEICLOUD_SDK_*`
+  环境变量、`~/.huaweicloud/credentials`、AgentArts 运行时的元数据服务获取。在运行时里取得的是
+  运行时委托的临时凭据，无需配置。
+- **每次请求重新获取**：临时凭据有有效期，插件不缓存凭据，每次检索都重新走一遍凭据链。
 - **签名实现**：直接用 AgentArts SDK 的签名器（`@huaweicloud/agentarts-sdk/sdk/utils/signer`），
   产出的签名与平台自身一致，插件不重复实现签名算法。
-- **未配置时**：插件保持挂载但不注册工具，日志说明缺少哪个变量。
-- **时限**：换证与检索共用同一个时限（`DSH_KNOWLEDGE_BASE_TIMEOUT_MS`），超时或取消立即返回。
+- **权限要求**：用于签名的凭据需要有权调用知识库检索接口，权限不足时接口返回 403。
+- **缺少凭据时**：工具调用失败，并提示通过 SDK 凭据链或 `HUAWEICLOUD_SDK_AK`/`HUAWEICLOUD_SDK_SK`
+  提供凭据。
+- **未配置知识库时**：插件保持挂载但不注册工具，日志说明原因。
+- **时限**：取凭据与检索共用同一个时限（`DSH_KNOWLEDGE_BASE_TIMEOUT_MS`）。时限从取凭据开始计时，
+  超时或取消后调用立即返回，不再发出检索请求；进行中的取凭据请求无法中止，会在后台结束。
 
-请求头（由 SDK 签名器产出）：`Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…,
-Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`、`X-Client-Request-ID`。
+请求头：SDK 签名器产出 `Authorization`（`SDK-HMAC-SHA256 Access=…, SignedHeaders=…, Signature=…`）、
+`X-Sdk-Date`、`X-Sdk-Content-Sha256`，凭据带临时令牌时另有 `X-Security-Token`；插件在签名前加入
+`X-Client-Request-ID`。
 
 ## 接口对接
 
@@ -114,7 +114,7 @@ Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`�
 
 - **接口路径**: `POST /v1/core/knowledge-bases/{knowledge_base_id}/search`
 - **操作 ID**: `SearchCoreKnowledgeBase`
-- **鉴权**: IAM 委托凭据 + SDK-HMAC-SHA256 签名
+- **鉴权**: AK/SK（取自 AgentArts SDK 凭据链）+ SDK-HMAC-SHA256 签名
 
 请求体与响应字段的完整说明见 [docs/DETAIL.md](docs/DETAIL.md)。
 
@@ -124,7 +124,7 @@ Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`�
 ├── index.js                # 插件入口
 ├── src/
 │   ├── config.js           # 配置解析（环境变量 > bundle patch 行 > 默认值）
-│   ├── iam-auth.js         # IAM 鉴权能力（委托凭据 + SDK 签名）
+│   ├── iam-auth.js         # IAM 鉴权（SDK 凭据链 + SDK 签名）
 │   ├── gateway.js          # HTTP 客户端（AgentArts OpenAPI）
 │   ├── tools.js            # 工具注册（一个工具，按参数选知识库）
 │   └── log.js              # 日志工具
@@ -144,8 +144,11 @@ Signature=…`）、`X-Sdk-Date`、`X-Sdk-Content-Sha256`、`X-Security-Token`�
 DSH 工具管线 (pre-execute → execute → post-execute)
     │
     ▼
-插件 execute() → POST /v1/core/knowledge-bases/{id}/search
-    │                 { knowledge_base, query, top_k, min_score, rerank }
+插件 execute() → 从 SDK 凭据链取签名凭据 → 签名
+    │
+    ▼
+POST /v1/core/knowledge-bases/{id}/search
+    │                 { query, top_k, min_score, rerank }
     ▼
 知识库 API 返回 search_result_list
     │

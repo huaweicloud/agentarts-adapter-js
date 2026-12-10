@@ -22,8 +22,6 @@ import { parse } from 'yaml';
 import type {
   AdapterConfig,
   ConfigArgvOverrides,
-  IamDelegation,
-  KnowledgeBaseConfig,
   McpUpstream,
   MemorySettings,
   ModelProtocol,
@@ -41,6 +39,16 @@ export interface LoadConfigOptions {
 const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_TIMEOUT_MS = 300_000;
 const FORBIDDEN_SET_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+/** The knowledge base plugin's variables that reach the child process when the deployment exports them. */
+export const KNOWLEDGE_BASE_CHILD_ENV: readonly string[] = [
+  'DSH_KNOWLEDGE_BASE_CONFIG', 'DSH_KNOWLEDGE_BASE_ENABLED', 'DSH_KNOWLEDGE_BASE_TIMEOUT_MS',
+];
+
+/** Environment values that hold JSON and are redacted field by field. */
+const JSON_ENV: readonly string[] = [
+  AGENT_METADATA_ENV, AGENT_METADATA_ALIAS_ENV, 'DSH_KNOWLEDGE_BASE_CONFIG',
+];
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -101,17 +109,6 @@ function optionalString(record: UnknownRecord, key: string, source: string): str
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string') throw new Error(`${source}.${key}: expected a string`);
   return value;
-}
-
-/** Read a numeric field, clamped into range; an unusable value falls back. */
-function numberOr(
-  value: unknown,
-  fallback: number,
-  { min = Number.NEGATIVE_INFINITY, max = Number.POSITIVE_INFINITY } = {},
-): number {
-  const parsed = typeof value === 'number' && Number.isFinite(value) ? value : Number(value);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, parsed));
 }
 
 /** Resolve MODEL_PROVIDER (openai|maas|anthropic) into the pi-ai wire protocol. */
@@ -261,59 +258,6 @@ function normalizeMemory(metadata: UnknownRecord): MemorySettings | undefined {
   };
 }
 
-/**
- * Extract the knowledge bases the platform delegates.
- *
- * `agent_metadata.knowledge_config` is a list; each entry names the knowledge
- * base, its regional control-plane endpoint and the search defaults the
- * platform fills in for the deployment. The list carries no delegation
- * information: the IAM delegation comes from the deployment environment.
- */
-function normalizeKnowledgeBases(metadata: UnknownRecord): KnowledgeBaseConfig[] {
-  const raw = metadata['knowledge_config'];
-  if (!Array.isArray(raw)) return [];
-  const knowledgeBases: KnowledgeBaseConfig[] = [];
-  for (const entry of raw) {
-    if (!isRecord(entry)) continue;
-    const id = optionalString(entry, 'id', 'agent_metadata.knowledge_config');
-    if (!id) continue;
-    const search = isRecord(entry['search_config']) ? entry['search_config'] : {};
-    knowledgeBases.push({
-      id,
-      name: optionalString(entry, 'name', 'agent_metadata.knowledge_config') ?? id,
-      authType: optionalString(entry, 'auth_type', 'agent_metadata.knowledge_config') ?? 'IAM',
-      endpoint: optionalString(entry, 'endpoint', 'agent_metadata.knowledge_config') ?? '',
-      searchConfig: {
-        topK: numberOr(search['top_k'], 5, { min: 1, max: 1000 }),
-        minScore: numberOr(search['min_score'], 0.5, { min: 0, max: 1 }),
-        rerank: search['rerank'] === true,
-      },
-    });
-  }
-  return knowledgeBases;
-}
-
-/**
- * Resolve the IAM delegation the deployment's AgentArts access uses.
- *
- * The platform's metadata carries no delegation information, so the deployment
- * names it in the environment: one credential provider and, optionally, the
- * agency session to assume. The pair belongs together — a session is only
- * meaningful for the provider it was created for.
- */
-function resolveIamDelegation(env: NodeJS.ProcessEnv): IamDelegation | undefined {
-  const providerName = env[ADAPTER_ENV.iamCredentialProvider];
-  if (providerName === undefined || providerName.trim() === '') return undefined;
-  const agencySessionName = env[ADAPTER_ENV.iamAgencySession];
-  return {
-    providerName: providerName.trim(),
-    ...(agencySessionName === undefined || agencySessionName.trim() === ''
-      ? {}
-      : { agencySessionName: agencySessionName.trim() }),
-  };
-}
-
-
 function parseStringArray(value: string | undefined, key: string): readonly string[] {
   if (!value) return [];
   const parsed: unknown = parse(value, { logLevel: 'silent' });
@@ -390,9 +334,6 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new Error('timeoutMs: expected a positive integer');
 
-  const knowledgeBases = normalizeKnowledgeBases(metadata);
-  const iamDelegation = resolveIamDelegation(env);
-
   return {
     metadata,
     model: {
@@ -409,8 +350,6 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
     ...(skills ? { skills } : {}),
     mcps: normalizeMcpGateway(metadata),
     memory: normalizeMemory(metadata),
-    knowledgeBases,
-    ...(iamDelegation === undefined ? {} : { iamDelegation }),
     dsh: {
       command: argv.dshCommand ?? env[ADAPTER_ENV.dshCommand] ?? 'dsh',
       args: argv.dshArgs ?? parseStringArray(env[ADAPTER_ENV.dshArgs], ADAPTER_ENV.dshArgs),
@@ -429,7 +368,6 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
 function mcpUrlKey(serverName: string): string {
   return `MCP_${serverName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}_URL`;
 }
-
 
 /** Per-upstream secret header JSON consumed by the rendered !!js patch expression. */
 export function mcpHeadersEnvName(serverName: string): string {
@@ -463,7 +401,7 @@ export function buildChildEnv(
       (DATALAKE_CHILD_ENV_PATTERN.test(key) ||
         MCP_URL_ENV_PATTERN.test(key) ||
         BROWSER_CHILD_ENV_PATTERN.test(key) ||
-        key.startsWith('DSH_KNOWLEDGE_BASE_'))
+        KNOWLEDGE_BASE_CHILD_ENV.includes(key))
     ) {
       env[key] = value;
     }
@@ -482,12 +420,6 @@ export function buildChildEnv(
     env[MODEL_ENV.apiKey] = modelApiKey;
   }
   if (config.model.baseUrl !== undefined) env[MODEL_ENV.baseUrl] = config.model.baseUrl;
-  // The AgentArts platform key is resolved independently of whether the memory
-  // plugin is configured.
-  const memoryApiKey =
-    credentials?.memoryApiKey ??
-    config.memory?.apiKey ??
-    parentEnv['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
   if (config.memory !== undefined) {
     env['AGENTARTS_MEMORY_SPACE_ID'] = config.memory.spaceId;
     const actorId = parentEnv['AGENTARTS_MEMORY_USER_ID'] || config.memory.actorId;
@@ -495,6 +427,10 @@ export function buildChildEnv(
     if (config.memory.endpoint !== undefined) {
       env['AGENTARTS_MEMORY_DATA_ENDPOINT'] = config.memory.endpoint;
     }
+    const memoryApiKey =
+      credentials?.memoryApiKey ??
+      config.memory.apiKey ??
+      parentEnv['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
     if (memoryApiKey !== undefined) env['HUAWEICLOUD_SDK_MEMORY_API_KEY'] = memoryApiKey;
     env['HUAWEICLOUD_SDK_REGION'] =
       parentEnv['HUAWEICLOUD_SDK_REGION'] ??
@@ -507,18 +443,6 @@ export function buildChildEnv(
   const knowledgeConfig = config.metadata['knowledge_config'];
   if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KNOWLEDGE_BASE_CONFIG'] === undefined) {
     env['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeConfig);
-  }
-  // The IAM delegation is a deployment-level capability: the delegated credential
-  // is never handed over, every component exchanges the delegation itself.
-  const delegation = config.iamDelegation;
-  if (delegation !== undefined) {
-    if (env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER'] === undefined) {
-      env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER'] = delegation.providerName;
-    }
-    if (delegation.agencySessionName !== undefined
-      && env['DSH_AGENTARTS_IAM_AGENCY_SESSION'] === undefined) {
-      env['DSH_AGENTARTS_IAM_AGENCY_SESSION'] = delegation.agencySessionName;
-    }
   }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
   env['agent_metadata'] = JSON.stringify(config.metadata);
@@ -587,7 +511,7 @@ export function redactEnv(env: Readonly<Record<string, string>>): Record<string,
   return Object.fromEntries(
     Object.entries(env).map(([key, value]) => {
       if (sensitiveKey(key)) return [key, '<redacted>'];
-      if (key === AGENT_METADATA_ENV || key === AGENT_METADATA_ALIAS_ENV) {
+      if (JSON_ENV.includes(key)) {
         try {
           return [key, JSON.stringify(redactUnknown(JSON.parse(value)))];
         } catch {

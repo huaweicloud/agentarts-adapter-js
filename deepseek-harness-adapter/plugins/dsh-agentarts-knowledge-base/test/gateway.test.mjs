@@ -2,13 +2,14 @@
  * Gateway tests for the knowledge base control-plane client.
  *
  * Uses a local HTTP stub server to verify request construction, response
- * parsing, error mapping, timeout handling, and URL normalization. The IAM
- * capability is a test double.
+ * parsing, error mapping, timeout handling, and URL normalization. Request
+ * signing is a test double.
  */
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { KnowledgeBaseGateway, GatewayError } from '../src/gateway.js'
+import { IamAuthError } from '../src/iam-auth.js'
 import { startStub, createFakeAuth } from './helpers.mjs'
 
 const BASE_CONFIG = {
@@ -276,69 +277,45 @@ test('HTTP error without JSON body uses status code', async () => {
   }
 })
 
-test('unconfigured: an empty knowledge base id throws before making request', async () => {
-  const gw = makeGateway('http://127.0.0.1:1', {}, { id: '' })
-  await assert.rejects(
-    () => gw.search('q'),
-    (err) => {
-      assert.ok(err instanceof GatewayError)
-      assert.equal(err.code, 'unconfigured')
-      assert.match(err.message, /knowledgeBaseId/)
-      return true
-    },
-  )
+test('a redirect answer is refused and reported as an HTTP failure', async () => {
+  // A redirect would forward the signed request to another host.
+  const stub = await startStub({
+    status: 302,
+    headers: { location: 'http://127.0.0.1:1/elsewhere' },
+  })
+  try {
+    await assert.rejects(
+      () => makeGateway(stub.url).search('q'),
+      (err) => {
+        assert.ok(err instanceof GatewayError)
+        assert.equal(err.code, 'http')
+        assert.match(err.message, /unexpected redirect/)
+        return true
+      },
+    )
+    assert.equal(stub.requests.length, 1)
+  } finally {
+    await stub.close()
+  }
 })
 
 test('an authentication failure is reported without sending the request', async () => {
   const stub = await startStub({ body: { total: 0, search_result_list: [] } })
   try {
     const auth = {
-      isConfigured: false,
       authorize() {
-        const error = new Error('IAM authentication is not implemented yet')
-        error.name = 'IamAuthError'
-        throw error
+        throw new IamAuthError('knowledge base search requires credentials via agentarts-sdk createCredential()')
       },
-      describe: () => 'IAM credential: not implemented yet',
     }
     await assert.rejects(
       () => makeGateway(stub.url, {}, {}, auth).search('q'),
       (err) => {
         assert.ok(err instanceof GatewayError)
         assert.equal(err.code, 'auth')
-        assert.match(err.message, /not implemented/)
+        assert.match(err.message, /requires credentials/)
         return true
       },
     )
-    assert.equal(stub.requests.length, 0)
-  } finally {
-    await stub.close()
-  }
-})
-
-test('the identity exchange shares the deadline of the search call', async () => {
-  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
-  try {
-    const auth = {
-      isConfigured: true,
-      // The identity service never answers.
-      authorize(_request, signal) {
-        return new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-        })
-      },
-      describe: () => 'IAM credential: delegated',
-    }
-    const started = Date.now()
-    await assert.rejects(
-      () => makeGateway(stub.url, { timeoutMs: 50 }, {}, auth).search('q'),
-      (err) => {
-        assert.ok(err instanceof GatewayError)
-        assert.equal(err.code, 'timeout')
-        return true
-      },
-    )
-    assert.ok(Date.now() - started < 2000)
     assert.equal(stub.requests.length, 0)
   } finally {
     await stub.close()
@@ -377,7 +354,7 @@ test('timeout: short deadline triggers GatewayError(timeout)', async () => {
   }
 })
 
-test('caller AbortSignal triggers GatewayError(aborted)', async () => {
+test('a caller cancellation is rethrown as the caller\'s own reason', async () => {
   const stub = await startStub({
     body: { total: 0, search_result_list: [] },
     delayMs: 500,
@@ -387,11 +364,46 @@ test('caller AbortSignal triggers GatewayError(aborted)', async () => {
     const controller = new AbortController()
     const pending = gw.search('q', { signal: controller.signal })
     setTimeout(() => controller.abort(), 10)
+    // The caller recognizes its cancellation by identity, so the gateway
+    // must not wrap it.
+    await assert.rejects(() => pending, (err) => err === controller.signal.reason)
+  } finally {
+    await stub.close()
+  }
+})
+
+test('a caller may cancel with a reason that is not an AbortError', async () => {
+  const stub = await startStub({
+    body: { total: 0, search_result_list: [] },
+    delayMs: 500,
+  })
+  try {
+    const gw = makeGateway(stub.url)
+    const controller = new AbortController()
+    const pending = gw.search('q', { signal: controller.signal })
+    setTimeout(() => controller.abort(new Error('stopped by the user')), 10)
     await assert.rejects(
       () => pending,
+      (err) => err === controller.signal.reason && !(err instanceof GatewayError),
+    )
+  } finally {
+    await stub.close()
+  }
+})
+
+test('a successful response that is not JSON fails', async () => {
+  const stub = await startStub({
+    status: 200,
+    contentType: 'text/html',
+    rawBody: '<html>sign in</html>',
+  })
+  try {
+    await assert.rejects(
+      () => makeGateway(stub.url).search('q'),
       (err) => {
         assert.ok(err instanceof GatewayError)
-        assert.equal(err.code, 'aborted')
+        assert.equal(err.code, 'protocol')
+        assert.match(err.message, /non-JSON/)
         return true
       },
     )
@@ -400,3 +412,40 @@ test('caller AbortSignal triggers GatewayError(aborted)', async () => {
   }
 })
 
+/** A signer whose work never finishes, like a credential chain that hangs. */
+function hangingSigner() {
+  return { authorize: () => new Promise(() => {}) }
+}
+
+test('a caller cancellation while signing ends the call with the caller\'s reason', async () => {
+  const gw = makeGateway('http://127.0.0.1:1', {}, {}, hangingSigner())
+  const controller = new AbortController()
+  const pending = gw.search('q', { signal: controller.signal })
+  controller.abort(new Error('stopped by the user'))
+  await assert.rejects(() => pending, (err) => err === controller.signal.reason)
+})
+
+test('a signing failure after the caller cancelled is reported as the cancellation', async () => {
+  const auth = {
+    authorize: () => new Promise((_resolve, reject) => {
+      setTimeout(() => reject(new IamAuthError('no credentials')), 30)
+    }),
+  }
+  const gw = makeGateway('http://127.0.0.1:1', {}, {}, auth)
+  const controller = new AbortController()
+  const pending = gw.search('q', { signal: controller.signal })
+  controller.abort(new Error('stopped by the user'))
+  await assert.rejects(() => pending, (err) => err === controller.signal.reason)
+})
+
+test('the deadline while signing is reported as a timeout', async () => {
+  const gw = makeGateway('http://127.0.0.1:1', { timeoutMs: 50 }, {}, hangingSigner())
+  await assert.rejects(
+    () => gw.search('q'),
+    (err) => {
+      assert.ok(err instanceof GatewayError)
+      assert.equal(err.code, 'timeout')
+      return true
+    },
+  )
+})
