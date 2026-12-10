@@ -6,6 +6,26 @@ type JsonObject = Record<string, unknown>
 type NotificationHandler = (params: unknown) => void
 type RequestHandler = (params: unknown) => unknown | Promise<unknown>
 
+// One process-level guard is intentional: a pipe error can arrive after an
+// individual AcpClient has already been disposed. Keeping it avoids a late
+// EPIPE becoming an unhandled EventEmitter error during process teardown.
+let stderrErrorGuardInstalled = false
+let stderrWriteBroken = false
+
+function writeProcessStderr(text: string): void {
+    if (!stderrErrorGuardInstalled) {
+        process.stderr.on('error', () => { stderrWriteBroken = true })
+        stderrErrorGuardInstalled = true
+    }
+    if (stderrWriteBroken || process.stderr.destroyed) {
+        stderrWriteBroken = true
+        return
+    }
+    try { process.stderr.write(text) } catch {
+        stderrWriteBroken = true
+    }
+}
+
 interface Pending {
     resolve: (value: unknown) => void
     reject: (error: unknown) => void
@@ -19,6 +39,8 @@ export interface AcpClientOptions {
     env: Record<string, string>
     requestTimeoutMs: number
     verbose?: boolean
+    /** Also forward child stderr to the parent; the bounded tail is always retained. */
+    forwardStderr?: boolean
 }
 
 export interface AcpSessionInfo {
@@ -124,7 +146,9 @@ export class AcpClient {
             this.finish(reason)
         })
         child.stderr.on('data', (chunk: Buffer) => {
-            this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-16_384)
+            const text = chunk.toString('utf8')
+            this.stderrTail = (this.stderrTail + text).slice(-16_384)
+            if (this.options.forwardStderr) writeProcessStderr(`[dsh-acp] ${text}`)
         })
         const lines = createInterface({ input: child.stdout })
         lines.on('line', (line) => { void this.handleLine(line) })
@@ -263,7 +287,7 @@ export class AcpClient {
         if (child === null || child.stdin.destroyed) {
             throw new AcpError('ACP child stdin is closed', -32000)
         }
-        if (this.options.verbose) process.stderr.write(`[acp ->] ${JSON.stringify(message)}\n`)
+        if (this.options.verbose) writeProcessStderr(`[acp ->] ${JSON.stringify(message)}\n`)
         child.stdin.write(`${JSON.stringify(message)}\n`)
     }
 
@@ -272,7 +296,7 @@ export class AcpClient {
         const now = Date.now()
         if (now < this.nextMalformedWarning) return
 
-        process.stderr.write(`[acp] ignored ${this.malformedLines} malformed ACP stdout line(s)\n`)
+        writeProcessStderr(`[acp] ignored ${this.malformedLines} malformed ACP stdout line(s)\n`)
         this.malformedLines = 0
         this.nextMalformedWarning = now + 30_000
     }
@@ -292,7 +316,7 @@ export class AcpClient {
             return
         }
         const message = parsed as JsonObject
-        if (this.options.verbose) process.stderr.write(`[acp <-] ${line}\n`)
+        if (this.options.verbose) writeProcessStderr(`[acp <-] ${line}\n`)
 
         const method = typeof message.method === 'string' ? message.method : null
         const id = typeof message.id === 'number' ? message.id : null

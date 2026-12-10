@@ -1,0 +1,12 @@
+# Non-blocking, failure-tolerant MCP startup for ACP sessions.
+# The bridge waits for acpMcpStartup so no session/new can race this hook.
+- insert:
+    - id: acp-mcp-startup
+      name: './mcp-startup.mjs'
+    - id: acp-child-stderr
+      name: './child-stderr.mjs'
+
+# Replace only the row's extra injection list. The plugin's own required
+# services remain declared by @deepseek-ai/dsh-acp; its config stays unchanged.
+- id: acp
+  inject: [acpAppStartup, acpMcpStartup, acpChildStderr]

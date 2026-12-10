@@ -16,6 +16,7 @@ export const TOKEN_PATCH = path.join(PLUGIN_DIR, 'assistant-token-stream.patch.y
 export const SYSTEM_PROMPT_PATCH = path.join(PLUGIN_DIR, 'system-prompt.patch.yml')
 export const SKILLS_PATCH = path.join(PLUGIN_DIR, 'skills-dir.patch.yml')
 export const SESSIONS_PATCH = path.join(PLUGIN_DIR, 'sessions-dir.patch.yml')
+export const MCP_STARTUP_PATCH = path.join(PLUGIN_DIR, 'mcp-startup.patch.yml')
 export const SSE_BRIDGE = path.join(PLUGIN_DIR, 'mcp-sse-bridge.mjs')
 
 function stringEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -117,6 +118,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                   '--patch',
                   SKILLS_PATCH,
                   ...(performance.includes('persistence') ? [] : ['--patch', SESSIONS_PATCH]),
+                  '--patch',
+                  MCP_STARTUP_PATCH,
               ]
             : splitArgs(argsText)
 
@@ -149,7 +152,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
             stringEnv(env, 'DSH_AGENTARTS_GATEWAY_ENABLED') === undefined
                 ? undefined
                 : bool(stringEnv(env, 'DSH_AGENTARTS_GATEWAY_ENABLED'), false),
-        mcpUrl: stringEnv(env, 'DSH_AGENTARTS_GATEWAY_MCP_URL') ?? metadata.mcp_gateway_config?.endpoint,
+        mcpUrl: stringEnv(env, 'DSH_AGENTARTS_GATEWAY_MCP_URL'),
         gatewayId: stringEnv(env, 'DSH_AGENTARTS_GATEWAY_ID'),
         targetId: stringEnv(env, 'DSH_AGENTARTS_GATEWAY_TARGET_ID'),
         targetName: stringEnv(env, 'DSH_AGENTARTS_GATEWAY_TARGET_NAME'),
@@ -185,6 +188,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                           ? systemModeRaw
                           : 'append',
               }
+    const childStderr = (stringEnv(env, 'DSH_ACP_CHILD_STDERR') ?? 'capture').trim().toLowerCase()
+    if (childStderr !== 'capture' && childStderr !== 'forward') {
+        throw new Error('DSH_ACP_CHILD_STDERR must be capture or forward')
+    }
+    if (stringEnv(env, 'DSH_ACP_CHILD_STDERR') !== undefined) acpEnv.DSH_ACP_CHILD_STDERR = childStderr
+
     return {
         acpCommand: command,
         acpArgs: supervisedArgs,
@@ -192,6 +201,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
         acpEnv,
         requestTimeoutMs: int(stringEnv(env, 'DSH_ACP_REQUEST_TIMEOUT_MS'), 60_000),
         verbose: bool(stringEnv(env, 'DSH_ACP_VERBOSE'), false),
+        childStderr,
         model: stringEnv(env, 'DSH_ACP_MODEL') ?? model?.name,
         modelProvider: stringEnv(env, 'DSH_ACP_MODEL_PROVIDER'),
         deployedMcpServers: parseDeployedMcpServers(stringEnv(env, 'AGENTRUN_ACP_MCP_SERVERS')),

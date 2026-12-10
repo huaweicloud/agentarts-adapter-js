@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
     loadConfig,
+    MCP_STARTUP_PATCH,
     SESSIONS_PATCH,
     SKILLS_PATCH,
     SYSTEM_PROMPT_PATCH,
@@ -33,13 +34,14 @@ const SESSIONS_FILE = new URL('../plugins/sessions-dir.patch.yml', import.meta.u
 const SKILLS_FILE = new URL('../plugins/skills-dir.patch.yml', import.meta.url)
 
 describe('patch mount', () => {
-    it('mounts token, system-prompt, skills and sessions patches by default', () => {
+    it('mounts token, system-prompt, skills, sessions and MCP startup patches by default', () => {
         const config = loadConfig({ DSH_ACP_TOKEN_STREAM: '1' })
         expect(patchArgs(config.acpArgs)).toEqual([
             TOKEN_PATCH,
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
             SESSIONS_PATCH,
+            MCP_STARTUP_PATCH,
         ])
     })
 
@@ -49,12 +51,21 @@ describe('patch mount', () => {
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
             SESSIONS_PATCH,
+            MCP_STARTUP_PATCH,
         ])
     })
 
     it('does not inject patches into explicit DSH_ACP_ARGS', () => {
         const config = loadConfig({ DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml' })
         expect(config.acpArgs).toEqual(['--profile', 'custom', '--patch', '/tmp/custom.patch.yml'])
+    })
+
+    it('makes ACP wait for the MCP startup policy without replacing its config', () => {
+        const patch = readFileSync(MCP_STARTUP_PATCH, 'utf8')
+        expect(patch).toContain("name: './mcp-startup.mjs'")
+        expect(patch).toContain("name: './child-stderr.mjs'")
+        expect(patch).toContain('inject: [acpAppStartup, acpMcpStartup, acpChildStderr]')
+        expect(patch).not.toContain('provider:')
     })
 })
 
@@ -118,5 +129,31 @@ describe('child environment', () => {
             AGENTARTS_PROTOCOL_TOKEN: 'platform-only',
         })
         expect(config.acpEnv).toEqual({ AGENTRUN_DIR: '/mnt/data' })
+    })
+
+    it('forwards only the MCP startup policy variables needed by the child', () => {
+        const config = loadConfig({
+            DSH_ACP_MCP_STARTUP_MODE: 'foreground',
+            DSH_ACP_MCP_STARTUP_TIMEOUT_MS: '5000',
+        })
+        expect(config.acpEnv).toEqual({
+            DSH_ACP_MCP_STARTUP_MODE: 'foreground',
+            DSH_ACP_MCP_STARTUP_TIMEOUT_MS: '5000',
+        })
+    })
+})
+
+describe('child stderr forwarding', () => {
+    it('defaults to capture and accepts forward case-insensitively', () => {
+        expect(loadConfig({}).childStderr).toBe('capture')
+        expect(loadConfig({ DSH_ACP_CHILD_STDERR: 'capture' }).childStderr).toBe('capture')
+        const forwarded = loadConfig({ DSH_ACP_CHILD_STDERR: ' FORWARD ' })
+        expect(forwarded.childStderr).toBe('forward')
+        expect(forwarded.acpEnv.DSH_ACP_CHILD_STDERR).toBe('forward')
+    })
+
+    it('rejects an invalid mode instead of silently hiding child logs', () => {
+        expect(() => loadConfig({ DSH_ACP_CHILD_STDERR: 'mcp-only' }))
+            .toThrow('DSH_ACP_CHILD_STDERR must be capture or forward')
     })
 })

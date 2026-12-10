@@ -6,7 +6,7 @@
  * (`createCredential()`): the `HUAWEICLOUD_SDK_*` environment variables,
  * `~/.huaweicloud/credentials`, or the runtime metadata service, which returns
  * the temporary credentials of the runtime delegation. This is the credential
- * resolution `dsh-skill-obs` uses for OBS.
+ * resolution `dsh-agentarts-skill` uses for OBS.
  *
  * The request signing is the SDK's own (`signRequest`).
  *

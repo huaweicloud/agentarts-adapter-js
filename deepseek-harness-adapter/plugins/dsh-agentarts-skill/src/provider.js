@@ -2,7 +2,7 @@
  * Metadata-backed OBS skill provider. Listing is local and synchronous in
  * effect; archive download and extraction happen only when a skill is loaded.
  *
- * @module dsh-skill-obs/provider
+ * @module dsh-agentarts-skill/provider
  */
 
 import { readFileSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { parse } from 'yaml'
 
 import { prepareOne } from './prepare.js'
 
-const PROVIDER_NAME = 'dsh-skill-obs'
+const PROVIDER_NAME = 'dsh-agentarts-skill'
 // Project roots (100/200) still win. This provider wins over the legacy
 // filesystem mirror (300), which may also see an already-extracted archive.
 const OBS_SKILL_RANK = 250
@@ -185,15 +185,24 @@ export class ObsSkillProvider {
     throwIfAborted(signal)
     if (!item.ok) {
       const error = new Error(`OBS skill "${ref.name}" could not be prepared: ${item.error}`)
-      this.log?.warn(error.message)
+      this.log?.warn(`skill load failed: ${ref.name}: ${item.error}`)
       throw error
     }
-    if (item.dir === undefined) throw new Error(`OBS skill "${ref.name}" has no extraction directory`)
+    if (item.dir === undefined) {
+      this.log?.warn(`skill load failed: ${ref.name}: no extraction directory`)
+      throw new Error(`OBS skill "${ref.name}" has no extraction directory`)
+    }
     try {
-      return readDefinition(item.dir, candidate, this.name)
+      const definition = readDefinition(item.dir, candidate, this.name)
+      if (definition === undefined) {
+        this.log?.warn(`skill load failed: ${ref.name}: loaded definition name mismatch`)
+        return undefined
+      }
+      this.log?.info(`skill loaded: ${ref.name}${item.cached ? ' (cache)' : ''}`)
+      return definition
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.log?.warn(`OBS skill "${ref.name}" could not be read: ${message}`)
+      this.log?.warn(`skill load failed: ${ref.name}: ${message}`)
       throw new Error(`OBS skill "${ref.name}" could not be read: ${message}`, { cause: error })
     }
   }

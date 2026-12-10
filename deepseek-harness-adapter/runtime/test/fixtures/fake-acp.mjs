@@ -56,6 +56,7 @@ lines.on('line', (line) => {
         send({ jsonrpc: '2.0', id: message.id, result })
 
     if (message.method === 'initialize') {
+        if (process.env.FAKE_ACP_STDERR) process.stderr.write(process.env.FAKE_ACP_STDERR)
         reply({
             protocolVersion: 1,
             agentCapabilities: {},

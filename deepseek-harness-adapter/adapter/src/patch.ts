@@ -76,7 +76,7 @@ export function renderPatch(
     expected.push({ id: 'dsh-agentarts-memory', disabled: false });
   }
   const skillRows: UnknownRecord[] = [];
-  // OBS form ("skillId:skillName:skillVer") is handled by the dsh-skill-obs bundle, which also
+  // OBS form ("skillId:skillName:skillVer") is handled by the dsh-agentarts-skill bundle, which also
   // supplies customSkillDirs. Only a real local directory is rendered here.
   if (config.skills !== undefined && !isObsSkillRefs(config.skills)) {
     const configValue = {
@@ -149,9 +149,9 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     source: '../../plugins/dsh-agentarts-memory/',
   },
   {
-    package: '@agentarts/dsh-skill-obs',
-    vendor: 'vendor/dsh-skill-obs',
-    source: '../../plugins/dsh-skill-obs/',
+    package: '@agentarts/dsh-agentarts-skill',
+    vendor: 'vendor/dsh-agentarts-skill',
+    source: '../../plugins/dsh-agentarts-skill/',
     // esdk-obs-nodejs/fflate/yaml/agentarts-sdk are runtime dependencies of this bundle.
     withDependencies: true,
   },

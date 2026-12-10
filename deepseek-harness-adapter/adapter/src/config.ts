@@ -208,7 +208,7 @@ function normalizeMcpGateway(metadata: UnknownRecord): readonly McpUpstream[] {
     if (protocolType !== undefined && protocolType !== 'mcp') {
       throw new Error(`${source}.protocol_type: only mcp is supported, got ${protocolType}`);
     }
-    const serverName = normalizeServerName(optionalString(gateway, 'serverName', source) ?? id);
+    const serverName = normalizeServerName(optionalString(gateway, 'name', source) ?? id);
     if (names.has(serverName))
       throw new Error(`${source}.id: duplicate MCP serverName ${serverName}`);
     names.add(serverName);
@@ -248,8 +248,10 @@ function normalizeMemory(metadata: UnknownRecord): MemorySettings | undefined {
   );
   const strategyId = optionalString(memory, 'strategy_id', 'agent_metadata.memory_config');
   const actorId = optionalString(memory, 'memory_user_id', 'agent_metadata.memory_config');
+  const name = optionalString(memory, 'name', 'agent_metadata.memory_config');
   return {
     spaceId,
+    ...(name ? { name } : {}),
     ...(actorId ? { actorId } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(apiKey ? { apiKey } : {}),
@@ -429,7 +431,7 @@ export function buildChildEnv(
   if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KNOWLEDGE_BASE_CONFIG'] === undefined) {
     env['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeConfig);
   }
-  // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
+  // dsh-agentarts-skill reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.
   env['agent_metadata'] = JSON.stringify(config.metadata);
   for (const key of [
     'HUAWEICLOUD_SDK_AK',
@@ -527,6 +529,7 @@ export function configDiagnostics(config: AdapterConfig): UnknownRecord {
         ? undefined
         : {
             spaceId: config.memory.spaceId,
+            name: config.memory.name,
             endpoint: config.memory.endpoint,
             strategyId: config.memory.strategyId,
             apiKey:

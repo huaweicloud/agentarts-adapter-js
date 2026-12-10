@@ -49,6 +49,8 @@ export interface ModelSettings {
 /** Memory service settings extracted from agent_metadata.memory_config. */
 export interface MemorySettings {
   readonly spaceId: string;
+  /** Optional display/name label; the space id remains the connection identifier. */
+  readonly name?: string;
   readonly actorId?: string;
   /** Endpoint preferred from private_access.domain_name, falling back to public_access.domain_name. */
   readonly endpoint?: string;

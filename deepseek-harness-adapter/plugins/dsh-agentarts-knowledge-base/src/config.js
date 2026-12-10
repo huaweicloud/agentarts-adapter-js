@@ -187,7 +187,7 @@ export function resolveConfig(raw, env = process.env) {
 /**
  * Whether the plugin has everything it needs to register its tool.
  *
- * Signing credentials are not checked here: like `dsh-skill-obs`, the plugin
+ * Signing credentials are not checked here: like `dsh-agentarts-skill`, the plugin
  * takes them from the AgentArts SDK credential chain when a request is made.
  *
  * @param {object} config - resolved configuration

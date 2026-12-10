@@ -2,7 +2,7 @@
  * Unit tests for the IAM authentication.
  *
  * Signing credentials come from the AgentArts SDK credential chain, the same
- * resolution `dsh-skill-obs` uses for OBS, and are resolved again for every
+ * resolution `dsh-agentarts-skill` uses for OBS, and are resolved again for every
  * request.
  */
 

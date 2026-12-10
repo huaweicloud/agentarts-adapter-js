@@ -5,7 +5,7 @@
  * Per-skill failures are collected into the returned summary instead of
  * aborting the launch; the caller decides how to surface them.
  *
- * @module dsh-skill-obs/prepare
+ * @module dsh-agentarts-skill/prepare
  */
 
 import { randomUUID } from 'node:crypto'
@@ -17,7 +17,7 @@ import { fixFrontmatter, validateFrontmatter } from './frontmatter.js'
 import { obsObjectKey, resolveObsCredentials, createObsClient, AK_ENV, SK_ENV } from './obs.js'
 import { assertSafeEntry, readZipEntries, MAX_TOTAL_BYTES } from './zip.js'
 
-/** Identity marker written beside SKILL.md for metadata-driven skills. */
+/** Identity marker written beside SKILL.md. Keep the legacy filename to reuse existing caches. */
 export const SKILL_CACHE_FILE = '.dsh-skill-obs.json'
 
 /** True when targetDir holds a valid SKILL.md for the requested name. */

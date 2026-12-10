@@ -33,7 +33,7 @@
 
 ## 3. IAM 鉴权
 
-`src/iam-auth.js` 是知识库控制面的鉴权入口。签名凭据的来源与 `dsh-skill-obs` 访问 OBS 相同
+`src/iam-auth.js` 是知识库控制面的鉴权入口。签名凭据的来源与 `dsh-agentarts-skill` 访问 OBS 相同
 （AgentArts SDK 的 `createCredential()` 凭据链），签名使用 SDK 的 `signRequest()`：
 
 - **凭据来源**：AgentArts SDK 的凭据链 `createCredential()`，依次是 `HUAWEICLOUD_SDK_AK` /

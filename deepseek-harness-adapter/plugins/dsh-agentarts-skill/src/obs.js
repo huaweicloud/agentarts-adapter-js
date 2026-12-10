@@ -6,7 +6,7 @@
  * so there is no hand-rolled SigV4 here. Credentials come from createCredential(),
  * whose first provider already reads HUAWEICLOUD_SDK_* environment variables.
  *
- * @module dsh-skill-obs/obs
+ * @module dsh-agentarts-skill/obs
  */
 
 import ObsClient from 'esdk-obs-nodejs'

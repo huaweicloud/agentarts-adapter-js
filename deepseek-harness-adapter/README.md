@@ -12,7 +12,7 @@ deepseek-harness-adapter/
 ├── adapter/    # config、patch、recall、ops、scheduler、demo CLI
 ├── plugins/    # DSH Host 插件集合（每个插件一个独立目录）
 │   ├── dsh-agentarts-memory/           # AgentArts 记忆：召回、工具、自动采集
-│   ├── dsh-skill-obs/                  # OBS 技能：下载到 <AGENTRUN_DIR>/skills
+│   ├── dsh-agentarts-skill/                  # OBS 技能：下载到 <AGENTRUN_DIR>/skills
 │   ├── dsh-agentarts-browser/          # AgentArts 浏览器沙箱：页面操作、截图、资源管理
 │   ├── dsh-agentarts-knowledge-base/   # AgentArts 知识库检索：knowledge_query 工具
 │   └── agentarts-instrumentation-dsh/  # AgentArts 可观测（APM/AOM）：vendor 自上游 release，env 优先配置

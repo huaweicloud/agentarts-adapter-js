@@ -1,4 +1,4 @@
 {
-  "name": "OBS 技能下载",
+  "name": "AgentArts 技能",
   "description": "基于 skills_config 提供技能目录并按需从 OBS 下载，兼容旧版启动全量准备。"
 }

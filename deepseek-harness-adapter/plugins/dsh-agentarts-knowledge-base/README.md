@@ -61,7 +61,7 @@ DSH（DeepSeek Harness）知识库检索插件：按平台下发的知识库清�
 ### 本地运行
 
 本地运行（不经过平台下发）时，把同样的结构放进环境变量，并按 AgentArts SDK 的方式提供签名凭据
-（与 `dsh-skill-obs` 相同）：
+（与 `dsh-agentarts-skill` 相同）：
 
 ```bash
 export DSH_KNOWLEDGE_BASE_CONFIG='[{"id":"123","name":"旅游指导手册","auth_type":"IAM","endpoint":"https://agentarts.cn-north-4.myhuaweicloud.com","search_config":{"top_k":5,"min_score":0.5,"rerank":false}}]'
@@ -88,7 +88,7 @@ export HUAWEICLOUD_SDK_SK='...'
 
 ### IAM 鉴权
 
-知识库控制面是 IAM 保护的，请求用 AK/SK 签名。签名凭据的来源与 `dsh-skill-obs` 访问 OBS 相同
+知识库控制面是 IAM 保护的，请求用 AK/SK 签名。签名凭据的来源与 `dsh-agentarts-skill` 访问 OBS 相同
 （AgentArts SDK 的 `createCredential()` 凭据链），签名使用 SDK 的 `signRequest()`：
 
 - **凭据来源**：直接使用 AgentArts SDK 的凭据链（`createCredential()`），依次从 `HUAWEICLOUD_SDK_*`

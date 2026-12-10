@@ -6,7 +6,7 @@
  * ": " (colon + space); that single case is fixed automatically. Everything
  * else (missing block, missing name/description, invalid YAML) is reported.
  *
- * @module dsh-skill-obs/frontmatter
+ * @module dsh-agentarts-skill/frontmatter
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'

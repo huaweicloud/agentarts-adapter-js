@@ -14,14 +14,15 @@
     "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
     "scripts": {
         "build": "tsc -p tsconfig.json",
-        "test": "vitest run",
-        "test:coverage": "vitest run --coverage"
+        "test": "tsc -p tsconfig.json && vitest run",
+        "test:coverage": "tsc -p tsconfig.json && vitest run --coverage"
     },
     "dependencies": {
         "@agentarts/harness-dsh-shared": "workspace:*",
         "@huaweicloud/agentarts-sdk": "0.0.11"
     },
     "devDependencies": {
+        "@deepseek-ai/cordis": "4.1.0",
         "typescript": "^5.6.0",
         "vitest": "^4.1.11",
         "@vitest/coverage-v8": "^4.1.11",

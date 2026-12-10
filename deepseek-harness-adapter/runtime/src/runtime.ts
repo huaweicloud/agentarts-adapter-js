@@ -340,6 +340,7 @@ export class AcpRuntime {
             },
             requestTimeoutMs: this.config.requestTimeoutMs,
             verbose: this.config.verbose,
+            forwardStderr: this.config.childStderr === 'forward',
         })
         client.onNotification('session/update', (params) => this.routeUpdate(params))
         client.onRequest('session/request_permission', (params) =>

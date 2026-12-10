@@ -1,4 +1,4 @@
-# dsh-skill-obs — OBS skill provider
+# dsh-agentarts-skill — OBS skill provider
 
 ## 用途
 
@@ -8,7 +8,7 @@
 
 ### 新版 `agent_metadata.skills_config`
 
-- `apply` 同步注册 `dsh-skill-obs` SkillProvider，不访问 OBS、不等待下载；
+- `apply` 同步注册 `dsh-agentarts-skill` SkillProvider，不访问 OBS、不等待下载；
 - `list()` 使用平台下发的 `name`、`description` 生成候选，首个模型请求即可看到完整技能目录；
 - `get()` 按需检查 SFS 缓存及 `id/name/version` 身份标记，未命中时下载到临时目录，完成解压和 frontmatter 校验后再发布，返回正文和实际资源目录；
 - 同一进程内的并发加载共享下载任务，单个调用方取消不影响其他调用方；竞争发布时保留完整且身份匹配的目录；
@@ -33,3 +33,4 @@
 
 - 新版 provider：`list()` 返回平台元数据候选；`get()` 返回 DSH `SkillDefinition`，包含 `content` 和解压目录 `resourceBase`。
 - 旧版 `prepareAll`：`{ mountDir, dirs, items: [{ id, name, ok, dir, fixed, error }], warnings }`。
+- 日志：启动时按 `name` 输出 catalog 声明；实际加载成功输出 `skill loaded`，失败输出 `skill load failed` 及原因；旧版启动准备输出成功/失败名称清单。

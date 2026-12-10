@@ -6,7 +6,7 @@
  *   2. `agent_metadata` JSON injected by the Adapter (`skills`, `skills_config`, `user_bucket`)
  *   3. dedicated env vars (AGENTRUN_SKILLS, AGENTRUN_SKILLS_CONFIG, AGENTRUN_USER_BUCKET)
  *
- * @module dsh-skill-obs/config
+ * @module dsh-agentarts-skill/config
  */
 
 export const AGENTRUN_DIR_ENV = 'AGENTRUN_DIR'

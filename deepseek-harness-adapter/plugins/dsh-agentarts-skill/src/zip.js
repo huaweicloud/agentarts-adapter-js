@@ -1,7 +1,7 @@
 /**
  * ZIP helpers for skill bundles, backed by fflate.
  *
- * @module dsh-skill-obs/zip
+ * @module dsh-agentarts-skill/zip
  */
 
 import { unzipSync } from 'fflate'

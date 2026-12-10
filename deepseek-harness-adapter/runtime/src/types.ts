@@ -55,6 +55,8 @@ export interface RuntimeConfig {
     acpEnv: Record<string, string>
     requestTimeoutMs: number
     verbose: boolean
+    /** Capture-only by default; forward also writes DSH child stderr to the parent. */
+    childStderr: 'capture' | 'forward'
     model?: string
     modelProvider?: string
     deployedMcpServers?: AcpMcpServer[]

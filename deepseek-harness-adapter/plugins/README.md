@@ -9,7 +9,7 @@
 | 目录 | 包名 | 职责 |
 | --- | --- | --- |
 | `dsh-agentarts-memory/` | `@agentarts/dsh-agentarts-memory` | AgentArts 记忆：召回、工具、自动采集 |
-| `dsh-skill-obs/` | `@agentarts/dsh-skill-obs` | OBS 技能 Provider：`skills_config` 元数据目录与按需下载，兼容旧版全量下载 |
+| `dsh-agentarts-skill/` | `@agentarts/dsh-agentarts-skill` | OBS 技能 Provider：`skills_config` 元数据目录与按需下载，兼容旧版全量下载 |
 | `dsh-agentarts-tool-policy/` | `@agentarts/dsh-agentarts-tool-policy` | 按 `allowed_tools` 收窄可见工具 |
 | `dsh-agentarts-browser/` | `@agentarts/dsh-agentarts-browser` | AgentArts 浏览器沙箱：会话驱动、页面操作、截图、资源/profile 管理 |
 | `dsh-agentarts-knowledge-base/` | `@agentarts/dsh-agentarts-knowledge-base` | AgentArts 知识库检索：`knowledge_query` 工具，按语义相似度检索文档片段 |

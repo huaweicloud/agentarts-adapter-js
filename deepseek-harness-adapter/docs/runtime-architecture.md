@@ -4,7 +4,7 @@
 
 > **范围**：`runtime/` 目录（TypeScript 源码 `runtime/src`、DSH 插件 `runtime/plugins`、测试 `runtime/test`）。
 > **基线**：当前工作区代码（含未提交改动：`skills-dir.patch.yml`、`sessions-dir.patch.yml`、`src/metadata.ts` 与 `config.ts` 的托管配置改造）。
-> **验证**：`pnpm --filter @agentarts/harness-dsh-runtime test` → 10 个测试文件 / 74 个用例通过；`test:coverage` 行覆盖 84.06%（阈值 80%）。
+> **验证**：`pnpm --filter @agentarts/harness-dsh-runtime test` → 13 个测试文件 / 121 个用例通过；`test:coverage` 行覆盖 84.06%（阈值 80%）。
 > **代码规模**：`src/` 14 个模块共 2570 行；测试 10 个文件共 1138 行 + 1 个 ACP 假进程夹具；插件 3 个 `.mjs` + 4 个 `.patch.yml`。
 > **行号提示**：代码仍在演进，文中 `file:line` 为写作时行号，可能漂移；定位请以函数/类名（符号）为准。
 
@@ -120,6 +120,8 @@ index.ts：统一再导出（公共 API 面）
 | `plugins/system-prompt.patch.yml` | `--patch` 覆盖 | `insert` 上面插件 |
 | `plugins/sessions-dir.patch.yml` | `--patch` 覆盖（默认挂载） | 重定向 bundle 行 `session-persistence-jsonl` 的 `root` 为 `<AGENTRUN_DIR>/sessions`（缺省 `/home/agentarts/sessions`），与 skills 共用同一个挂载根 |
 | `plugins/skills-dir.patch.yml` | `--patch` 覆盖（默认挂载） | 重定向 bundle 行 `skill-filesystem` 的 `customSkillDirs` → `<AGENTRUN_DIR>/skills`（缺省 `/home/agentarts/skills`），并重述 `includeDefaultRoots: true` / `watch: false`（patch 整段替换该行 config） |
+| `plugins/mcp-startup.mjs` / `mcp-startup.patch.yml` | DSH 插件 + `--patch` 覆盖 | 默认把 ACP 的 MCP 首次连接/工具发现移到后台；保留真实 Fiber 的重连与 dispose，ACP 桥通过 `acpMcpStartup` 注入等待策略就绪 |
+| `plugins/child-stderr.mjs` | DSH 日志插件（同 patch 挂载） | `forward` 时给 Cordis logger 注册 stderr exporter；配合 ACP stderr 转发，让 MCP 及其他子模块日志实时进入 adapter 日志；capture 时保持 inert |
 | `plugins/mcp-sse-bridge.mjs` | 独立 stdio 进程 | legacy MCP HTTP+SSE ⇄ stdio 双向 JSON-RPC 中继（Gateway 目标为 SSE 时的适配器） |
 
 ---
@@ -155,7 +157,7 @@ node dist/main.js / adapter 调用 createDshApp(config)
 | 请求超时 | `request()` 默认 `requestTimeoutMs`（60s）；`session/prompt` 传回合 deadline 的 `AbortSignal`（回合 timer 触发 cancel，5s 宽限后 abort 该 deadline） |
 | 反向请求 | `onRequest(method, handler)`；未知方法回 JSON-RPC `-32601` |
 | 通知 | `onNotification('session/update', …)`，多处理器 |
-| stderr | 保留尾部 16KB（`stderrTail`），子进程异常退出时拼进 `AcpError` 消息 |
+| stderr | 保留尾部 16KB；`DSH_ACP_CHILD_STDERR=forward` 时同时写父进程 stderr，写入失败不影响 ACP |
 | 退出 | 先 reject 全部 pending（`finish()`），再广播 `onClosed` 监听 |
 | 关停 | `dispose()`：`stdin.end()` + `SIGTERM`，3s 内未退出则 `SIGKILL` |
 
@@ -330,6 +332,7 @@ resolve(override)                    gateway.ts:188
 - **脱敏**：`meta.endpoint` 走 `redactUrl()`（去 userinfo/query/hash）；`describeMcpServers()` 只暴露 `headerNames` / `envNames`，不暴露值。
 - **`normalizeMcpServers()`**：请求自带 MCP server 归一化为 ACP 形状；`type:"sse"` 直接 400（ACP 不支持，必须走 bridge）；`http` 需要 `url`；stdio 需要 `command`。
 - **合并**：`mergeMcpServers()` 按 name（小写去空格）去重，后者覆盖前者，保留首次出现顺序。
+- **启动策略**：默认 `DSH_ACP_MCP_STARTUP_MODE=background`。`mcp-startup.mjs` 只包装 ACP Agent setup 中的 `mcp-client` 挂载：真实 Fiber 仍在 Agent 内同步创建，但 ACP 等待的是非 thenable 视图，因此连接和工具发现后台执行；`failOnStartupError=false` 保留原重连策略，后台 observer 记录迟到失败，真实 Fiber 的 `await()`/`dispose()` 不变。`foreground` 等待但容错，`strict` 完全不包装。首次发现成功前工具尚未注册，首轮 prompt 可能看不到它们；配置校验仍在挂载前同步执行。
 
 ### 5.7 HTTP 面（`/invocations`）
 
@@ -431,19 +434,23 @@ export type * from './types.js'
 | `AGENTRUN_MAX_CONCURRENCY` / `DSH_ACP_MAX_CONCURRENCY` | `maxConcurrency` | 15 | 由 SDK 执行，超限 503 |
 | `DSH_ACP_LOG_LEVEL` | `logLevel` | `info` | **已解析但未被消费** |
 | `DSH_ENV_FILE` | — | `.env` | `.env` 文件路径 |
-| `agent_metadata` / `AGENT_METADATA` / `AGENT_METADATA_FILE` | — | — | 托管元数据：JSON 文本或文件路径。字段 `system_prompt`、`model_config{name,base_url,api_key,credential_provider_name}`、`knowledge_config[]`（知识库清单，原样经 `DSH_KNOWLEDGE_BASE_CONFIG` 转发；插件用 AgentArts SDK 凭据链的 AK/SK 签名，与 `dsh-skill-obs` 相同）、`mcp_gateway_config.endpoint`；非法 JSON/类型直接抛错；`allowed_tools` 经 `AGENTARTS_ALLOWED_TOOLS` 透传给 dsh-agentarts-tool-policy 插件强制执行 |
-托管元数据是本包与 AgentArts 控制面的契约：`system_prompt` 成为默认系统提示词、`model_config` 提供模型名/端点/密钥、`mcp_gateway_config.endpoint` 作为 Gateway `mcpUrl` 的回退。环境变量始终优先于元数据。
+| `agent_metadata` / `AGENT_METADATA` / `AGENT_METADATA_FILE` | — | — | 托管元数据：JSON 文本或文件路径。字段 `system_prompt`、`model_config{name,base_url,api_key,credential_provider_name}`、`knowledge_config[]`（知识库清单，原样经 `DSH_KNOWLEDGE_BASE_CONFIG` 转发；插件用 AgentArts SDK 凭据链的 AK/SK 签名，与 `dsh-agentarts-skill` 相同）；非法 JSON/类型直接抛错；`allowed_tools` 经 `AGENTARTS_ALLOWED_TOOLS` 透传给 dsh-agentarts-tool-policy 插件强制执行 |
+
+托管元数据是本包与 AgentArts 控制面的契约：`system_prompt` 成为默认系统提示词、`model_config` 提供模型名/端点/密钥、`knowledge_config` 提供知识库清单。Gateway 地址只接受显式环境变量，不再读取 `mcp_gateway_config`。环境变量始终优先于元数据。
 
 ### 7.2 DSH 子进程
 
 | env | 字段 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `DSH_ACP_COMMAND` | `acpCommand` | `dsh`（win: `dsh.cmd`） | |
-| `DSH_ACP_ARGS` | `acpArgs` | `--profile acp [--patch token] --patch system-prompt --patch skills --patch sessions` | 显式设置后**不再**注入默认 patch |
+| `DSH_ACP_ARGS` | `acpArgs` | `--profile acp [--patch token] --patch system-prompt --patch skills --patch sessions --patch mcp-startup` | 显式设置后**不再**注入默认 patch |
 | `DSH_ACP_CHILD_ENV` | `acpEnv` | `{}` | JSON 对象；非法 JSON/非对象**直接抛错**；仅字符串值生效，叠加在白名单环境之上 |
 | `DSH_ACP_REQUEST_TIMEOUT_MS` | `requestTimeoutMs` | 60000 | ACP 请求默认超时（prompt 由回合 deadline 控制） |
 | `DSH_ACP_VERBOSE` | `verbose` | false | 子进程收发报文打到 stderr |
+| `DSH_ACP_CHILD_STDERR` | `childStderr` | `capture` | `capture` 仅保留 16KB stderr 尾部；`forward` 同时实时写入 adapter stderr（影响所有 DSH 子模块日志的可见性） |
 | `DSH_ACP_TOKEN_STREAM` | `tokenStream` | true | 关掉则不挂 token 插件（退化为提交块流） |
+| `DSH_ACP_MCP_STARTUP_MODE` | 子进程插件 env | `background` | `background` 不等待 MCP 连接/发现；`foreground` 等待但容忍首次失败；`strict` 保留 DSH 原行为 |
+| `DSH_ACP_MCP_STARTUP_TIMEOUT_MS` | 子进程插件 env | 30000 | 非 strict 模式下每次 MCP 连接及工具发现的预算；后台模式不占用会话创建时长 |
 
 子进程环境由 `metadata.ts · childEnvironment` 白名单构造：只放行 OS/CLI 变量（`PATH`、`HOME`、`COMSPEC`、`TEMP`…）、`DSH_HOME`/XDG 目录、`DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL`、`NODE_EXTRA_CA_CERTS`/`SSL_CERT_*` 等；平台侧凭证（如 `AGENTARTS_*`）不会进入子进程。所有整数型 `DSH_ACP_*` 只有正整数才生效，其余回退默认值。
 
@@ -484,7 +491,7 @@ export type * from './types.js'
 | env | 字段 | 默认 |
 | --- | --- | --- |
 | `DSH_AGENTARTS_GATEWAY_ENABLED` | `enabled` | 未设置 = 按是否有 `mcpUrl`/`gatewayId` 自动启用 |
-| `DSH_AGENTARTS_GATEWAY_MCP_URL` | `mcpUrl` | 元数据 `mcp_gateway_config.endpoint`（直连模式） |
+| `DSH_AGENTARTS_GATEWAY_MCP_URL` | `mcpUrl` | —（直连模式，显式配置） |
 | `DSH_AGENTARTS_GATEWAY_ID` | `gatewayId` | — （控制面模式） |
 | `DSH_AGENTARTS_GATEWAY_TARGET_ID` / `DSH_AGENTARTS_GATEWAY_TARGET_NAME` | `targetId` / `targetName` | — |
 | `DSH_AGENTARTS_GATEWAY_SERVER_NAME` | `serverName` | `agentarts-gateway` |
@@ -560,17 +567,19 @@ export type * from './types.js'
 
 | 文件 | 用例数 | 覆盖点 |
 | --- | --- | --- |
-| `config.test.ts` | 8 | 默认 4 个 patch（token / system-prompt / skills / sessions）及关闭 token 时的顺序、sessions 三级优先级求值、skills 挂载求值、显式 `DSH_ACP_ARGS` 不被改写 |
+| `config.test.ts` | 12 | 默认 5 个 patch（token / system-prompt / skills / sessions / mcp-startup）及关闭 token 时的顺序、sessions 求值、skills 挂载求值、ACP 启动依赖、显式 `DSH_ACP_ARGS` 不被改写、stderr capture/forward 配置 |
 | `gateway.test.ts` | 18 | API Key → `Authorization: Bearer`、SSE 目标走 stdio 桥并透传头、嵌套端点提取、凭据覆盖与 TTL 缓存、控制面按名选目标/鉴权头复用、404/502/400 错误、MCP server 归一化/合并/脱敏 |
 | `invocation.test.ts` | 9 | SSE 可迭代 + token 帧数、`stream:false` JSON、`list/close/cancel/set_config` 管理动作、非法 `timeoutMs` → 400、`session_not_found` → 404、`dispose` 后 503、真实 HTTP SSE 端到端 |
 | `permission.test.ts` | 11 | allow/reject/cancel 策略、回调成功/裸 decision/HTTP 错误/超时、无回调 fallback、已 abort、无匹配 kind 选首项、`permissionOutcome` 序列化 |
 | `prompt.test.ts` | 6 | 模式别名、256KB 上下界、`SystemPromptStore` 文件名净化/写入/幂等删除/非法输入/不可写目录 |
 | `async-queue.test.ts` | 4 | 大事件直投、超大事件替换为提示帧、`fail()` 拒绝等待者与后续迭代、`end()` 后忽略 push、禁用队列不缓存 |
-| `metadata.test.ts` | 3 | `DSH_ACP_CHILD_ENV` 非法输入、托管元数据映射到 model/persona、平台凭证不进子进程、并发上限回退 |
-| `runtime.test.ts` | 9 | token 流 + 提交文本为最终 output、会话复用、FIFO 与 abort、排队超时、非响应 prompt 退役、事件预算与 `output_limit`、Gateway 发现期取消、模型路由与部署级 MCP |
+| `acp-client.test.ts` | 11 | stderr capture/forward、tail 保留、stdout 握手、同步/异步写入失败隔离、真实关闭管道（ACP/logger/SSE bridge）、进程级监听器复用、logger 卸载 |
+| `metadata.test.ts` | 7 | `DSH_ACP_CHILD_ENV` 非法输入、托管元数据映射到 model/persona、平台凭证不进子进程、并发上限回退、删除的 `mcp_gateway_config` 不再生效 |
+| `mcp-startup.test.ts` | 11 | 真实 Cordis 下 create/resume 非阻塞、真实 Fiber 清理、多 MCP 并发、后台重试、非 MCP 不受影响、foreground/strict、卸载恢复及非法配置 |
+| `runtime.test.ts` | 10 | token 流 + 提交文本为最终 output、会话复用、FIFO 与 abort、排队超时、非响应 prompt 退役、事件预算与 `output_limit`、Gateway 发现期取消、模型路由与部署级 MCP |
 | `runtime-management.test.ts` | 9 | `list`、`close`（重复关闭）、`setConfig`（全字段 + 404）、`cancelSession`、cwd 冲突 409、dispose 幂等与 503；resume 沿用请求 id 且不建新会话、resume 失败映射（409/404/409）、缺 id → 502 |
 | `index.test.ts` | 1 | 包入口可导入 |
-| **合计** | **78** | 10 个文件全部通过 |
+| **合计** | **121** | 13 个文件全部通过 |
 
 未被单测覆盖的关键路径（供补充用例参考）：子进程崩溃后的 `ensureClient` 竞态重建、`text_correction` 对账、`replace-all` 提示词、`prune` 的实际淘汰、`mcp-sse-bridge.mjs` 的 SSE 中继。
 
