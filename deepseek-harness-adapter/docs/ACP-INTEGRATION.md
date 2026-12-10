@@ -1,6 +1,6 @@
 # ACP 集成说明（AgentArts Adapter × DSH ACP）
 
-本文档描述 **ACP 路线**下 Adapter 与 DSH 的集成方式：以 `dsh acp` 常驻子进程替代旧的 headless 一次性进程，并将 AgentArts 的记忆、OBS 技能与可观测（APM/AOM）三个插件挂载进来。
+Adapter 通过常驻的 `dsh acp` 子进程执行请求，并在 ACP profile 装配 AgentArts 记忆、OBS 技能和可观测插件（APM/AOM）。
 
 托管入口使用 ACP。HTTP 调用格式见 [Managed Chat 对接指南](DSH-Adapter-Invocation-对接指南.md)。
 
@@ -133,7 +133,7 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 ```
 
 - 部署级（全部 gateway）与 per-request（`request.mcpServers`）会**合并**，几个 gateway 就挂几个。
-- 不再渲染 `dsh-mcp-client` 插件行（headless 的方式），MCP 统一走 `session/new` 的 `mcpServers`。
+- MCP 通过 `session/new` 的 `mcpServers` 传入。
 
 ## 6. 插件挂载
 
@@ -156,14 +156,3 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 | 浏览器沙箱（可选） | 配了 `DSH_AGENTARTS_BROWSER_NAME` 时模型可调 `agentarts_browser` 打开网页、截图；未配置时两个浏览器工具都不出现 |
 | MCP | 能调 `mcp__<gateway>__12306_query_train_tickets` 返回真实车次 |
 | 插件激活 | 无 `did not activate`、无 `JsonSchemaError` |
-
-## 8. 与 headless 的关键差异
-
-| 维度 | headless（已弃用） | ACP（当前） |
-|---|---|---|
-| 进程模型 | 每轮一个子进程 | **一个常驻子进程，多 session 复用** |
-| 配置注入 | profile patch 渲染 + `buildChildEnv` 白名单 | `agent_metadata` → `DSH_ACP_CHILD_ENV`（部署白名单 + 显式 JSON 覆盖） |
-| MCP | `dsh-mcp-client` 行（profile patch） | `session/new` 的 `mcpServers`（per-session，多 gateway） |
-| 模型选择 | `agent-default-model` provider | `applyModelConfig` 按 group 嵌套匹配 configOptions |
-| 记忆召回 | 插件 `agent/pre-step` | 同（tool 模式模型主动 search，或 auto 自动注入） |
-| 启动器 | `scheduler/run.ts` 的 `spawnCaptured` | `runtime/acp-client.ts` 的 `AcpClient` |

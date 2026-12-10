@@ -16,6 +16,8 @@
 测试环境使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer 凭据。新对话和续聊都发送 `query`，并在同一会话内复用
 `X-Hw-Agentarts-Session-Id`。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
 
+`project_dir` 可以选择部署工作区内的目录。同一会话使用该目录的实际路径，续聊省略 `project_dir` 时沿用已有目录。
+
 ```bash
 curl -NsS "$BASE_URL/v1/chat/completions" \
   -H "Authorization: Bearer $PROTOCOL_TOKEN" \
@@ -24,7 +26,10 @@ curl -NsS "$BASE_URL/v1/chat/completions" \
   -d '{"query":"总结这次讨论"}'
 ```
 
-客户端按 SSE 的 `event` 字段处理文本、工具、状态和终态。收到 `chat.ask_user_question` 时，本次 SSE 正常结束。
+客户端按 SSE 的 `event` 字段处理文本、工具、状态和终态。Adapter 将 DSH 已确认的正文分段发送为 `chat.delta`，以
+`chat.final` 标记成功结束。DSH 只在轮次末尾确认正文时，正文也在轮次末尾分段发送。
+
+收到 `chat.ask_user_question` 时，本次 SSE 正常结束。
 持有同一个会话头，取该问题的 `request_id` 和 `source`，再发起一次 `completions`。下面的选项文本要使用实际返回的值。
 
 ```json

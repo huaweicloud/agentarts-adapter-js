@@ -47,8 +47,6 @@ export interface SystemPromptConfig {
     mode?: 'append' | 'replace' | 'replace-all'
 }
 
-export type AgentRuntimeType = 'DSH' | 'DSH_HEADLESS' | 'PI' | 'CODEX'
-
 export interface RuntimeConfig {
     acpCommand: string
     acpArgs: string[]
@@ -72,7 +70,6 @@ export interface RuntimeConfig {
     host: string | null
     port: number
     logLevel: string
-    agentRuntimeType: AgentRuntimeType
 }
 
 export interface TurnRequest {
@@ -134,6 +131,8 @@ export type RuntimeEvent =
           type: 'text_delta'
           channel: TextChannel
           delta: string
+          /** Position in the committed text for consumers that suppress previews. */
+          offset?: number
           attemptId?: string
           revision?: number
           messageId: string
@@ -186,6 +185,10 @@ export interface TurnOptions {
     skills?: readonly string[]
     requestId?: string
     sessionStore?: SessionStore
+    /** Apply the transport's workspace rules to requested and bound directories. */
+    resolveCwd?: (cwd: string) => Promise<string>
+    /** Suppress retractable text previews while still emitting committed ACP chunks. */
+    committedTextOnly?: boolean
 }
 
 export type SessionBinding = Pick<SessionEntry, 'acpSessionId' | 'cwd'>

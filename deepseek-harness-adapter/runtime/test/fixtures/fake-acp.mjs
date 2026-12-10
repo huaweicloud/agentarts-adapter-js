@@ -136,7 +136,7 @@ lines.on('line', (line) => {
                         ...(text === '' ? { 'dsh-acp/attempt-reset': 'retry' } : {}) } })
             }
         }
-        const text = 'Hello'
+        const text = message.params.prompt[0]?.text === 'long-correction' ? 'Answer ' + '界😀'.repeat(1500) : 'Hello'
         update({
             sessionUpdate: 'agent_message_chunk',
             messageId: 'token-a1',

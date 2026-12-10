@@ -1,7 +1,7 @@
 /** Run the packaged rc.3 CLI and both adapter plugins with a loopback-only model. */
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
@@ -196,35 +196,41 @@ try {
 
     await runtime.dispose()
     runtime = undefined
+    const workspaceAlias = path.join(root, 'workspace-alias')
+    const otherProject = path.join(workspace, 'other-project')
+    await symlink(workspace, workspaceAlias, process.platform === 'win32' ? 'junction' : 'dir')
+    await mkdir(otherProject)
+    const managedConfig = { ...cfg, workspaceCwd: workspaceAlias }
     const request = {
         principal: { tenantId: 'deployment', subject: 'client' },
         sessionId: 'managed-session',
         requestId: 'managed-first',
         query: 'first Managed Chat turn',
-        cwd: workspace,
     }
     const executionSignal = new AbortController().signal
-    managedRunner = new DshRunner(cfg)
+    managedRunner = new DshRunner(managedConfig)
     const first = await managedRunner.runManagedTurn(request, executionSignal)
     for await (const _event of first.events) { /* drain the turn */ }
     const firstResult = await first.result
     assert.ok(firstResult.ok)
-    const binding = { acpSessionId: firstResult.acpSessionId, cwd: workspace }
+    const binding = { acpSessionId: firstResult.acpSessionId, cwd: await realpath(workspace) }
     assert.deepEqual(await managedRunner.getManagedSession(request.principal, request.sessionId), binding)
     await managedRunner.dispose()
 
-    managedRunner = new DshRunner(cfg)
+    managedRunner = new DshRunner(managedConfig)
     assert.deepEqual(await managedRunner.getManagedSession(request.principal, request.sessionId), binding)
     assert.equal(await managedRunner.getManagedSession({ ...request.principal, subject: 'other-client' }, request.sessionId), undefined)
-    await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: root }, executionSignal), { code: 'session_cwd_mismatch' })
+    await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: otherProject }, executionSignal), { code: 'session_cwd_mismatch' })
+    await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: root }, executionSignal), { statusCode: 400 })
     const continued = await managedRunner.runManagedTurn({
-        ...request, requestId: 'managed-second', query: 'continue Managed Chat', cwd: undefined,
+        ...request, requestId: 'managed-second', query: 'continue Managed Chat', cwd: workspace,
     }, executionSignal)
     const events = []
     for await (const event of continued.events) events.push(event)
     assert.ok(events.some(event => event.type === 'session' && event.reused))
     assert.ok(events.some(event => event.type === 'run_started' && event.requestId === 'managed-second'))
     assert.deepEqual(await continued.result, { ...firstResult, thought: '' })
+    console.log('OK: real DSH resumes the original session through an equivalent workspace path after restart')
     await managedRunner.dispose()
     const token = 'smoke-approval-token-with-32-bytes-minimum'
     process.env.AGENTARTS_PROTOCOL_TOKEN = token

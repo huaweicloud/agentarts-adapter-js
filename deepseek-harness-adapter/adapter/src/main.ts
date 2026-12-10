@@ -10,7 +10,9 @@ import { loadHostedDshConfig } from './acp-config.js'
 export async function startAdapter() {
     loadDotEnv(process.env.DSH_ENV_FILE)
     const runtimeType = process.env.AGENT_RUNTIME_TYPE || 'DSH'
-    if (runtimeType !== 'DSH') throw new Error('Unsupported harness type: ' + runtimeType)
+    if (runtimeType !== 'DSH') {
+        throw new Error(`Unsupported harness type: ${runtimeType}. Expected DSH (ACP).`)
+    }
     const config = await loadHostedDshConfig()
     startHostedHarness(new DshRunner(config), config)
 }

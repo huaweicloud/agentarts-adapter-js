@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
@@ -12,8 +13,23 @@ interface ManagedChatTurn {
     requestId: string
     query: string
     skills?: readonly string[]
-    /** Absolute workspace already authorized by the caller. */
+    /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
+}
+
+async function resolveProjectDir(root: string, requested: string): Promise<string> {
+    const [workspace, candidate] = await Promise.all([realpath(root), realpath(requested)]).catch(() => {
+        throw new RuntimeError('Workspace or project directory does not exist', { code: 'INVALID_PROJECT_DIR', statusCode: 400 })
+    })
+    const fromRoot = relative(workspace, candidate)
+    if (fromRoot === '..' || fromRoot.startsWith('..' + sep) || isAbsolute(fromRoot)) {
+        throw new RuntimeError('Project directory is outside the configured workspace', { code: 'INVALID_PROJECT_DIR', statusCode: 400 })
+    }
+    const info = await stat(candidate).catch(() => undefined)
+    if (!info?.isDirectory()) {
+        throw new RuntimeError('Project path must be a directory', { code: 'INVALID_PROJECT_DIR', statusCode: 400 })
+    }
+    return candidate
 }
 
 export class DshRunner implements HarnessRunner {
@@ -62,10 +78,14 @@ export class DshRunner implements HarnessRunner {
 
     /** Start one Managed Chat execution. The signal is owned by the execution, not the SSE response. */
     async runManagedTurn(request: ManagedChatTurn, signal: AbortSignal) {
+        const workspace = this.runtime.config.workspaceCwd
+        const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
-        return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd: request.cwd },
+        return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd },
             signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+                resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
+                committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills })
             .catch(error => { throw toRuntimeError(error) })
     }

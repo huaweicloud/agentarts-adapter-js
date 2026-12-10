@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
@@ -10,6 +11,7 @@ import { DshRunner } from '../src/dsh.js'
 import { prepareHostedHarness } from '../src/hosted.js'
 
 const token = 'managed-chat-regression-token-with-32-bytes'
+const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 let directory: string
 let hosted: ReturnType<typeof prepareHostedHarness>
 let runner: DshRunner
@@ -19,7 +21,10 @@ beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'managed-chat-test-'))
     vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', directory)
-    runner = new DshRunner(loadConfig({ AGENTRUN_DIR: directory }))
+    runner = new DshRunner(loadConfig({
+        AGENTRUN_DIR: directory, DSH_AGENT_CWD: directory,
+        DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
+    }))
     vi.spyOn(runner, 'start').mockResolvedValue()
     hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
     const server = hosted.listen()
@@ -106,6 +111,33 @@ it('streams bounded text and usage and retains failure details in session histor
     expect(await frames(await request('history?page_idx=1', { session: 'other-chat' }))).toEqual([
         expect.objectContaining({ data: expect.objectContaining({ status: 'done' }) }),
     ])
+})
+
+it('streams the committed long answer when the DSH preview differs, and records the same successful history', async () => {
+    const output = 'Answer ' + '界😀'.repeat(1500)
+    const live = await frames(await request('completions', { body: { query: 'long-correction' } }))
+    const deltas = live.filter(frame => frame.event === 'chat.delta').map(frame => frame.data.content as string)
+    expect(deltas.length).toBeGreaterThan(1)
+    expect(deltas.every(text => text.length <= 2048 && !/[\uD800-\uDBFF]$/u.test(text))).toBe(true)
+    expect(deltas.join('')).toBe(output)
+    expect(live.some(frame => frame.event === 'chat.error')).toBe(false)
+    expect(live.at(-1)).toMatchObject({ event: 'chat.final', data: { is_complete: true } })
+
+    const history = await frames(await request('history?page_idx=1'))
+    expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(output)
+})
+
+it('fills a gap in the committed stream from the final turn result', async () => {
+    const turn = mockTurn()
+    turn.events.push({ type: 'text_delta', channel: 'message', delta: 'First ', offset: 0, messageId: 'm1', token: false })
+    turn.events.push({ type: 'text_delta', channel: 'message', delta: 'last', offset: 13, messageId: 'm1', token: false })
+    turn.finish('First middle last')
+
+    const live = await frames(await request('completions', { body: { query: 'recover missing chunk' } }))
+    expect(live.filter(frame => frame.event === 'chat.delta').map(frame => frame.data.content)).toEqual([
+        'First ', 'middle last',
+    ])
+    expect(live.at(-1)?.event).toBe('chat.final')
 })
 
 it('keeps a question pending after invalid answers and consumes a valid answer once', async () => {

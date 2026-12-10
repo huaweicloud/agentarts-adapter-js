@@ -1,5 +1,4 @@
-import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative } from 'node:path'
+import { join } from 'node:path'
 import { FileProtocolStorage, ProtocolHttpError, type AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentHistoryMessage, ManagedAgentToolName } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { mountManagedChatHttp, type ManagedChatCallbackEvent, type ManagedChatContext } from '@huaweicloud/agentarts-protocol-managed-chat'
@@ -24,7 +23,7 @@ type ActiveTurn = {
     executionDone: Promise<void>
     startedAt: number
     messageIndex: number
-    text: string
+    sent: { message: number; thought: number }
     pending?: PendingQuestion
     motion?: AbortController
     termination?: { intent: 'cancel' | 'supplement'; decision: Promise<TurnInterruptResult> }
@@ -46,19 +45,6 @@ const TOOL_NAMES = new Map<string, ManagedAgentToolName>([
 function protocolError(error: unknown): never {
     if (error instanceof RuntimeError) throw new ProtocolHttpError(error.statusCode, error.code, error.message)
     throw error
-}
-
-async function projectDir(root: string, requested?: string): Promise<string | undefined> {
-    if (!requested) return undefined
-    const [workspace, candidate] = await Promise.all([realpath(root), realpath(requested)]).catch(() => {
-        throw new ProtocolHttpError(400, 'INVALID_PROJECT_DIR', 'Workspace directory does not exist')
-    })
-    const fromRoot = relative(workspace, candidate)
-    if (fromRoot === '..' || fromRoot.startsWith('../') || fromRoot.startsWith('..\\') ||
-        isAbsolute(fromRoot) || !(await stat(candidate)).isDirectory()) {
-        throw new ProtocolHttpError(400, 'INVALID_PROJECT_DIR', 'Project directory is outside the configured workspace')
-    }
-    return candidate
 }
 
 function* chunks(text: string) {
@@ -92,10 +78,13 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         for await (const event of state.turn.events) {
             if (event.type === 'invocation_paused') {
                 yield { event: 'chat.invocation_paused', data: { ...correlation, awaiting_user_input: true } }
-            } else if (event.type === 'text_delta' && event.channel !== 'user') {
-                if (event.channel === 'message') state.text += event.delta
-                for (const content of chunks(event.delta)) {
-                    yield { event: event.channel === 'message' ? 'chat.delta' : 'chat.reasoning', data: { ...correlation, content } }
+            } else if (event.type === 'text_delta' && !event.token && event.channel !== 'user') {
+                const { channel, delta, offset } = event
+                // If the queue omitted a chunk, the final result will supply the remaining text.
+                if (offset !== undefined && offset !== state.sent[channel]) continue
+                state.sent[channel] += delta.length
+                for (const content of chunks(delta)) {
+                    yield { event: channel === 'message' ? 'chat.delta' : 'chat.reasoning', data: { ...correlation, content } }
                 }
             } else if (event.type === 'permission_request' || event.type === 'managed_question') {
                 state.motion?.abort()
@@ -174,17 +163,13 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             } }
         } else if (!result.ok) {
             yield { event: 'chat.error', data: { ...correlation, error: 'DSH execution did not complete' } }
-        } else if (!result.output.startsWith(state.text) && result.output.length > 2048) {
-            yield { event: 'chat.error', data: { ...correlation, error: 'Final text correction exceeds the SSE frame limit' } }
         } else {
-            if (result.output.startsWith(state.text)) {
-                for (const content of chunks(result.output.slice(state.text.length))) {
-                    yield { event: 'chat.delta', data: { ...correlation, content } }
+            for (const [channel, text] of [['thought', result.thought], ['message', result.output]] as const) {
+                for (const content of chunks(text.slice(state.sent[channel]))) {
+                    yield { event: channel === 'message' ? 'chat.delta' : 'chat.reasoning', data: { ...correlation, content } }
                 }
-                state.text = result.output
             }
-            yield { event: 'chat.final', data: { ...correlation, is_complete: true,
-                ...(state.text !== result.output ? { content: result.output, final_mode: 'replace_turn' as const } : {}) } }
+            yield { event: 'chat.final', data: { ...correlation, is_complete: true } }
         }
     }
 
@@ -196,11 +181,10 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             active.set(key, null)
             let turn: TurnHandle | undefined
             try {
-                const cwd = await projectDir(runner.runtime.config.workspaceCwd, body.project_dir)
                 turn = await runner.runManagedTurn({ principal: ctx.principal, sessionId: ctx.sessionId,
-                    requestId: ctx.requestId, query: body.query, cwd, skills: body.skills }, ctx.signal)
+                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined, skills: body.skills }, ctx.signal)
                 const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
-                    startedAt: Date.now(), messageIndex: 0, text: '', tools: new Map(), usage: [] }
+                    startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
                 await record(key, ctx, state, { role: 'user', content: body.query })
                 active.set(key, state)
                 state.executionDone = turn.result.then(async result => {

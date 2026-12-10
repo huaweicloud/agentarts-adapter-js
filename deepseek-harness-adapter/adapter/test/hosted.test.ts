@@ -1,14 +1,15 @@
 import { on, once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AgentArtsRuntimeContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, FileProtocolStorage } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { expect, it, vi } from 'vitest'
 import WebSocketClient from 'ws'
 import { startHostedHarness } from '../src/app.js'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
+import { ManagedChatSessions, managedChatSessionKey } from '../src/managed-chat-sessions.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 it('hosts a non-DSH runner and shuts it down once with an idle websocket', async () => {
@@ -71,6 +72,58 @@ it('passes the disabled token stream setting to hosted ACP with the stream bundl
         expect(runner.runtime.ready).toBe(true)
     } finally {
         await runner.dispose()
+    }
+})
+
+it('binds Managed Chat to the physical workspace and preserves a selected subdirectory on continuation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-workspace-'))
+    const workspace = join(dir, 'workspace')
+    const alias = join(dir, 'alias')
+    const project = join(workspace, 'project')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    let runner: DshRunner | undefined
+    try {
+        await mkdir(project, { recursive: true })
+        await symlink(workspace, alias, linkType)
+        const other = join(dir, 'other')
+        const outside = join(workspace, 'outside')
+        await mkdir(other)
+        await symlink(other, outside, linkType)
+        const config = await loadHostedDshConfig({
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
+            DSH_AGENT_CWD: alias, AGENTRUN_DIR: dir,
+        })
+        const dsh = runner = new DshRunner(config)
+        const principal = { tenantId: 'tenant', subject: 'client' }
+        const signal = new AbortController().signal
+        const request = { principal, sessionId: 'root', requestId: 'first', query: 'hello' }
+        const first = await (await dsh.runManagedTurn(request, signal)).result
+        const canonical = await realpath(workspace)
+        expect(first).toMatchObject({ ok: true, cwd: canonical })
+        expect(await dsh.getManagedSession(principal, 'root')).toMatchObject({ cwd: canonical })
+
+        const continued = await dsh.runManagedTurn({ ...request, requestId: 'second', cwd: alias }, signal)
+        expect(await continued.result).toMatchObject({ ok: true, cwd: canonical, acpSessionId: first.acpSessionId })
+        await expect(dsh.runManagedTurn({ ...request, requestId: 'third', cwd: project }, signal))
+            .rejects.toMatchObject({ code: 'session_cwd_mismatch', statusCode: 409 })
+        await expect(dsh.runManagedTurn({ ...request, sessionId: 'outside', cwd: outside }, signal))
+            .rejects.toMatchObject({ statusCode: 400 })
+
+        const inProject = await (await dsh.runManagedTurn({ ...request, sessionId: 'subdir', cwd: project }, signal)).result
+        const continuedProject = await dsh.runManagedTurn({ ...request, sessionId: 'subdir', requestId: 'again' }, signal)
+        expect(await continuedProject.result).toMatchObject({
+            ok: true, cwd: await realpath(project), acpSessionId: inProject.acpSessionId,
+        })
+
+        const sessions = new ManagedChatSessions(new FileProtocolStorage(join(dir, '.agentarts-managed-chat')))
+        const previous = { ...request, sessionId: 'saved-alias', cwd: canonical }
+        await sessions.bind(managedChatSessionKey(principal, previous.sessionId), { acpSessionId: 'saved-acp', cwd: alias })
+        const resumed = await dsh.runManagedTurn(previous, signal)
+        expect(await resumed.result).toMatchObject({ ok: true, cwd: canonical, acpSessionId: 'saved-acp' })
+    } finally {
+        await runner?.dispose()
+        await rm(dir, { recursive: true, force: true })
     }
 })
 

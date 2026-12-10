@@ -196,7 +196,7 @@ export class AcpRuntime {
         try {
             const checkCancelled = () => { if (signal?.aborted) throw cancelledBeforeStart() }
             checkCancelled()
-            const { entry, reused } = await this.openSession(request, options?.sessionStore, signal)
+            const { entry, reused } = await this.openSession(request, options, signal)
             const client = await this.ensureClient()
             checkCancelled()
             if (this.sessions.get(request.sessionId) !== entry || entry.quarantined) {
@@ -227,6 +227,7 @@ export class AcpRuntime {
                 interactivePermissions,
                 controls: options?.turnControl ? this.controls : undefined,
                 skills: options?.skills,
+                committedTextOnly: options?.committedTextOnly,
                 queue,
             })
             entry.current = run
@@ -372,7 +373,8 @@ export class AcpRuntime {
         return this.clientPromise
     }
 
-    private async openSession(request: TurnRequest, store?: SessionStore, signal?: AbortSignal) {
+    private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
+        const store = options?.sessionStore
         if (store && request.acpSessionId !== undefined) {
             throw new RuntimeError('ACP session is assigned by the runtime', {
                 code: 'invalid_request', statusCode: 400,
@@ -384,9 +386,17 @@ export class AcpRuntime {
         })
         const stored = store && !existing ? await waitForSetup(store.get(request.sessionId), signal) : undefined
         const binding = existing ?? stored
-        const cwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
+        const requestedCwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
+        const resolveCwd = options?.resolveCwd
+        const cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
         if (binding && binding.cwd !== cwd) {
-            throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
+            let boundCwd = binding.cwd
+            if (resolveCwd) {
+                boundCwd = boundCwd === requestedCwd ? cwd : await waitForSetup(resolveCwd(boundCwd), signal)
+            }
+            if (boundCwd !== cwd) {
+                throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
+            }
         }
         if (existing) return { entry: existing, reused: true }
 
@@ -541,6 +551,7 @@ interface PromptRunOptions {
     interactivePermissions?: InteractivePermissions
     controls?: TurnControlClient
     skills?: readonly string[]
+    committedTextOnly?: boolean
     queue: AsyncQueue<RuntimeEvent>
 }
 
@@ -556,6 +567,7 @@ class PromptRun implements PromptRunHooks {
     private readonly interactivePermissions?: InteractivePermissions
     private readonly controls?: TurnControlClient
     private readonly skills: readonly string[]
+    private readonly committedTextOnly: boolean
     private controlReady = false
     private readonly queue: AsyncQueue<RuntimeEvent>
     private readonly text = new Map<TextChannel, TextState>()
@@ -584,6 +596,7 @@ class PromptRun implements PromptRunHooks {
         this.interactivePermissions = options.interactivePermissions
         this.controls = options.controls
         this.skills = options.skills ?? []
+        this.committedTextOnly = options.committedTextOnly ?? false
         this.queue = options.queue
         this.timeRemaining = this.request.timeoutMs ?? this.runtime.config.promptTimeoutMs
     }
@@ -663,7 +676,7 @@ class PromptRun implements PromptRunHooks {
             const output = this.finalText('message')
             const thought = this.finalText('thought')
             for (const [channel, state] of this.text) {
-                if (state.token && state.committed !== '' && state.committed !== state.text) {
+                if (!this.committedTextOnly && state.token && state.committed !== '' && state.committed !== state.text) {
                     this.emit({
                         type: 'text_correction',
                         channel,
@@ -815,8 +828,10 @@ class PromptRun implements PromptRunHooks {
                 if (state.preview?.id !== attemptId) continue
                 state.text = state.text.slice(0, state.preview.start)
                 delete state.preview
-                this.emit({ type: 'text_correction', channel, text: state.text,
-                    messageId: state.messageId, reason: 'model attempt reset' })
+                if (!this.committedTextOnly) {
+                    this.emit({ type: 'text_correction', channel, text: state.text,
+                        messageId: state.messageId, reason: 'model attempt reset' })
+                }
             }
             return
         }
@@ -851,6 +866,7 @@ class PromptRun implements PromptRunHooks {
                     state.preview = { id: attemptId, start: state.text.length }
                 }
                 state.text += text
+                if (this.committedTextOnly) return
                 this.emit({
                     type: 'text_delta',
                     channel,
@@ -861,13 +877,15 @@ class PromptRun implements PromptRunHooks {
                     token: true,
                 })
             } else {
+                const offset = state.committed.length
                 state.committed += text
-                if (!state.token) {
-                    state.text += text
+                if (!state.token) state.text += text
+                if (this.committedTextOnly || !state.token) {
                     this.emit({
                         type: 'text_delta',
                         channel,
                         delta: text,
+                        ...(this.committedTextOnly ? { offset } : {}),
                         messageId: state.messageId,
                         token: false,
                     })

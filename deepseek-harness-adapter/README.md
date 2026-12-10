@@ -77,7 +77,7 @@ node scripts/smoke-acp.mjs /absolute/path/to/dsh/lib/bin.js
 
 - pnpm workspace、TypeScript（NodeNext）、vitest、prettier。
 - 不修改 DSH 源码；通过 profile 三件套和 patch 装配。
-- 子进程使用白名单 env；记忆插件在 DSH 内召回，任务与兼容信封走 stdin。
+- 子进程使用白名单环境变量并通过 stdio JSON-RPC 接收 ACP 请求。记忆插件在 DSH 内召回。
 - agentarts-instrumentation-dsh 的可观测配置（APM/AOM）优先走环境变量：适配层侧用大写命名（`INSTRUMENTATION_ENV`，也接受插件的小写同名写法），注入 DSH 子进程时归一化为插件要求的小写键名；离线场景可用插件自带 configure 脚本写 `config.json`。
 - MCP 只支持 `streamable-http`，拒绝 SSE 和 stdio。
 
@@ -85,7 +85,7 @@ node scripts/smoke-acp.mjs /absolute/path/to/dsh/lib/bin.js
 
 `DSH_CLOUD_PERF` 接受逗号分隔的 `stream,tools,checkpoint,persistence`。例如在执行 `agentarts-adapter prepare-profile` 和 `agentarts-adapter start` 时都设为 `stream,tools,checkpoint`。未设置时使用现有 profile 组合。更改选择后重新准备 profile 再启动。
 
-- `stream` 根据 profile 选择 ACP JSON-RPC 或 Headless NDJSON。在 ACP 上接替原 token patch，`DSH_ACP_TOKEN_STREAM=0` 仍可关闭预览。[流式插件](plugins/dsh-agentarts-assistant-stream/README.md)
+- `stream` 通过 ACP JSON-RPC 传输助手预览。设置 `DSH_ACP_TOKEN_STREAM=0` 可关闭预览。[流式插件](plugins/dsh-agentarts-assistant-stream/README.md)
 - `tools` 根据模型输入模态隐藏不可用的图像工具。自定义多模态模型可在 `model_config.input_modalities` 声明 `["text", "image"]`。[任务优化插件](plugins/dsh-agentarts-task-optimizer/README.md)
 - `checkpoint` 合并只读工具的检查点。有待持久化事件时，模型请求和写类工具仍要在派发前完成刷盘。[检查点插件](plugins/dsh-agentarts-session-checkpoint-policy/README.md)
 - `persistence` 使用相同的 `AGENTRUN_DIR/sessions` 路径和 Zstd 格式，优化 Linux 上新建普通会话的写入。[持久化插件](plugins/dsh-agentarts-session-persistence-jsonl/README.md)
