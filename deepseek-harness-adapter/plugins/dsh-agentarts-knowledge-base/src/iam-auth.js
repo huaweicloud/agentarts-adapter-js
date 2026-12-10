@@ -77,21 +77,25 @@ async function loadCredentialModule() {
  * @param {object} [options]
  * @param {() => Promise<{ak?: string, sk?: string}>} [options.credentialFactory] - credential source; defaults to the SDK credential chain
  * @param {typeof loadCredentialModule} [options.loadCredentialModule] - module loader, for tests
+ * @param {AbortSignal} [options.signal] - cancellation to check before starting the lookup
  * @param {{warn: (message: string) => void}} [options.log] - receives the detail when the SDK cannot be loaded
  * @returns {Promise<object>} the SDK credentials, accepted as they are by the SDK signer
  * @throws {IamAuthError} when no credentials are available or the SDK cannot be loaded
  */
 export async function resolveCredentials(options = {}) {
-  const credentialFactory = options.credentialFactory
+  const { credentialFactory, signal } = options
   const loadModule = options.loadCredentialModule ?? loadCredentialModule
+  signal?.throwIfAborted()
   let credentials
   try {
-    credentials = credentialFactory === undefined
-      ? await (await loadModule()).createCredential()
-      : await credentialFactory()
+    const createCredential = credentialFactory ?? (await loadModule()).createCredential
+    signal?.throwIfAborted()
+    credentials = await createCredential()
   } catch (cause) {
+    signal?.throwIfAborted()
     throw sdkFailure(cause, options.log)
   }
+  signal?.throwIfAborted()
   if (!credentials?.ak || !credentials?.sk) {
     throw new IamAuthError(credentialsMissing(''))
   }
@@ -147,16 +151,20 @@ export class IamAuth {
    * @param {string} request.url - absolute request URL
    * @param {Record<string, string>} [request.headers] - the caller's headers
    * @param {string} [request.body] - the exact request body text that is sent
+   * @param {AbortSignal} [signal] - cancellation for the credential and signing steps
    * @returns {Promise<Record<string, string>>} the headers to send
    * @throws {IamAuthError} when no credentials are available or the SDK cannot be loaded
    */
-  async authorize(request) {
+  async authorize(request, signal) {
     const credentials = await resolveCredentials({
       credentialFactory: this.#credentialFactory,
       loadCredentialModule: this.#loadCredentialModule,
       log: this.#log,
+      signal,
     })
+    signal?.throwIfAborted()
     const { signRequest } = await loadSigner(this.#loadSigner, this.#log)
+    signal?.throwIfAborted()
     // The SDK signer takes the credentials the chain returned as they are: it
     // reads the key pair through getAk()/getSk() and the token from `securityToken`.
     return await signRequest(

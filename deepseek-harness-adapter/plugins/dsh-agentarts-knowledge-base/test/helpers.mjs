@@ -18,6 +18,7 @@ import { createServer } from 'node:http'
  * @param {string} [options.rawBody] - Raw response body string; when set, `body` is ignored.
  * @param {string} [options.contentType='application/json'] - Response content-type header.
  * @param {number} [options.delayMs] - Response delay in milliseconds.
+ * @param {number} [options.bodyDelayMs] - Delay after flushing headers before sending the response body.
  * @returns {Promise<{url: string, requests: Array<{method: string, url: string, authorization: string, contentType: string, body: unknown}>, close: () => Promise<void>}>}
  */
 export async function startStub(options = {}) {
@@ -57,7 +58,13 @@ export async function startStub(options = {}) {
           responseBody = '{}'
         }
         res.writeHead(status, { 'content-type': contentType, ...options.headers })
-        res.end(responseBody)
+        if (options.bodyDelayMs === undefined) {
+          res.end(responseBody)
+        } else {
+          res.flushHeaders()
+          const timer = setTimeout(() => res.end(responseBody), options.bodyDelayMs)
+          res.once('close', () => clearTimeout(timer))
+        }
       }
 
       if (delayMs) {

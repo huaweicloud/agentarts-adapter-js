@@ -8,6 +8,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 import { KnowledgeBaseGateway, GatewayError } from '../src/gateway.js'
 import { IamAuthError } from '../src/iam-auth.js'
 import { startStub, createFakeAuth } from './helpers.mjs'
@@ -391,6 +392,44 @@ test('a caller may cancel with a reason that is not an AbortError', async () => 
   }
 })
 
+for (const status of [200, 503]) {
+  test(`cancellation while reading an HTTP ${status} response keeps the caller's reason`, async (t) => {
+    const stub = await startStub({ status, bodyDelayMs: 2000 })
+    const controller = new AbortController()
+    const reason = new Error('stopped while reading the response')
+    const readJson = Response.prototype.json
+    t.mock.method(Response.prototype, 'json', function () {
+      const pending = readJson.call(this)
+      controller.abort(reason)
+      return pending
+    })
+    try {
+      const gateway = makeGateway(stub.url)
+      await assert.rejects(
+        () => gateway.search('q', { signal: controller.signal }),
+        (error) => error === reason,
+      )
+    } finally {
+      await stub.close()
+    }
+  })
+
+  test(`a deadline while reading an HTTP ${status} response is reported as a timeout`, async (t) => {
+    const stub = await startStub({ status, bodyDelayMs: 2000 })
+    const readJson = t.mock.method(Response.prototype, 'json')
+    try {
+      const gateway = makeGateway(stub.url, { timeoutMs: 500 })
+      await assert.rejects(
+        () => gateway.search('q'),
+        (error) => error instanceof GatewayError && error.code === 'timeout',
+      )
+      assert.equal(readJson.mock.callCount(), 1)
+    } finally {
+      await stub.close()
+    }
+  })
+}
+
 test('a successful response that is not JSON fails', async () => {
   const stub = await startStub({
     status: 200,
@@ -417,6 +456,18 @@ function hangingSigner() {
   return { authorize: () => new Promise(() => {}) }
 }
 
+test('a pre-cancelled search does not start signing', async (t) => {
+  const auth = { authorize: t.mock.fn(async () => ({})) }
+  const gw = makeGateway('http://127.0.0.1:1', {}, {}, auth)
+  const reason = new Error('stopped by the user')
+
+  await assert.rejects(
+    () => gw.search('q', { signal: AbortSignal.abort(reason) }),
+    (error) => error === reason,
+  )
+  assert.equal(auth.authorize.mock.callCount(), 0)
+})
+
 test('a caller cancellation while signing ends the call with the caller\'s reason', async () => {
   const gw = makeGateway('http://127.0.0.1:1', {}, {}, hangingSigner())
   const controller = new AbortController()
@@ -425,17 +476,24 @@ test('a caller cancellation while signing ends the call with the caller\'s reaso
   await assert.rejects(() => pending, (err) => err === controller.signal.reason)
 })
 
-test('a signing failure after the caller cancelled is reported as the cancellation', async () => {
+test('a late signing rejection is handled when cancellation occurs as signing starts', async () => {
+  const controller = new AbortController()
+  const reason = new Error('stopped by the user')
+  let rejectSigning
   const auth = {
     authorize: () => new Promise((_resolve, reject) => {
-      setTimeout(() => reject(new IamAuthError('no credentials')), 30)
+      rejectSigning = reject
+      controller.abort(reason)
     }),
   }
   const gw = makeGateway('http://127.0.0.1:1', {}, {}, auth)
-  const controller = new AbortController()
-  const pending = gw.search('q', { signal: controller.signal })
-  controller.abort(new Error('stopped by the user'))
-  await assert.rejects(() => pending, (err) => err === controller.signal.reason)
+  await assert.rejects(
+    () => gw.search('q', { signal: controller.signal }),
+    (error) => error === reason,
+  )
+  rejectSigning(new IamAuthError('no credentials'))
+  // Let Node report any unhandled rejection before the test exits.
+  await setImmediate()
 })
 
 test('the deadline while signing is reported as a timeout', async () => {

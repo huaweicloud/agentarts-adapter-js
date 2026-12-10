@@ -59,6 +59,24 @@ test('credentials are resolved through the SDK credential chain', async () => {
   assert.equal(credentials, CREDENTIALS)
 })
 
+test('cancelling while the SDK loads skips the credential chain', async (t) => {
+  const controller = new AbortController()
+  const reason = new Error('stopped by the user')
+  const createCredential = t.mock.fn(async () => CREDENTIALS)
+  let finishLoading
+  const auth = new IamAuth({
+    loadCredentialModule: () => new Promise((resolve) => { finishLoading = resolve }),
+    loadSigner: async () => ({ signRequest: async (_method, _url, headers) => headers }),
+  })
+
+  const pending = auth.authorize(REQUEST, controller.signal)
+  controller.abort(reason)
+  finishLoading({ createCredential })
+
+  await assert.rejects(pending, (error) => error === reason)
+  assert.equal(createCredential.mock.callCount(), 0)
+})
+
 test('credentials are resolved again for every request', async () => {
   const source = createCredentialFactory()
   const auth = new IamAuth({

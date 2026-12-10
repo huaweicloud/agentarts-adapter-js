@@ -94,21 +94,21 @@ function stringList(value) {
 /**
  * The error to throw when a failed call was aborted.
  *
- * A caller may cancel with any reason, so its cancellation is recognized by
- * identity and returned unchanged; only the plugin's own deadline becomes a
- * `timeout` failure.
+ * The combined signal preserves the first abort reason even if a fetch or
+ * body reader rejects with a different error.
  *
- * @param {unknown} error - the failure the call threw
- * @param {AbortSignal|undefined} caller - the caller's cancellation signal
+ * @param {AbortSignal} signal - the combined cancellation signal
  * @param {AbortSignal} deadline - the plugin's own deadline
  * @param {string} label - the call's label, for the timeout message
  * @param {number} timeoutMs - the deadline in milliseconds
- * @returns {Error|undefined} the error to throw, or `undefined` when the failure is neither
+ * @returns {unknown} the reason to throw, or `undefined` if the call was not aborted
  */
-function abortFailure(error, caller, deadline, label, timeoutMs) {
-  if (caller !== undefined && error === caller.reason) return /** @type {Error} */ (error)
-  if (deadline.aborted) return new GatewayError('timeout', `${label} exceeded ${timeoutMs}ms`)
-  return undefined
+function abortFailure(signal, deadline, label, timeoutMs) {
+  if (!signal.aborted) return undefined
+  if (deadline.aborted && signal.reason === deadline.reason) {
+    return new GatewayError('timeout', `${label} exceeded ${timeoutMs}ms`)
+  }
+  return signal.reason
 }
 
 /**
@@ -120,10 +120,12 @@ function abortFailure(error, caller, deadline, label, timeoutMs) {
  * @returns {Promise<any>} the work's result
  */
 function untilAborted(work, signal) {
-  if (signal.aborted) return Promise.reject(signal.reason)
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    // Signing can trigger cancellation before this wait is installed. Observe
+    // the promise in that case too, since the SDK may reject later.
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
   })
 }
@@ -233,16 +235,17 @@ export class KnowledgeBaseGateway {
 
     let headers
     try {
-      // Signing resolves credentials from the SDK credential chain, which
-      // cannot be cancelled; the wait for it ends with the call.
+      signal.throwIfAborted()
+      // An SDK lookup already in progress cannot be cancelled, but the wait
+      // for it ends with the call.
       headers = await untilAborted(this.#auth.authorize({
         method,
         url,
         headers: { 'content-type': 'application/json' },
         body,
-      }), signal)
+      }, signal), signal)
     } catch (error) {
-      const aborted = abortFailure(error, options.signal, timeout, options.label, timeoutMs)
+      const aborted = abortFailure(signal, timeout, options.label, timeoutMs)
       if (aborted !== undefined) throw aborted
       if (error instanceof IamAuthError) throw new GatewayError('auth', error.message)
       throw error
@@ -254,7 +257,7 @@ export class KnowledgeBaseGateway {
       // forward the signed request to another host.
       response = await fetch(url, { method, headers, body, signal, redirect: 'error' })
     } catch (error) {
-      const aborted = abortFailure(error, options.signal, timeout, options.label, timeoutMs)
+      const aborted = abortFailure(signal, timeout, options.label, timeoutMs)
       if (aborted !== undefined) throw aborted
       if (refusedRedirect(error)) {
         throw new GatewayError('http', `${options.label} failed: unexpected redirect`)
@@ -275,6 +278,8 @@ export class KnowledgeBaseGateway {
           authorization = payload.coded_authorization_message
         }
       } catch {
+        const aborted = abortFailure(signal, timeout, options.label, timeoutMs)
+        if (aborted !== undefined) throw aborted
         // A non-JSON error body keeps the HTTP status message.
       }
       const detail = authorization === '' ? message : `${message} (${authorization})`
@@ -289,6 +294,8 @@ export class KnowledgeBaseGateway {
     try {
       return await response.json()
     } catch (error) {
+      const aborted = abortFailure(signal, timeout, options.label, timeoutMs)
+      if (aborted !== undefined) throw aborted
       throw new GatewayError('protocol', `${options.label} returned unparseable JSON: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
