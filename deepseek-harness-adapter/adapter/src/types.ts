@@ -66,7 +66,7 @@ export interface MemorySettings {
  * knowledge base in the request path, `name` is the label the model sees,
  * `auth_type` selects the authentication shape and `endpoint` is the regional
  * control-plane address. `search_config` carries the per-knowledge-base search
- * defaults the platform fills in.
+ * defaults the platform fills in. The list carries no delegation information.
  */
 export interface KnowledgeBaseConfig {
   readonly id: string;
@@ -79,19 +79,16 @@ export interface KnowledgeBaseConfig {
     readonly minScore: number;
     readonly rerank: boolean;
   };
-  /** Credential provider the platform delegates the knowledge base access to. */
-  readonly credentialProviderName?: string;
-  /** IAM agency session to assume, when the platform names one. */
-  readonly agencySessionName?: string;
 }
 
 /**
- * The IAM delegation the knowledge bases are reached through.
+ * The IAM delegation the deployment's AgentArts access is reached through.
  *
- * A deployment delegates one credential to all of its knowledge bases, so the
- * provider and the agency session always belong to the same knowledge base.
+ * The platform's metadata carries no delegation information: the deployment
+ * names the delegation in the environment, and every component that needs
+ * delegated credentials uses this one delegation.
  */
-export interface KnowledgeBaseDelegation {
+export interface IamDelegation {
   readonly providerName: string;
   readonly agencySessionName?: string;
 }
@@ -118,8 +115,8 @@ export interface AdapterConfig {
   readonly mcps: readonly McpUpstream[];
   readonly memory?: MemorySettings;
   readonly knowledgeBases: readonly KnowledgeBaseConfig[];
-  /** The IAM delegation the knowledge bases are reached through, if any. */
-  readonly knowledgeBaseDelegation?: KnowledgeBaseDelegation;
+  /** The IAM delegation the deployment's AgentArts access uses, if any. */
+  readonly iamDelegation?: IamDelegation;
   readonly dsh: DshSettings;
 }
 

@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 
 import { buildChildEnv, loadAdapterConfig, redactEnv } from '../src/config.js';
-import { needsDeploymentCredentials } from '../src/credential.js';
 import { materializeProfile } from '../src/patch.js';
 import type { InvocationRequest } from '../src/types.js';
 
@@ -243,8 +242,8 @@ describe('child env injection', () => {
   it('reads the knowledge base delegation parameters from the environment', () => {
     const config = loadAdapterConfig({
       env: {
-        AGENTRUN_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER: 'kb-provider',
-        AGENTRUN_KNOWLEDGE_BASE_AGENCY_SESSION: 'agency-1',
+        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'kb-provider',
+        AGENTRUN_IAM_AGENCY_SESSION: 'agency-1',
       },
       argv: {
         metadata: JSON.stringify({
@@ -255,74 +254,61 @@ describe('child env injection', () => {
         }),
       },
     });
-    expect(config.knowledgeBases[0].credentialProviderName).toBe('kb-provider');
-    expect(config.knowledgeBases[0].agencySessionName).toBe('agency-1');
-  });
-  it('prefers the knowledge base entry delegation parameters over the environment', () => {
-    const config = loadAdapterConfig({
-      env: { AGENTRUN_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER: 'env-provider' },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1', credential_provider_name: 'entry-provider' }],
-          },
-        }),
-      },
-    });
-    expect(config.knowledgeBases[0].credentialProviderName).toBe('entry-provider');
-  });
-  it('binds the provider and the agency session to the same knowledge base', () => {
-    const config = loadAdapterConfig({
-      env: {},
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{
-              id: 'kb-1',
-              credential_provider_name: 'provider-1',
-              agency_session_name: 'agency-1',
-            }],
-          },
-        }),
-      },
-    });
-    expect(config.knowledgeBaseDelegation).toEqual({
-      providerName: 'provider-1',
+    expect(config.iamDelegation).toEqual({
+      providerName: 'kb-provider',
       agencySessionName: 'agency-1',
     });
   });
-  it('reports knowledge bases that declare different delegations', () => {
-    expect(() => loadAdapterConfig({
+  it('takes the delegation from the environment, not from the knowledge base list', () => {
+    const config = loadAdapterConfig({
+      env: {
+        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'env-provider',
+        AGENTRUN_IAM_AGENCY_SESSION: 'env-session',
+      },
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: [{ id: 'kb-1' }],
+          },
+        }),
+      },
+    });
+    expect(config.iamDelegation).toEqual({
+      providerName: 'env-provider',
+      agencySessionName: 'env-session',
+    });
+    // The knowledge base list carries no delegation information.
+    expect(config.knowledgeBases[0]).not.toHaveProperty('credentialProviderName');
+    expect(config.knowledgeBases[0]).not.toHaveProperty('agencySessionName');
+  });
+  it('resolves the delegation without an agency session when the deployment names none', () => {
+    const config = loadAdapterConfig({
+      env: { AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'env-provider' },
+      argv: {
+        metadata: JSON.stringify({
+          agent_metadata: {
+            model_config: { name: 'm', api_key: 'inline' },
+            knowledge_config: [{ id: 'kb-1' }],
+          },
+        }),
+      },
+    });
+    expect(config.iamDelegation).toEqual({ providerName: 'env-provider' });
+  });
+  it('resolves no delegation when the deployment names no credential provider', () => {
+    const config = loadAdapterConfig({
       env: {},
       argv: {
         metadata: JSON.stringify({
           agent_metadata: {
             model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [
-              { id: 'kb-1', credential_provider_name: 'provider-1' },
-              { id: 'kb-2', credential_provider_name: 'provider-2' },
-            ],
-          },
-        }),
-      },
-    })).toThrow(/different IAM delegations/);
-  });
-  it('resolves no delegation when the knowledge base plugin is switched off', () => {
-    const config = loadAdapterConfig({
-      env: { DSH_KNOWLEDGE_BASE_ENABLED: 'false' },
-      argv: {
-        metadata: JSON.stringify({
-          agent_metadata: {
-            model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{ id: 'kb-1', credential_provider_name: 'kb-provider' }],
+            knowledge_config: [{ id: 'kb-1' }],
           },
         }),
       },
     });
-    expect(config.knowledgeBaseDelegation).toBeUndefined();
-    expect(needsDeploymentCredentials(config)).toBe(false);
+    expect(config.iamDelegation).toBeUndefined();
   });
   it('publishes the knowledge base delegation to the child without any credential', () => {
     const { config } = fixture();
@@ -336,23 +322,22 @@ describe('child env injection', () => {
   });
   it('forwards the credential provider and the agency session of the delegation', () => {
     const config = loadAdapterConfig({
-      env: {},
+      env: {
+        AGENTRUN_IAM_CREDENTIAL_PROVIDER: 'kb-provider',
+        AGENTRUN_IAM_AGENCY_SESSION: 'agency-1',
+      },
       argv: {
         metadata: JSON.stringify({
           agent_metadata: {
             model_config: { name: 'm', api_key: 'inline' },
-            knowledge_config: [{
-              id: 'kb-1',
-              credential_provider_name: 'kb-provider',
-              agency_session_name: 'agency-1',
-            }],
+            knowledge_config: [{ id: 'kb-1' }],
           },
         }),
       },
     });
     const env = buildChildEnv(config, {}, { mcpHeaders: {} });
-    expect(env['DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER']).toBe('kb-provider');
-    expect(env['DSH_KNOWLEDGE_BASE_AGENCY_SESSION']).toBe('agency-1');
+    expect(env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER']).toBe('kb-provider');
+    expect(env['DSH_AGENTARTS_IAM_AGENCY_SESSION']).toBe('agency-1');
   });
 });
 

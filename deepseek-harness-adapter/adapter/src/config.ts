@@ -22,8 +22,8 @@ import { parse } from 'yaml';
 import type {
   AdapterConfig,
   ConfigArgvOverrides,
+  IamDelegation,
   KnowledgeBaseConfig,
-  KnowledgeBaseDelegation,
   McpUpstream,
   MemorySettings,
   ModelProtocol,
@@ -266,14 +266,10 @@ function normalizeMemory(metadata: UnknownRecord): MemorySettings | undefined {
  *
  * `agent_metadata.knowledge_config` is a list; each entry names the knowledge
  * base, its regional control-plane endpoint and the search defaults the
- * platform fills in for the deployment. The delegation parameters
- * (`credential_provider_name`, `agency_session_name`) are optional: the
- * platform does not send them today, so the environment can supply them.
+ * platform fills in for the deployment. The list carries no delegation
+ * information: the IAM delegation comes from the deployment environment.
  */
-function normalizeKnowledgeBases(
-  metadata: UnknownRecord,
-  env: NodeJS.ProcessEnv,
-): KnowledgeBaseConfig[] {
+function normalizeKnowledgeBases(metadata: UnknownRecord): KnowledgeBaseConfig[] {
   const raw = metadata['knowledge_config'];
   if (!Array.isArray(raw)) return [];
   const knowledgeBases: KnowledgeBaseConfig[] = [];
@@ -282,12 +278,6 @@ function normalizeKnowledgeBases(
     const id = optionalString(entry, 'id', 'agent_metadata.knowledge_config');
     if (!id) continue;
     const search = isRecord(entry['search_config']) ? entry['search_config'] : {};
-    const credentialProviderName =
-      optionalString(entry, 'credential_provider_name', 'agent_metadata.knowledge_config') ??
-      env[ADAPTER_ENV.knowledgeBaseCredentialProvider];
-    const agencySessionName =
-      optionalString(entry, 'agency_session_name', 'agent_metadata.knowledge_config') ??
-      env[ADAPTER_ENV.knowledgeBaseAgencySession];
     knowledgeBases.push({
       id,
       name: optionalString(entry, 'name', 'agent_metadata.knowledge_config') ?? id,
@@ -298,65 +288,31 @@ function normalizeKnowledgeBases(
         minScore: numberOr(search['min_score'], 0.5, { min: 0, max: 1 }),
         rerank: search['rerank'] === true,
       },
-      ...(credentialProviderName ? { credentialProviderName } : {}),
-      ...(agencySessionName ? { agencySessionName } : {}),
     });
   }
   return knowledgeBases;
 }
 
 /**
- * Resolve the IAM delegation the knowledge bases are reached through.
+ * Resolve the IAM delegation the deployment's AgentArts access uses.
  *
- * The provider and the agency session always come from the same knowledge
- * base: a deployment delegates one credential to all of its knowledge bases, so
- * entries that disagree are a configuration error rather than something to
- * merge.
+ * The platform's metadata carries no delegation information, so the deployment
+ * names it in the environment: one credential provider and, optionally, the
+ * agency session to assume. The pair belongs together — a session is only
+ * meaningful for the provider it was created for.
  */
-function resolveKnowledgeBaseDelegation(
-  knowledgeBases: readonly KnowledgeBaseConfig[],
-  env: NodeJS.ProcessEnv,
-): KnowledgeBaseDelegation | undefined {
-  // The knowledge base plugin's master switch. A deployment that turned the
-  // plugin off needs no delegation, so no credential is resolved for it.
-  if (!knowledgeBasesEnabled(env)) return undefined;
-
-  const declarations = knowledgeBases
-    .map(knowledgeBase => ({
-      id: knowledgeBase.id,
-      providerName: knowledgeBase.credentialProviderName
-        ?? env[ADAPTER_ENV.knowledgeBaseCredentialProvider],
-      agencySessionName: knowledgeBase.credentialProviderName !== undefined
-        ? knowledgeBase.agencySessionName
-        : knowledgeBase.agencySessionName ?? env[ADAPTER_ENV.knowledgeBaseAgencySession],
-    }))
-    .filter(declaration => declaration.providerName !== undefined);
-  if (declarations.length === 0) return undefined;
-
-  const first = declarations[0]!;
-  const conflict = declarations.find(declaration =>
-    declaration.providerName !== first.providerName
-    || declaration.agencySessionName !== first.agencySessionName);
-  if (conflict !== undefined) {
-    throw new Error(
-      'agent_metadata.knowledge_config: knowledge bases '
-      + `"${first.id}" and "${conflict.id}" declare different IAM delegations; `
-      + 'one deployment delegates one credential to all of its knowledge bases',
-    );
-  }
+function resolveIamDelegation(env: NodeJS.ProcessEnv): IamDelegation | undefined {
+  const providerName = env[ADAPTER_ENV.iamCredentialProvider];
+  if (providerName === undefined || providerName.trim() === '') return undefined;
+  const agencySessionName = env[ADAPTER_ENV.iamAgencySession];
   return {
-    providerName: first.providerName!,
-    ...(first.agencySessionName === undefined ? {} : { agencySessionName: first.agencySessionName }),
+    providerName: providerName.trim(),
+    ...(agencySessionName === undefined || agencySessionName.trim() === ''
+      ? {}
+      : { agencySessionName: agencySessionName.trim() }),
   };
 }
 
-/** Whether the knowledge base plugin is switched on for this deployment. */
-function knowledgeBasesEnabled(env: NodeJS.ProcessEnv): boolean {
-  const raw = env['DSH_KNOWLEDGE_BASE_ENABLED'];
-  if (typeof raw !== 'string') return true;
-  const value = raw.trim().toLowerCase();
-  return value !== 'false' && value !== '0';
-}
 
 function parseStringArray(value: string | undefined, key: string): readonly string[] {
   if (!value) return [];
@@ -434,8 +390,8 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new Error('timeoutMs: expected a positive integer');
 
-  const knowledgeBases = normalizeKnowledgeBases(metadata, env);
-  const knowledgeBaseDelegation = resolveKnowledgeBaseDelegation(knowledgeBases, env);
+  const knowledgeBases = normalizeKnowledgeBases(metadata);
+  const iamDelegation = resolveIamDelegation(env);
 
   return {
     metadata,
@@ -454,7 +410,7 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
     mcps: normalizeMcpGateway(metadata),
     memory: normalizeMemory(metadata),
     knowledgeBases,
-    ...(knowledgeBaseDelegation === undefined ? {} : { knowledgeBaseDelegation }),
+    ...(iamDelegation === undefined ? {} : { iamDelegation }),
     dsh: {
       command: argv.dshCommand ?? env[ADAPTER_ENV.dshCommand] ?? 'dsh',
       args: argv.dshArgs ?? parseStringArray(env[ADAPTER_ENV.dshArgs], ADAPTER_ENV.dshArgs),
@@ -527,7 +483,7 @@ export function buildChildEnv(
   }
   if (config.model.baseUrl !== undefined) env[MODEL_ENV.baseUrl] = config.model.baseUrl;
   // The AgentArts platform key is resolved independently of whether the memory
-  // plugin is configured: it is also the knowledge base token fallback.
+  // plugin is configured.
   const memoryApiKey =
     credentials?.memoryApiKey ??
     config.memory?.apiKey ??
@@ -546,23 +502,22 @@ export function buildChildEnv(
       parentEnv['OS_REGION_NAME'] ??
       'cn-southwest-2';
   }
-  // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发。字段与
-  // agent_metadata.knowledge_config 一致，由插件解析，平台格式是唯一事实来源。
-  // 部署侧显式导出的 DSH_KNOWLEDGE_BASE_CONFIG 优先。
+  // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发，由插件按
+  // agent_metadata.knowledge_config 的格式解析；部署侧导出的同名变量优先。
   const knowledgeConfig = config.metadata['knowledge_config'];
   if (Array.isArray(knowledgeConfig) && knowledgeConfig.length > 0 && env['DSH_KNOWLEDGE_BASE_CONFIG'] === undefined) {
     env['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeConfig);
   }
-  // IAM 委托：只把委托信息交给插件，凭据由插件自己向 identity 服务换取，
-  // 适配器不持有也不落盘任何委托凭据。
-  const delegation = config.knowledgeBaseDelegation;
+  // The IAM delegation is a deployment-level capability: the delegated credential
+  // is never handed over, every component exchanges the delegation itself.
+  const delegation = config.iamDelegation;
   if (delegation !== undefined) {
-    if (env['DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER'] === undefined) {
-      env['DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER'] = delegation.providerName;
+    if (env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER'] === undefined) {
+      env['DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER'] = delegation.providerName;
     }
     if (delegation.agencySessionName !== undefined
-      && env['DSH_KNOWLEDGE_BASE_AGENCY_SESSION'] === undefined) {
-      env['DSH_KNOWLEDGE_BASE_AGENCY_SESSION'] = delegation.agencySessionName;
+      && env['DSH_AGENTARTS_IAM_AGENCY_SESSION'] === undefined) {
+      env['DSH_AGENTARTS_IAM_AGENCY_SESSION'] = delegation.agencySessionName;
     }
   }
   // dsh-skill-obs reads agent_metadata (skills/skills_config/user_bucket) and OBS signing credentials.

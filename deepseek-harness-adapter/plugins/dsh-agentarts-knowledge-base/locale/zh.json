@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "知识库检索",
-    "description": "按平台下发的知识库清单注册 knowledge_query 工具，模型按需检索华为云 AgentArts 知识库。支持自然语言查询、相似度过滤、重排序。平台清单经 DSH_KNOWLEDGE_BASE_CONFIG 下发；本地运行可在 $DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json 里写同样的结构。关闭本插件即停止所有知识库请求，不影响 DSH 会话。",
+    "description": "注册一个 knowledge_query 工具，模型按 knowledge_base 参数选择平台下发的知识库并检索。支持自然语言查询、相似度过滤、重排序。平台清单经 DSH_KNOWLEDGE_BASE_CONFIG 下发，IAM 委托由部署侧用 AGENTRUN_IAM_* 配置。关闭本插件即停止所有知识库请求，不影响 DSH 会话。",
     "detail": "docs/DETAIL.md"
   }
 }

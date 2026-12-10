@@ -195,11 +195,23 @@ test('checkReady returns error when a knowledge base has no endpoint', () => {
   assert.match(result.reason, /endpoint/)
 })
 
+test('checkReady returns error when a knowledge base uses another auth type', () => {
+  const config = resolveConfig(undefined, {
+    DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([
+      { ...PLATFORM_ENTRY, auth_type: 'API_KEY' },
+    ]),
+  })
+
+  const result = checkReady(config, AUTH)
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /auth type/)
+})
+
 test('checkReady returns error when the IAM delegation is missing', () => {
   const config = resolveConfig(undefined, { DSH_KNOWLEDGE_BASE_CONFIG: JSON.stringify([PLATFORM_ENTRY]) })
 
   const result = checkReady(config, NO_AUTH)
   assert.equal(result.ok, false)
   assert.match(result.reason, /IAM delegation/)
-  assert.match(result.reason, /DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN/)
+  assert.match(result.reason, /DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN/)
 })

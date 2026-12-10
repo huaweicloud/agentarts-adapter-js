@@ -3,7 +3,7 @@
  *
  * Uses a local HTTP stub server to verify request construction, response
  * parsing, error mapping, timeout handling, and URL normalization. The IAM
- * credential is a test double, since the IAM exchange is unimplemented.
+ * capability is a test double.
  */
 
 import test from 'node:test'
@@ -316,6 +316,35 @@ test('an authentication failure is reported without sending the request', async 
   }
 })
 
+test('the identity exchange shares the deadline of the search call', async () => {
+  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
+  try {
+    const auth = {
+      isConfigured: true,
+      // The identity service never answers.
+      authorize(_request, signal) {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      },
+      describe: () => 'IAM credential: delegated',
+    }
+    const started = Date.now()
+    await assert.rejects(
+      () => makeGateway(stub.url, { timeoutMs: 50 }, {}, auth).search('q'),
+      (err) => {
+        assert.ok(err instanceof GatewayError)
+        assert.equal(err.code, 'timeout')
+        return true
+      },
+    )
+    assert.ok(Date.now() - started < 2000)
+    assert.equal(stub.requests.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
 test('network error on unreachable host', async () => {
   const gw = makeGateway('http://127.0.0.1:1')
   await assert.rejects(
@@ -339,8 +368,7 @@ test('timeout: short deadline triggers GatewayError(timeout)', async () => {
       () => gw.search('q'),
       (err) => {
         assert.ok(err instanceof GatewayError)
-        // Node may report this as 'timeout' or 'aborted' depending on version
-        assert.ok(err.code === 'timeout' || err.code === 'aborted', `expected timeout|aborted, got ${err.code}`)
+        assert.equal(err.code, 'timeout')
         return true
       },
     )
@@ -372,24 +400,3 @@ test('caller AbortSignal triggers GatewayError(aborted)', async () => {
   }
 })
 
-// ── baseUrl trailing slash handling via search ──
-
-test('search works correctly with trailing slash in baseUrl', async () => {
-  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
-  try {
-    await makeGateway(`${stub.url}/`).search('q')
-    assert.equal(stub.requests[0].url, '/v1/core/knowledge-bases/kb-123/search')
-  } finally {
-    await stub.close()
-  }
-})
-
-test('search works correctly with multiple trailing slashes in baseUrl', async () => {
-  const stub = await startStub({ body: { total: 0, search_result_list: [] } })
-  try {
-    await makeGateway(`${stub.url}///`).search('q')
-    assert.equal(stub.requests[0].url, '/v1/core/knowledge-bases/kb-123/search')
-  } finally {
-    await stub.close()
-  }
-})

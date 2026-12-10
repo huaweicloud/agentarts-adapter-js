@@ -2,8 +2,8 @@
  * Integration tests for the plugin entry point (index.js apply function).
  *
  * Verifies that the plugin reads the platform's knowledge base list, registers
- * one tool per knowledge base, injects the system prompt guidance, and stays
- * inert when it is disabled or unconfigured.
+ * the search tool, injects the system prompt guidance, and stays inert when it
+ * is disabled or unconfigured.
  */
 
 import test, { after, before } from 'node:test'
@@ -12,20 +12,20 @@ import { apply, name, inject } from '../index.js'
 
 // The IAM delegation comes from the environment.
 const savedDelegation = {
-  wat: process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN,
-  provider: process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER,
+  wat: process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN,
+  provider: process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER,
 }
 
 before(() => {
-  process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = 'workload-token'
-  process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = 'kb-provider'
+  process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = 'workload-token'
+  process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = 'kb-provider'
 })
 
 after(() => {
-  if (savedDelegation.wat === undefined) delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
-  else process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = savedDelegation.wat
-  if (savedDelegation.provider === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
-  else process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = savedDelegation.provider
+  if (savedDelegation.wat === undefined) delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
+  else process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = savedDelegation.wat
+  if (savedDelegation.provider === undefined) delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
+  else process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = savedDelegation.provider
 })
 
 function createMockCtx() {
@@ -106,16 +106,18 @@ test('apply registers a tool when a knowledge base is configured', () => {
   assert.match(ctx.registered[0].description, /旅游指导手册/)
 })
 
-test('apply registers one tool per knowledge base', () => {
+test('apply registers one tool for every knowledge base', () => {
   const ctx = createMockCtx()
   apply(ctx, {
     ...VALID_CONFIG,
     knowledgeBases: [KNOWLEDGE_BASE, { ...KNOWLEDGE_BASE, id: '456', name: '员工手册' }],
   })
 
-  assert.equal(ctx.registered.length, 2)
-  assert.equal(ctx.registered[0].name, 'knowledge_query_123')
-  assert.equal(ctx.registered[1].name, 'knowledge_query_456')
+  assert.equal(ctx.registered.length, 1)
+  assert.equal(ctx.registered[0].name, 'knowledge_query')
+  // The knowledge bases are the tool's argument, not separate tools.
+  assert.deepEqual(ctx.registered[0].parameters.properties.knowledge_base.enum, ['123', '456'])
+  assert.match(ctx.registered[0].description, /员工手册/)
 })
 
 test('apply registers the system prompt section', () => {
@@ -125,7 +127,7 @@ test('apply registers the system prompt section', () => {
   assert.equal(ctx.sections.length, 1)
   assert.equal(ctx.sections[0].name, 'tool:knowledge_base')
   assert.equal(ctx.sections[0].order, 107)
-  assert.match(ctx.sections[0].text, /旅游指导手册/)
+  assert.match(ctx.sections[0].text, /knowledge_query/)
   // Literal text: the harness would otherwise interpolate `{{variable}}` references.
   assert.equal(ctx.sections[0].interpolate, false)
 })
@@ -140,13 +142,36 @@ test('apply logs the active knowledge bases', () => {
   assert.ok(infoCalls.some(c => c.message.includes('delegated')))
 })
 
+test('the tool description carries the knowledge base names and ids', () => {
+  const saved = process.env.DSH_KNOWLEDGE_BASE_CONFIG
+  process.env.DSH_KNOWLEDGE_BASE_CONFIG = JSON.stringify([
+    { id: '123', name: '手册甲', auth_type: 'IAM', endpoint: 'https://kb.example' },
+    { id: '456', name: '手册乙', auth_type: 'IAM', endpoint: 'https://kb.example' },
+  ])
+  try {
+    const ctx = createMockCtx()
+    apply(ctx, VALID_CONFIG)
+
+    const tool = ctx.registered[0]
+    assert.equal(tool.name, 'knowledge_query')
+    for (const id of ['123', '456']) assert.match(tool.description, new RegExp(id))
+    assert.match(tool.description, /手册甲/)
+    assert.match(tool.description, /手册乙/)
+    // The guidance names the tool that is registered.
+    assert.equal(ctx.sections.length, 1)
+    assert.match(ctx.sections[0].text, /knowledge_query/)
+  } finally {
+    if (saved === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CONFIG
+    else process.env.DSH_KNOWLEDGE_BASE_CONFIG = saved
+  }
+})
 test('apply does not register tools when the IAM delegation is missing', () => {
   const saved = {
-    wat: process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN,
-    provider: process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER,
+    wat: process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN,
+    provider: process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER,
   }
-  delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
-  delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
+  delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
+  delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
   try {
     const ctx = createMockCtx()
     apply(ctx, VALID_CONFIG)
@@ -154,10 +179,10 @@ test('apply does not register tools when the IAM delegation is missing', () => {
     assert.equal(ctx.registered.length, 0)
     assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /IAM delegation/.test(c.message)))
   } finally {
-    if (saved.wat === undefined) delete process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN
-    else process.env.DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN = saved.wat
-    if (saved.provider === undefined) delete process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER
-    else process.env.DSH_KNOWLEDGE_BASE_CREDENTIAL_PROVIDER = saved.provider
+    if (saved.wat === undefined) delete process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN
+    else process.env.DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN = saved.wat
+    if (saved.provider === undefined) delete process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER
+    else process.env.DSH_AGENTARTS_IAM_CREDENTIAL_PROVIDER = saved.provider
   }
 })
 
@@ -173,45 +198,35 @@ test('apply does nothing when enabled is false', () => {
 
 // ── apply: unconfigured ──
 
-test('apply does not register tools when no knowledge base is configured', () => {
-  const ctx = createMockCtx()
-  apply(ctx, { enabled: true, knowledgeBases: [] })
+test('apply registers nothing when the knowledge bases are unusable', () => {
+  // The readiness rules themselves are covered in config.test.mjs.
+  for (const rawConfig of [
+    { enabled: true, knowledgeBases: [] },
+    { enabled: true, knowledgeBases: [{ id: 'kb-1' }] },
+  ]) {
+    const ctx = createMockCtx()
+    apply(ctx, rawConfig)
 
-  assert.equal(ctx.registered.length, 0)
-  assert.equal(ctx.sections.length, 0)
-  assert.ok(ctx.logger.calls.some(c => c.level === 'info' && /inactive/.test(c.message)))
-})
-
-test('apply does not register tools when a knowledge base has no endpoint', () => {
-  const ctx = createMockCtx()
-  apply(ctx, { enabled: true, knowledgeBases: [{ id: 'kb-1' }] })
-
-  assert.equal(ctx.registered.length, 0)
+    assert.equal(ctx.registered.length, 0)
+    assert.equal(ctx.sections.length, 0)
+  }
 })
 
 // ── apply: no systemPrompt available ──
 
-test('apply tolerates missing systemPrompt service gracefully', () => {
-  const ctx = createMockCtx()
-  // Override get to return undefined for everything
-  ctx.get = () => undefined
+test('apply tolerates a missing systemPrompt service', () => {
+  const withoutService = createMockCtx()
+  withoutService.get = () => undefined
+  const withoutMethod = createMockCtx()
+  delete withoutMethod.get
 
-  apply(ctx, VALID_CONFIG)
+  for (const ctx of [withoutService, withoutMethod]) {
+    apply(ctx, VALID_CONFIG)
 
-  // Tool should still be registered
-  assert.equal(ctx.registered.length, 1)
-  // No sections since systemPrompt is unavailable
-  assert.equal(ctx.sections.length, 0)
-})
-
-test('apply tolerates ctx without get method', () => {
-  const ctx = createMockCtx()
-  delete ctx.get
-
-  apply(ctx, VALID_CONFIG)
-
-  assert.equal(ctx.registered.length, 1)
-  assert.equal(ctx.sections.length, 0)
+    // The tool is registered; only the prompt section is missing.
+    assert.equal(ctx.registered.length, 1)
+    assert.equal(ctx.sections.length, 0)
+  }
 })
 
 // ── apply: undefined config ──

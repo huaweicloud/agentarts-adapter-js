@@ -186,10 +186,17 @@ export class KnowledgeBaseGateway {
         url,
         headers: { 'content-type': 'application/json' },
         body,
-      })
+      }, signal)
     } catch (error) {
       if (error instanceof Error && error.name === 'IamAuthError') {
         throw new GatewayError('auth', error.message)
+      }
+      // The identity exchange waits on the same deadline as the search call.
+      if (error?.name === 'TimeoutError') {
+        throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+      }
+      if (error?.name === 'AbortError') {
+        throw new GatewayError('aborted', `${options.label} aborted`)
       }
       throw error
     }

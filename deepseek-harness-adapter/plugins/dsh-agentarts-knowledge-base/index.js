@@ -1,19 +1,13 @@
 /**
  * dsh-agentarts-knowledge-base — Huawei Cloud AgentArts Knowledge Base for DeepSeek Harness.
  *
- * A dependency-free Host bundle that registers one `knowledge_query` tool per
- * knowledge base, letting the model search them by semantic similarity. It
- * carries its own control-plane client (`src/gateway.js`) and imports no
- * `@deepseek-ai/*` package or SDK.
+ * A dependency-free Host bundle that registers one `knowledge_query` tool,
+ * letting the model search the deployment's knowledge bases by semantic
+ * similarity. It carries its own control-plane client (`src/gateway.js`) and
+ * imports no `@deepseek-ai/*` package or SDK.
  *
- * The knowledge bases come from `agent_metadata.knowledge_config`, which the
- * Adapter forwards as `DSH_KNOWLEDGE_BASE_CONFIG`:
- *
- * ```json
- * [{ "id": "123", "name": "旅游指导手册", "auth_type": "IAM",
- *    "endpoint": "https://agentarts.cn-north-4.myhuaweicloud.com",
- *    "search_config": { "top_k": 5, "min_score": 0.5, "rerank": false } }]
- * ```
+ * The knowledge bases and the configuration sources are described in
+ * `src/config.js`.
  *
  * @module @agentarts/dsh-agentarts-knowledge-base
  */
@@ -21,7 +15,7 @@
 import { checkReady, resolveConfig } from './src/config.js'
 import { IamAuth } from './src/iam-auth.js'
 import { KnowledgeBaseGateway } from './src/gateway.js'
-import { applyTools, toolNames } from './src/tools.js'
+import { applyTools } from './src/tools.js'
 import { createLogger } from './src/log.js'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -39,13 +33,11 @@ const PROMPT_ORDER = 107
 /**
  * Tool guidance appended to the system prompt.
  *
- * @param {object[]} knowledgeBases - the knowledge bases the plugin serves
  * @returns {string} the guidance text
  */
-function toolPrompt(knowledgeBases) {
-  const names = knowledgeBases.map(entry => `「${entry.name}」`).join('、')
+function toolPrompt() {
   return [
-    `knowledge_query searches the Huawei Cloud AgentArts knowledge bases ${names} by semantic similarity;`,
+    'knowledge_query searches the Huawei Cloud AgentArts knowledge bases by semantic similarity;',
     'it returns relevant document chunks with titles, scores, categories and tags.',
     'Use it when you need to look up product documentation, technical specifications,',
     'FAQs, internal knowledge or operational guides.',
@@ -62,9 +54,8 @@ function toolPrompt(knowledgeBases) {
 export function apply(ctx, rawConfig) {
   const log = createLogger(ctx, name)
   const config = resolveConfig(rawConfig, process.env)
-  // The IAM credential capability. The delegated credential is read from the
-  // environment at call time, so a rotated credential is picked up without a
-  // restart.
+  // The IAM capability: it exchanges the delegation at the identity service
+  // per request, so the credential in use is always the current one.
   const auth = new IamAuth()
   // The master switch: when off, nothing is registered.
   if (!config.enabled) return
@@ -76,13 +67,14 @@ export function apply(ctx, rawConfig) {
     return
   }
 
-  const names = toolNames(config.knowledgeBases)
-  config.knowledgeBases.forEach((knowledgeBase, index) => {
+  // One gateway per knowledge base; the tool dispatches on the id the model names.
+  const gateways = new Map()
+  for (const knowledgeBase of config.knowledgeBases) {
     // Each request owns its AbortSignal, so the gateway holds nothing to dispose.
-    const gateway = new KnowledgeBaseGateway(config, knowledgeBase, auth)
-    applyTools(ctx, gateway, knowledgeBase, names[index])
-    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${gateway.baseUrl} — ${auth.describe()}`)
-  })
+    gateways.set(knowledgeBase.id, new KnowledgeBaseGateway(config, knowledgeBase, auth))
+    log.info(`active — ${knowledgeBase.name} (${knowledgeBase.id}) — ${auth.describe()}`)
+  }
+  applyTools(ctx, gateways, config.knowledgeBases)
 
   // The prompt registry is read without a hard dependency; `ctx.effect` makes
   // the section disappear when the plugin unloads.
@@ -93,7 +85,7 @@ export function apply(ctx, rawConfig) {
         systemPrompt.section({
           name: 'tool:knowledge_base',
           order: PROMPT_ORDER,
-          text: toolPrompt(config.knowledgeBases),
+          text: toolPrompt(),
           interpolate: false,
         }),
       `${name}: prompt section`,

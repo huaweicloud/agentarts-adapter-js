@@ -77,7 +77,7 @@ describe('resolveCredentials', () => {
     expect(provider.calls).toEqual(['memory-provider']);
   });
 
-  it('resolves no provider calls when everything is inline or absent', async () => {
+  it('resolves no provider call when every credential is inline', async () => {
     const config = configWith({
       model_config: { name: 'm', api_key: 'inline' },
       memory_config: { id: 'space-1', api_key: 'inline-memory' },
@@ -87,17 +87,6 @@ describe('resolveCredentials', () => {
     expect(credentials.modelApiKey).toBe('inline');
     expect(credentials.memoryApiKey).toBe('inline-memory');
     expect(credentials.mcpHeaders).toEqual({});
-    expect(provider.calls).toEqual([]);
-  });
-
-  it('never resolves the knowledge base delegation: the plugin exchanges it per request', async () => {
-    const config = configWith({
-      model_config: { name: 'm', api_key: 'inline' },
-      knowledge_config: [{ id: 'kb-1', credential_provider_name: 'kb-provider' }],
-    });
-    const provider = new FakeProvider();
-    const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
-    expect(credentials).not.toHaveProperty('knowledgeBaseSts');
     expect(provider.calls).toEqual([]);
   });
 });

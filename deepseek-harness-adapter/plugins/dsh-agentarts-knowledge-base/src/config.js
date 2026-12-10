@@ -195,6 +195,10 @@ export function checkReady(config, auth) {
   if (withoutEndpoint !== undefined) {
     return { ok: false, reason: `knowledge base "${withoutEndpoint.id}" has no endpoint` }
   }
+  const otherAuth = config.knowledgeBases.find(entry => entry.authType !== AUTH_TYPE_IAM)
+  if (otherAuth !== undefined) {
+    return { ok: false, reason: `knowledge base "${otherAuth.id}" uses the unsupported auth type "${otherAuth.authType}"` }
+  }
   if (!auth.isConfigured) {
     return {
       ok: false,

@@ -42,10 +42,10 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
     childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials,
     workloadAccessToken?: string): RuntimeConfig {
     const childEnv = buildChildEnv(config, env, credentials)
-    // The knowledge base plugin exchanges the IAM delegation at the identity
-    // service per request; it needs the delegation token, not a credential.
-    if (workloadAccessToken !== undefined && config.knowledgeBaseDelegation !== undefined) {
-        childEnv['DSH_KNOWLEDGE_BASE_WORKLOAD_ACCESS_TOKEN'] = workloadAccessToken
+    // The IAM delegation is deployment-level: the child needs the workload
+    // access token so its components can exchange the delegation themselves.
+    if (workloadAccessToken !== undefined && config.iamDelegation !== undefined) {
+        childEnv['DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN'] = workloadAccessToken
     }
     childEnv.agent_metadata = JSON.stringify({
         skills: config.skills,

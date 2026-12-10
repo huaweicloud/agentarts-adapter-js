@@ -14,11 +14,7 @@ const PASSTHROUGH = [
     'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL',
 ]
 
-/**
- * 知识库插件（dsh-agentarts-knowledge-base）环境变量前缀。
- * 匹配此模式的环境变量会被透传给 DSH 子进程，
- * 使知识库插件能在子进程中读取 DSH_KNOWLEDGE_BASE_CONFIG 等配置。
- */
+/** 知识库插件（dsh-agentarts-knowledge-base）的配置变量前缀。 */
 const KB_ENV_PREFIX = 'DSH_KNOWLEDGE_BASE_'
 
 /**

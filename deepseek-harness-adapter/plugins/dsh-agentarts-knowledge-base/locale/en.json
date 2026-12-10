@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Knowledge base search",
-    "description": "Registers a knowledge_query tool per knowledge base the platform delegates, so the model can search your Huawei Cloud AgentArts knowledge bases on demand. Supports natural language queries, similarity filtering, and reranking. The platform list arrives through DSH_KNOWLEDGE_BASE_CONFIG; local runs can declare the same structure in $DSH_HOME/plugins/dsh-agentarts-knowledge-base/config.json. Disabling this plugin stops all knowledge base requests; DSH sessions are unaffected.",
+    "description": "Registers one knowledge_query tool; the model picks a knowledge base the platform delegates through the knowledge_base argument. Supports natural language queries, similarity filtering, and reranking. The platform list arrives through DSH_KNOWLEDGE_BASE_CONFIG and the IAM delegation through the deployment's AGENTRUN_IAM_* variables. Disabling this plugin stops all knowledge base requests; DSH sessions are unaffected.",
     "detail": "docs/DETAIL.md"
   }
 }

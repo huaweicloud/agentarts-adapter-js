@@ -1,9 +1,9 @@
 /**
  * The `knowledge_query` tool definitions.
  *
- * One tool per knowledge base: the tool name identifies the knowledge base and
- * the description carries its name. A single knowledge base keeps the plain
- * `knowledge_query` name; several get `knowledge_query_<id>`.
+ * One tool serves every knowledge base: the model names the knowledge base it
+ * wants to search, so the tool list does not grow with the number of knowledge
+ * bases.
  *
  * The definitions are hand-written JSON Schema rather than `defineTool(...)`
  * from `@deepseek-ai/dsh-tools`, because this bundle imports no `@deepseek-ai/*`
@@ -14,7 +14,7 @@
 
 import { GatewayError } from './gateway.js'
 
-/** The base name every knowledge base tool is derived from. */
+/** The name of the knowledge base search tool. */
 export const TOOL_NAME = 'knowledge_query'
 
 /** The search API accepts a query of 1 to 2048 characters. */
@@ -37,39 +37,6 @@ function own(ctx, register) {
     const dispose = register()
     return typeof dispose === 'function' ? dispose : () => {}
   }, 'knowledge base registration')
-}
-
-/**
- * The tool name for one knowledge base.
- *
- * @param {object} knowledgeBase - the knowledge base the tool serves
- * @param {number} total - how many knowledge bases the plugin serves
- * @returns {string} the tool name
- */
-export function toolName(knowledgeBase, total) {
-  if (total <= 1) return TOOL_NAME
-  const suffix = String(knowledgeBase.id ?? '').replace(/[^A-Za-z0-9_-]/g, '_')
-  return suffix === '' ? TOOL_NAME : `${TOOL_NAME}_${suffix}`
-}
-
-/**
- * The tool names for every knowledge base.
- *
- * Ids that sanitize to the same name would collide in the tool registry, so a
- * repeated name gets a sequence suffix (`knowledge_query_kb_1_2`).
- *
- * @param {object[]} knowledgeBases - the knowledge bases the plugin serves
- * @returns {string[]} the tool names, in the order of the knowledge bases
- */
-export function toolNames(knowledgeBases) {
-  const total = knowledgeBases.length
-  const used = new Map()
-  return knowledgeBases.map(knowledgeBase => {
-    const name = toolName(knowledgeBase, total)
-    const count = used.get(name) ?? 0
-    used.set(name, count + 1)
-    return count === 0 ? name : `${name}_${count + 1}`
-  })
 }
 
 /**
@@ -151,40 +118,52 @@ function renderSearchResult(_args, value) {
 }
 
 /**
- * Register the tool for one knowledge base.
+ * Register the knowledge base search tool.
+ *
+ * One tool serves every knowledge base: the model names the knowledge base it
+ * wants to search, so the tool list does not grow with the number of knowledge
+ * bases and the tool name never depends on a knowledge base id.
  *
  * @param {object} ctx - Cordis plugin context
- * @param {import('./gateway.js').KnowledgeBaseGateway} gateway - knowledge base gateway
- * @param {object} knowledgeBase - the knowledge base the tool serves
- * @param {string} name - the tool name
+ * @param {Map<string, import('./gateway.js').KnowledgeBaseGateway>} gateways - one gateway per knowledge base id
+ * @param {object[]} knowledgeBases - the knowledge bases the plugin serves
  */
-export function applyTools(ctx, gateway, knowledgeBase, name) {
-  const defaults = knowledgeBase.defaults
+export function applyTools(ctx, gateways, knowledgeBases) {
+  const ids = knowledgeBases.map(knowledgeBase => knowledgeBase.id)
+  const catalogue = knowledgeBases
+    .map(knowledgeBase => `${knowledgeBase.id}「${knowledgeBase.name}」`)
+    .join('、')
   own(ctx, () => ctx.tools.register({
-    name,
+    name: TOOL_NAME,
     description:
-      `从华为云 AgentArts 知识库「${knowledgeBase.name}」中检索与查询内容相关的文档片段。`
+      '从华为云 AgentArts 知识库中检索与查询内容相关的文档片段。'
+      + `可检索的知识库：${catalogue}。`
       + '返回按相似度排序的文档列表，包含标题、内容、分类、标签等信息。',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['query'],
+      required: ['query', 'knowledge_base'],
       properties: {
+        knowledge_base: {
+          type: 'string',
+          enum: ids,
+          description: '要检索的知识库 id',
+        },
         query: {
           type: 'string',
           description: '检索内容（自然语言查询），长度 1-2048 字符。例如："发票报销流程是什么"',
         },
         top_k: {
           type: 'integer',
-          description: `返回相似度最高的前 K 个结果（1-1000），默认 ${defaults.topK}。`,
+          description: '返回相似度最高的前 K 个结果（1-1000）；不填时用该知识库在平台配置的默认值。',
         },
         min_score: {
           type: 'number',
-          description: `最小相似度分数阈值（0-1），低于该阈值的结果不返回，默认 ${defaults.minScore}。`,
+          description: '最小相似度分数阈值（0-1），低于该阈值的结果不返回；不填时用该知识库在平台配置的默认值。',
         },
         rerank: {
           type: 'boolean',
-          description: `是否开启重排序以优化结果质量（会增加响应时延），默认 ${defaults.rerank}。`,
+          description: '是否开启重排序以优化结果质量（会增加响应时延）；不填时用该知识库在平台配置的默认值。',
         },
       },
     },
@@ -230,8 +209,14 @@ export function applyTools(ctx, gateway, knowledgeBase, name) {
       if (query.length > MAX_QUERY_CHARS) {
         throw new Error(`query must be at most ${MAX_QUERY_CHARS} characters, got ${query.length}`)
       }
+      const knowledgeBaseId = String(raw.knowledge_base ?? '').trim()
+      const gateway = gateways.get(knowledgeBaseId)
+      if (gateway === undefined) {
+        throw new Error(`unknown knowledge base "${knowledgeBaseId}", expected one of ${ids.join(', ')}`)
+      }
       // The harness does not validate the arguments of a plain definition
       // against `parameters`, so the API's ranges are enforced here.
+      const defaults = gateway.knowledgeBase.defaults
       const topK = clampTopK(raw.top_k, defaults.topK)
       const minScore = clampMinScore(raw.min_score, defaults.minScore)
       const rerank = typeof raw.rerank === 'boolean' ? raw.rerank : defaults.rerank
