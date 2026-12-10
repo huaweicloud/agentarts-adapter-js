@@ -14,8 +14,8 @@
     "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
     "scripts": {
         "build": "tsc -p tsconfig.json",
-        "test": "vitest run",
-        "test:coverage": "vitest run --coverage"
+        "test": "tsc -p tsconfig.json && vitest run",
+        "test:coverage": "tsc -p tsconfig.json && vitest run --coverage"
     },
     "dependencies": {
         "@agentarts/harness-dsh-shared": "workspace:*",
