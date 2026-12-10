@@ -67,7 +67,7 @@ test('list publishes skills_config metadata without filesystem or network access
       description: 'Platform JSON description',
       invocation: { modelInvocable: true, userInvocable: true },
       source: 'custom',
-      provider: 'dsh-skill-obs',
+      provider: 'dsh-agentarts-skill',
       locator: { skillId: 'id-json' },
       metadata: { skillId: 'id-json', version: 'v1' },
     },
@@ -76,7 +76,7 @@ test('list publishes skills_config metadata without filesystem or network access
       description: 'Platform Markdown description',
       invocation: { modelInvocable: true, userInvocable: true },
       source: 'custom',
-      provider: 'dsh-skill-obs',
+      provider: 'dsh-agentarts-skill',
       locator: { skillId: 'id-markdown' },
       metadata: { skillId: 'id-markdown', version: 'v2' },
     },
@@ -85,7 +85,12 @@ test('list publishes skills_config metadata without filesystem or network access
 
 test('get downloads only the selected skill and returns its directory resources', async (t) => {
   const calls = []
+  const logs = []
   const { config, provider } = fixture(t, {
+    log: {
+      info: (message) => logs.push(`info: ${message}`),
+      warn: (message) => logs.push(`warn: ${message}`),
+    },
     fetchImpl: async (url) => {
       calls.push(url)
       return response(makeZip('markdown-formatter', 'Package Markdown description'))
@@ -103,6 +108,7 @@ test('get downloads only the selected skill and returns its directory resources'
   assert.equal(skill.resourceBase.path, join(config.mountDir, 'markdown-formatter'))
   assert.equal(readFileSync(join(skill.resourceBase.path, 'resource.txt'), 'utf8'), 'resource')
   assert.equal(existsSync(join(config.mountDir, 'json-processor')), false)
+  assert.ok(logs.some(line => line === 'info: skill loaded: markdown-formatter'))
 })
 
 test('get reuses a valid SFS cache without downloading', async (t) => {
@@ -181,7 +187,12 @@ test('concurrent get calls share one download', async (t) => {
 
 test('a failed download can be retried by a later get', async (t) => {
   let fetches = 0
+  const logs = []
   const { provider } = fixture(t, {
+    log: {
+      info: (message) => logs.push(`info: ${message}`),
+      warn: (message) => logs.push(`warn: ${message}`),
+    },
     fetchImpl: async () => {
       fetches += 1
       return fetches === 1 ? response('missing', 500) : response(makeZip())
@@ -189,9 +200,11 @@ test('a failed download can be retried by a later get', async (t) => {
   })
   const [candidate] = await provider.list()
   await assert.rejects(provider.get(candidate), /HTTP 500/)
+  assert.ok(logs.some(line => line.includes('warn: skill load failed: json-processor: download failed: HTTP 500')))
   const skill = await provider.get(candidate)
   assert.equal(fetches, 2)
   assert.equal(skill.name, 'json-processor')
+  assert.ok(logs.some(line => line === 'info: skill loaded: json-processor'))
 })
 
 test('two providers can race to publish one identity without corrupting the result', async (t) => {

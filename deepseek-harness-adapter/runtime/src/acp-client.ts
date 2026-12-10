@@ -19,6 +19,8 @@ export interface AcpClientOptions {
     env: Record<string, string>
     requestTimeoutMs: number
     verbose?: boolean
+    /** Also forward child stderr to the parent; the bounded tail is always retained. */
+    forwardStderr?: boolean
 }
 
 export interface AcpSessionInfo {
@@ -124,7 +126,13 @@ export class AcpClient {
             this.finish(reason)
         })
         child.stderr.on('data', (chunk: Buffer) => {
-            this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-16_384)
+            const text = chunk.toString('utf8')
+            this.stderrTail = (this.stderrTail + text).slice(-16_384)
+            if (this.options.forwardStderr) {
+                try { process.stderr.write(`[dsh-acp] ${text}`) } catch {
+                    // A closed parent stderr must not interrupt ACP message handling.
+                }
+            }
         })
         const lines = createInterface({ input: child.stdout })
         lines.on('line', (line) => { void this.handleLine(line) })

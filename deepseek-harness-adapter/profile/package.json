@@ -3,7 +3,7 @@
   "private": true,
   "dependencies": {
     "@agentarts/dsh-agentarts-memory": "file:./vendor/dsh-agentarts-memory",
-    "@agentarts/dsh-skill-obs": "file:./vendor/dsh-skill-obs",
+    "@agentarts/dsh-agentarts-skill": "file:./vendor/dsh-agentarts-skill",
     "@agentarts/dsh-agentarts-tool-policy": "file:./vendor/dsh-agentarts-tool-policy",
     "@agentarts/dsh-agentarts-browser": "file:./vendor/dsh-agentarts-browser",
     "agentarts-instrumentation-dsh": "file:./vendor/agentarts-instrumentation-dsh",
@@ -22,7 +22,7 @@
         "@deepseek-ai/dsh-base",
         "@deepseek-ai/dsh-acp-app",
         "@agentarts/dsh-agentarts-memory",
-        "@agentarts/dsh-skill-obs",
+        "@agentarts/dsh-agentarts-skill",
         "@agentarts/dsh-agentarts-tool-policy",
         "@agentarts/dsh-agentarts-browser",
         "agentarts-instrumentation-dsh"

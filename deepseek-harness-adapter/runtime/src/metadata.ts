@@ -4,7 +4,6 @@ import { BROWSER_CHILD_ENV_PATTERN, readInstrumentationChildEnv } from '@agentar
 interface Metadata {
     system_prompt?: string
     model_config?: { name?: string; base_url?: string; api_key?: string; credential_provider_name?: string }
-    mcp_gateway_config?: { endpoint?: string }
 }
 
 export function readMetadata(env: NodeJS.ProcessEnv): Metadata {
@@ -18,12 +17,12 @@ export function readMetadata(env: NodeJS.ProcessEnv): Metadata {
         data = data.agent_metadata
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid agent_metadata wrapper')
     }
-    for (const key of ['model_config', 'mcp_gateway_config']) {
+    for (const key of ['model_config']) {
         if (data[key] != null && (typeof data[key] !== 'object' || Array.isArray(data[key])))
             throw new Error('Invalid agent_metadata.' + key)
     }
     for (const value of [data.system_prompt, data.model_config?.name, data.model_config?.base_url,
-        data.model_config?.api_key, data.model_config?.credential_provider_name, data.mcp_gateway_config?.endpoint]) {
+        data.model_config?.api_key, data.model_config?.credential_provider_name]) {
         if (value != null && typeof value !== 'string') throw new Error('Invalid agent_metadata string field')
     }
     return data
@@ -44,6 +43,7 @@ export function childEnvironment(env: NodeJS.ProcessEnv): Record<string, string>
     const names = new Set(['PATH', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'WINDIR',
         'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'LC_ALL', 'TZ',
         'DSH_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'DSH_TELEMETRY_DISABLED',
+        'DSH_ACP_MCP_STARTUP_MODE', 'DSH_ACP_MCP_STARTUP_TIMEOUT_MS', 'DSH_ACP_CHILD_STDERR',
         'AGENTRUN_DIR',
         'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
         'NODE_TLS_REJECT_UNAUTHORIZED'])

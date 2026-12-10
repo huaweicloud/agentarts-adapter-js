@@ -34,6 +34,8 @@ test('patch injects the legacy mount directory only when skills_config is absent
 })
 
 test('patch enables the plugin for the dedicated skills_config environment variable', () => {
+  assert.equal(patches[0].insert[0].id, 'dsh-agentarts-skill')
+  assert.equal(patches[0].insert[0].name, '@agentarts/dsh-agentarts-skill')
   const enabled = patches[0].insert[0].config.enabled.__jsExpr
   assert.equal(evaluate(enabled, {}), false)
   assert.equal(evaluate(enabled, { AGENTRUN_SKILLS_CONFIG: '{}' }), true)

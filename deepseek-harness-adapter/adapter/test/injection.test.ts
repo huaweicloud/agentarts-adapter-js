@@ -116,7 +116,7 @@ describe('child env injection', () => {
       DSH_AGENTARTS_GATEWAY_ENABLED: 'true',
     });
     expect(env['PATH']).toBe('/bin');
-    // Upper-case alias stays out; the document-defined lower-case object is injected for dsh-skill-obs.
+    // Upper-case alias stays out; the document-defined lower-case object is injected for dsh-agentarts-skill.
     expect(env['AGENT_METADATA']).toBeUndefined();
     expect(env['agent_metadata']).toBe(JSON.stringify(config.metadata));
     expect(env['AGENTRUN_CONFIG_FILE']).toBeUndefined();
@@ -209,7 +209,7 @@ describe('profile rendering', () => {
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-acp-app',
       '@agentarts/dsh-agentarts-memory',
-      '@agentarts/dsh-skill-obs',
+      '@agentarts/dsh-agentarts-skill',
       '@agentarts/dsh-agentarts-tool-policy',
       '@agentarts/dsh-agentarts-browser',
       'agentarts-instrumentation-dsh',
@@ -217,7 +217,7 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['@agentarts/dsh-agentarts-memory']).toBe(
       'file:./vendor/dsh-agentarts-memory',
     );
-    expect(manifest.dependencies['@agentarts/dsh-skill-obs']).toBe('file:./vendor/dsh-skill-obs');
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-skill']).toBe('file:./vendor/dsh-agentarts-skill');
     expect(manifest.dependencies['@agentarts/dsh-agentarts-tool-policy']).toBe(
       'file:./vendor/dsh-agentarts-tool-policy',
     );
@@ -234,7 +234,7 @@ describe('profile rendering', () => {
     ).toBe(true);
     expect(
       existsSync(
-        join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-skill-obs', 'index.js'),
+        join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-skill', 'index.js'),
       ),
     ).toBe(true);
     expect(
@@ -271,7 +271,7 @@ describe('profile rendering', () => {
       ),
     ).toBe(true);
     expect(
-      existsSync(join(rendered.profileDir, 'vendor', 'dsh-skill-obs', 'cordis.patch.yml')),
+      existsSync(join(rendered.profileDir, 'vendor', 'dsh-agentarts-skill', 'cordis.patch.yml')),
     ).toBe(true);
     const observationPatch = readFileSync(
       join(

@@ -11,8 +11,9 @@ it('loads wrapped #14 metadata with scoped credentials and both deployment MCP g
                 system_prompt: 'metadata persona',
                 model_config: { name: 'shared-model', credential_provider_name: 'model-provider', base_url: 'https://model.example' },
                 memory_config: { id: 'memory-space', memory_user_id: 'actor', credential_provider_name: 'memory-provider' },
+                mcp_gateway_config: { endpoint: 'https://removed.example/mcp' },
                 mcp_config: [
-                    { id: 'first', endpoint: 'https://first.example/mcp', credential_provider_name: 'mcp-provider' },
+                    { id: 'first', name: 'first-mcp', endpoint: 'https://first.example/mcp', credential_provider_name: 'mcp-provider' },
                     { id: 'second', endpoint: 'https://second.example/mcp' },
                 ],
                 skills: 'sample:Skill:1',
@@ -27,6 +28,7 @@ it('loads wrapped #14 metadata with scoped credentials and both deployment MCP g
     const config = await loadHostedDshConfig(env, { resolveApiKey })
 
     expect(config.model).toBe('shared-model')
+    expect(config.gateway.mcpUrl).toBeUndefined()
     expect(config.modelProvider).toBeUndefined()
     expect(config.systemPrompt?.text).toBe('explicit persona')
     expect(config.acpEnv.MODEL_API_KEY).toBeUndefined()
@@ -53,7 +55,7 @@ it('loads wrapped #14 metadata with scoped credentials and both deployment MCP g
         user_bucket: 'skill-bucket',
     })
     expect(resolved.deployedMcpServers).toEqual([
-        { name: 'first', type: 'http', url: 'https://first.example/mcp',
+        { name: 'first-mcp', type: 'http', url: 'https://first.example/mcp',
             headers: [{ name: 'Authorization', value: 'Bearer mcp-provider-key' }] },
         { name: 'second', type: 'http', url: 'https://second.example/mcp', headers: [] },
     ])

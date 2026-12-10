@@ -19,7 +19,7 @@
 | `adapter/src/main.ts` | 服务入口：`loadHostedDshConfig()` → `startHostedHarness()` |
 | `runtime/`（main） | `AcpClient`（spawn `dsh acp`）、`AcpRuntime`（多 session 复用）、`applyModelConfig`（group 嵌套匹配）、`openSession`（合并部署级 `AGENTRUN_ACP_MCP_SERVERS`） |
 | `plugins/dsh-agentarts-memory` | 记忆插件（tool 模式模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
-| `plugins/dsh-skill-obs` | OBS 技能插件（下载到 `<AGENTRUN_DIR>/skills`） |
+| `plugins/dsh-agentarts-skill` | OBS 技能插件（下载到 `<AGENTRUN_DIR>/skills`） |
 | `plugins/dsh-agentarts-browser` | 浏览器沙箱插件（`agentarts_browser` 驱动云端 Chromium、`agentarts_browser_admin` 管理资源/profile；未配置资源名时不注册工具） |
 | `plugins/agentarts-instrumentation-dsh` | 可观测插件（vendor 自上游 release `agentarts-instrumentation-dsh`）：APM/AOM 同名 otel 环境变量经白名单注入 DSH 子进程 |
 

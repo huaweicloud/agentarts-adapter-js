@@ -1,4 +1,4 @@
-﻿/** JSON/YAML object used at external configuration and process boundaries. */
+/** JSON/YAML object used at external configuration and process boundaries. */
 export type UnknownRecord = Record<string, unknown>;
 
 /** One MCP gateway. Its transport is always streamable-http; the API key is resolved later. */
@@ -35,6 +35,8 @@ export interface ModelSettings {
 /** Memory service settings extracted from agent_metadata.memory_config. */
 export interface MemorySettings {
   readonly spaceId: string;
+  /** Optional display/name label; the space id remains the connection identifier. */
+  readonly name?: string;
   /** Endpoint preferred from private_access.domain_name, falling back to public_access.domain_name. */
   readonly endpoint?: string;
   readonly apiKey?: string;

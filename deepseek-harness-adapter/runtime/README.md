@@ -13,6 +13,9 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
 - ACP permission reverse requests with allow/reject/cancel/callback policy.
 - AgentArts Gateway MCP targets: direct `mcpUrl` or `gatewayId + target`;
   API Key uses `Authorization: Bearer`; legacy SSE targets use the stdio bridge.
+- ACP MCP startup runs in the background by default: connection/tool discovery
+  and initial failure do not block `session/new` or `session/resume`; the original
+  MCP reconnect and Agent-owned disposal mechanisms remain active.
 - Session-level system prompt: `append` / `replace` / `replace-all`, 256 KB.
 - Session management actions: `list`, `close`, `cancel`, `set_config`.
 - Session resume: pass `acpSessionId` (a `list` result, same `cwd`) to reattach a
@@ -54,6 +57,9 @@ plugins/
 ├── system-prompt.patch.yml
 ├── skills-dir.patch.yml
 ├── sessions-dir.patch.yml
+├── mcp-startup.mjs
+├── mcp-startup.patch.yml
+├── child-stderr.mjs
 └── mcp-sse-bridge.mjs
 ```
 
@@ -66,7 +72,8 @@ Key variables: `DSH_ACP_COMMAND`, `DSH_ACP_ARGS`, `DSH_AGENT_CWD`,
 `DSH_ACP_PERMISSION_MODE`, `DSH_ACP_APPROVAL_CALLBACK_URL`,
 `DSH_AGENTARTS_GATEWAY_MCP_URL` / `GATEWAY_ID` + target,
 `DSH_AGENTARTS_GATEWAY_API_KEY`, `DSH_SYSTEM_PROMPT`,
-`DSH_SYSTEM_PROMPT_MODE`, `DSH_ACP_TOKEN_STREAM`, `AGENT_SERVER_PORT`
+`DSH_SYSTEM_PROMPT_MODE`, `DSH_ACP_TOKEN_STREAM`, `DSH_ACP_MCP_STARTUP_MODE`,
+`DSH_ACP_MCP_STARTUP_TIMEOUT_MS`, `DSH_ACP_CHILD_STDERR`, `AGENT_SERVER_PORT`
 (`AGENT_SERVER_PORT`/`AGENT_SERVER_HOST` 兼容旧名 `PORT`/`AGENTARTS_BIND_IP`/`HOST`，旧名下个版本移除).
 
 ### Skills and session store mounts
@@ -84,6 +91,42 @@ environment allow-list, so setting it here takes effect:
   (falls back to `/home/agentarts/sessions`). Any other deployment-specific
   fields of that row (`compression`, `listConcurrency`) belong in the same file.
 
+### ACP MCP startup
+
+`mcp-startup.patch.yml` is mounted by default unless `DSH_ACP_ARGS` replaces the
+default arguments. `DSH_ACP_MCP_STARTUP_MODE` supports:
+
+- `background` (default): `session/new` and `session/resume` continue without
+  waiting for MCP connection or tool discovery. Tools become visible to later
+  model requests after discovery completes. Initial failure enters the existing
+  MCP reconnect policy instead of failing the session.
+- `foreground`: retain the initial wait but tolerate connection/discovery
+  failure and keep reconnecting.
+- `strict`: retain DSH ACP's original blocking, fail-on-startup-error behavior.
+
+`DSH_ACP_MCP_STARTUP_TIMEOUT_MS` bounds each initial/reconnect attempt in
+non-strict modes (default 30000). The timeout no longer adds to session creation
+latency in background mode. MCP declaration validation still fails synchronously;
+if discovery has never succeeded, unknown tools cannot be called and are not
+represented as synthetic tool failures.
+
+The policy decorates only the MCP plugin mount inside ACP's Agent setup. The real
+Fiber remains Agent-owned, and its original await/dispose/reconnect behavior is
+unchanged. `SMOKE_ACP_HANGING_MCP=1 node scripts/smoke-acp.mjs <dsh-bin.js>` runs
+an optional real-DSH regression with a deliberately non-responsive MCP server.
+
+### DSH child logs
+
+`DSH_ACP_CHILD_STDERR=capture` is the default and retains only the last 16 KB of
+child stderr for process-exit diagnostics. Set `DSH_ACP_CHILD_STDERR=forward` to
+register a structured Cordis logger exporter in the child and also forward child
+stderr chunks to the adapter's stderr with a `[dsh-acp]` prefix. This exposes
+existing logs from every DSH child module (MCP, model, tools, skills, persistence
+and others), not just MCP; it changes log visibility only. The bounded diagnostic
+tail is retained in both modes, and a parent stderr write failure is contained
+without interrupting ACP message handling. Forwarding adds no new redaction layer,
+so use it only when upstream log content is permitted in the adapter log sink.
+
 ## Build and test
 
 ```bash
@@ -95,4 +138,6 @@ pnpm --filter @agentarts/harness-dsh-runtime test:coverage
 Tests use a fake ACP fixture (fault modes: hang, ignore-cancel, fail-prompt,
 flood, malformed stdout) and cover token dedupe, SSE/JSON, management actions,
 gateway auth/SSE routing, permission policy/callback, prompt modes and the
-session queue/retirement paths. Line coverage is enforced at 80%.
+session queue/retirement paths. MCP startup tests additionally use real Cordis
+fibers for background activation, failure, retry and disposal. Line coverage is
+enforced at 80%.

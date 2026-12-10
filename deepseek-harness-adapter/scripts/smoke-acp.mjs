@@ -30,6 +30,16 @@ const server = createServer(async (req, res) => {
 })
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
+
+// Optional regression: an MCP server that accepts but never answers requests.
+// The main model turn must still finish while this connection remains pending.
+const hangingMcp = process.env.SMOKE_ACP_HANGING_MCP === '1'
+let mcpRequests = 0
+const mcpServer = hangingMcp ? createServer(() => { mcpRequests++ }) : null
+if (mcpServer) {
+    mcpServer.listen(0, '127.0.0.1')
+    await once(mcpServer, 'listening')
+}
 let runtime
 try {
     const base = 'http://127.0.0.1:' + server.address().port + '/anthropic'
@@ -41,14 +51,20 @@ try {
     ]))
     const cfg = loadConfig({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root,
         HOME: root, USERPROFILE: root, DSH_HOME: path.join(root, '.dsh'), DSH_AGENT_CWD: root, DSH_ACP_MODEL: 'fixture',
-        DEEPSEEK_API_KEY: 'local-only', DEEPSEEK_BASE_URL: base, DSH_TELEMETRY_DISABLED: '1' })
+        DEEPSEEK_API_KEY: 'local-only', DEEPSEEK_BASE_URL: base, DSH_TELEMETRY_DISABLED: '1',
+        ...(hangingMcp ? {
+            DSH_ACP_MCP_STARTUP_TIMEOUT_MS: process.env.SMOKE_ACP_MCP_TIMEOUT_MS ?? '60000',
+            DSH_ACP_CHILD_STDERR: process.env.SMOKE_ACP_CHILD_STDERR ?? 'capture',
+        } : {}) })
     cfg.acpCommand = process.execPath
     cfg.acpArgs = [path.resolve(cli), ...cfg.acpArgs, '--patch', patch]
     cfg.promptTimeoutMs = 15000
     runtime = new AcpRuntime(cfg)
     await runtime.start()
     for (const reused of [false, true]) {
-        const run = await runtime.runTurn({ sessionId: 'real', prompt: 'say hello', systemPrompt: 'local-smoke-persona' })
+        const run = await runtime.runTurn({ sessionId: 'real', prompt: 'say hello', systemPrompt: 'local-smoke-persona',
+            ...(mcpServer ? { mcpServers: [{ name: 'hanging', type: 'http',
+                url: `http://127.0.0.1:${mcpServer.address().port}/mcp`, headers: [] }] } : {}) })
         const events = []
         for await (const e of run.events) events.push(e)
         const result = await run.result
@@ -57,9 +73,19 @@ try {
         assert.ok(events.some(e => e.type === 'text_delta' && e.token === true), 'token plugin')
     }
     assert.ok(modelRequests.some(request => JSON.stringify(request.system).includes('local-smoke-persona')), 'system prompt plugin')
-    console.log('OK: real DSH ACP handshake, token plugin, system prompt injection and session reuse')
+    if (mcpServer) {
+        const deadline = Date.now() + 2000
+        while (mcpRequests === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.ok(mcpRequests > 0, 'background MCP connection started')
+        const observeMs = Number(process.env.SMOKE_ACP_MCP_OBSERVE_MS ?? 0)
+        if (observeMs > 0) await new Promise(resolve => setTimeout(resolve, observeMs))
+    }
+    console.log('OK: real DSH ACP handshake, token plugin, system prompt injection and session reuse' +
+        (mcpServer ? '; hanging MCP did not block the model turn' : ''))
 } finally {
     await runtime?.dispose()
+    mcpServer?.closeAllConnections()
+    if (mcpServer) await new Promise(resolve => mcpServer.close(resolve))
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

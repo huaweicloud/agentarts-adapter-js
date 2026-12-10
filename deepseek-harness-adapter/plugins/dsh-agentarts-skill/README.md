@@ -1,4 +1,4 @@
-# @agentarts/dsh-skill-obs
+# @agentarts/dsh-agentarts-skill
 
 把 AgentArts 平台声明的 OBS 技能接入 DSH。新版 `agent_metadata.skills_config` 使用**元数据目录 + 按需下载**：启动时不访问 OBS，模型首次加载某个技能时才下载该技能。旧版 `agent_metadata.skills` 保留原有的启动全量下载行为。
 
@@ -18,12 +18,12 @@
 }
 ```
 
-插件挂载时同步注册名为 `dsh-skill-obs` 的 DSH SkillProvider：
+插件挂载时同步注册名为 `dsh-agentarts-skill` 的 DSH SkillProvider：
 
 1. **启动**：仅解析并校验元数据，注册 provider；不创建挂载目录、不读取 SKILL.md、不访问 OBS，`apply` 不等待网络。
 2. **首个模型请求前**：provider 的 `list()` 直接把 `name`、`description` 映射为 catalog 候选，因此模型能看到技能并决定是否调用。
 3. **模型加载技能时**：provider 的 `get()` 才执行缓存检查、zip 下载、解压、frontmatter 修复和正文解析，并返回该技能的实际解压目录作为 `resourceBase`。
-4. **缓存与发布**：默认只复用 `<AGENTRUN_DIR>/skills/<name>/` 中 SKILL.md 合法且 `.dsh-skill-obs.json` 的 `id/name/version` 完全匹配的目录；下载包先解压到同一文件系统的临时目录，全部校验通过后再发布，失败不会留下半成品。同一进程内对同一技能的并发 `get()` 共用一次下载，失败后的调用可以重试。
+4. **缓存与发布**：默认只复用 `<AGENTRUN_DIR>/skills/<name>/` 中 SKILL.md 合法且 `.dsh-agentarts-skill.json` 的 `id/name/version` 完全匹配的目录；下载包先解压到同一文件系统的临时目录，全部校验通过后再发布，失败不会留下半成品。同一进程内对同一技能的并发 `get()` 共用一次下载，失败后的调用可以重试。
 5. **取消**：调用方 abort 只结束自己的等待，不取消仍被其他调用方复用的共享下载；插件卸载会中止 provider 生命周期。
 
 新版下 `cordis.patch.yml` 不再把 OBS 挂载目录注入 `skill-filesystem.customSkillDirs`，避免同一技能同时由两个 provider 提供。项目、用户目录中的其他技能仍由原有 `skill-filesystem` 加载。
@@ -89,11 +89,20 @@
 - 首次加载未缓存的大包会把网络延迟放到该次技能调用中。
 - 进程内并发下载已单飞去重；多个进程同时首次准备同一技能时仍可能重复下载，但各自先写临时目录，只有完整且身份匹配的结果会发布为有效缓存。
 
+## 日志
+
+插件名、Cordis row id 和 provider 名统一为 `dsh-agentarts-skill`。日志仅使用技能的 `name`，不记录 OBS 凭证、技能正文或签名信息：
+
+- `declared ...: <names>`：`skills_config` 中哪些技能已进入 catalog；
+- `skill loaded: <name>` / `skill loaded: <name> (cache)`：懒加载技能已成功下载或复用缓存，并通过正文解析；
+- `skill load failed: <name>: <reason>`：指定技能的下载、解压或正文读取失败；
+- 旧版 `skills` 启动准备时输出 `loaded skill(s): <names>` 和 `failed to load skill(s): <names>`，并保留逐项失败原因。
+
 ## 本地验证
 
 ```bash
 pnpm install
-pnpm --filter @agentarts/dsh-skill-obs test
+pnpm --filter @agentarts/dsh-agentarts-skill test
 ```
 
 测试使用内存 zip 和可控 fetch/本地 HTTP server，无需真实 OBS。

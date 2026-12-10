@@ -16,7 +16,7 @@ AgentArts Adapter 服务（主进程，adapter/dist/main.js）
    └─ AcpClient ──spawn──► dsh acp 子进程（常驻，stdio JSON-RPC）
                               ├─ @deepseek-ai/dsh-acp-app（ACP profile bundle）
                               ├─ @agentarts/dsh-agentarts-memory（记忆插件）
-                              ├─ @agentarts/dsh-skill-obs（OBS 技能插件）
+                              ├─ @agentarts/dsh-agentarts-skill（OBS 技能插件）
                               └─ agentarts-instrumentation-dsh（可观测插件，APM/AOM）
 ```
 
@@ -80,7 +80,7 @@ node -e "fetch('http://127.0.0.1:18092/invocations',{method:'POST',headers:{'con
 |---|---|
 | `model_config.name` | `DSH_ACP_MODEL`（经 `applyModelConfig` 选中 `["agentarts-model","<name>"]`） |
 | `system_prompt` | `DSH_SYSTEM_PROMPT` |
-| `memory_config` | `DSH_ACP_CHILD_ENV` 内：`AGENTARTS_MEMORY_SPACE_ID`、`AGENTARTS_MEMORY_DATA_ENDPOINT`、`HUAWEICLOUD_SDK_MEMORY_API_KEY` |
+| `memory_config` | `name` 是可选的展示/标识字段；连接仍使用 `id`。其余连接字段映射到 `DSH_ACP_CHILD_ENV` 内：`AGENTARTS_MEMORY_SPACE_ID`、`AGENTARTS_MEMORY_DATA_ENDPOINT`、`HUAWEICLOUD_SDK_MEMORY_API_KEY` |
 | `skills` / `skills_config` + `user_bucket` | `DSH_ACP_CHILD_ENV` 内：`agent_metadata`（技能字段子集）、`AGENTRUN_DIR`、`AGENTRUN_SKILLS`、`AGENTRUN_SKILLS_CONFIG`、`AGENTRUN_USER_BUCKET`、`OBS_ENDPOINT` 等；新版 `skills_config` 由 OBS provider 提供目录并按需下载 |
 | `mcp_config`（数组）| `AGENTRUN_ACP_MCP_SERVERS`（**全部** gateway 转 `mcpServers`，见 §5） |
 | 模型/记忆/MCP 的 `credential_provider_name` | 首个推理轮次用请求 WAT 换取缺失的凭证，启动 ACP 时注入 `MODEL_API_KEY`、记忆 key 和 MCP headers |
@@ -115,7 +115,7 @@ sequenceDiagram
     R->>C: session/prompt(acpSessionId, [{text: prompt}])
     C->>D: NDJSON session/prompt
     D-->>C: session/update（token/tool/usage）
-    Note over D: 记忆：模型主动 huawei_memory_search（tool 模式）<br/>技能：dsh-skill-obs 已下载到 $AGENTRUN_DIR/skills<br/>MCP：mcp__...__12306_query_train_tickets
+    Note over D: 记忆：模型主动 huawei_memory_search（tool 模式）<br/>技能：dsh-agentarts-skill 已下载到 $AGENTRUN_DIR/skills<br/>MCP：mcp__...__12306_query_train_tickets
     C->>R: 转发 update → text_delta/tool_call/usage
     R-->>A: 事件流
     A-->>P: SSE / JSON 返回（final）
@@ -126,7 +126,7 @@ sequenceDiagram
 `agent_metadata.mcp_config` 是**数组**，每个元素一个 gateway。翻译层把**全部** gateway 转成 ACP `mcpServers`：
 
 ```
-mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
+mcp_config[i] → { name: name ?? id, type: 'http', url: endpoint,
                   headers: [{name:'Authorization', value:'Bearer <key>'}] }
         ↓ 序列化为 AGENTRUN_ACP_MCP_SERVERS（JSON）
 启动时解析为部署级 MCP 配置，openSession 将它合并进 session/new 的 mcpServers
@@ -140,7 +140,7 @@ mcp_config[i] → { name: serverName, type: 'http', url: endpoint,
 | 插件 | 职责 | 挂载方式 |
 |---|---|---|
 | `@agentarts/dsh-agentarts-memory` | 记忆召回（`huawei_memory_search` 查长期记忆）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
-| `@agentarts/dsh-skill-obs` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
+| `@agentarts/dsh-agentarts-skill` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
 | `@agentarts/dsh-agentarts-browser` | 驱动 AgentArts 浏览器沙箱（`agentarts_browser`）并管理资源/profile（`agentarts_browser_admin`） | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；env 经 `BROWSER_CHILD_ENV_PATTERN` 白名单透传，配了 `DSH_AGENTARTS_BROWSER_NAME` 才激活 |
 | `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + vendor；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |
 

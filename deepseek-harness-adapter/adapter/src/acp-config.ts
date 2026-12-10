@@ -63,7 +63,8 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
     if (typeof legacyBaseUrl === 'string' && legacyBaseUrl) childEnv.DEEPSEEK_BASE_URL = legacyBaseUrl
     return loadConfig({
         ...env,
-        agent_metadata: JSON.stringify({ mcp_gateway_config: config.metadata.mcp_gateway_config }),
+        // Runtime credentials are resolved above; do not re-read managed metadata here.
+        agent_metadata: '{}',
         DSH_ACP_MODEL: env.DSH_ACP_MODEL || modelName,
         DSH_AGENT_CWD: env.DSH_AGENT_CWD || env.DSH_ACP_CWD || env.AGENTRUN_DSH_CWD,
         DSH_SYSTEM_PROMPT: env.DSH_SYSTEM_PROMPT || config.systemPrompt,

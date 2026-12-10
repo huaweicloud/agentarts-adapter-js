@@ -1,7 +1,7 @@
 /**
  * A tiny logger that prefers the host's logger and stays quiet otherwise.
  *
- * @module dsh-skill-obs/log
+ * @module dsh-agentarts-skill/log
  */
 
 /**

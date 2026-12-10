@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
 
-import { apply, inject } from '../index.js'
+import { apply, inject, name as pluginName } from '../index.js'
 
-function context(registrations = []) {
+function context(registrations = [], logs = []) {
   return {
-    logger: { info() {}, warn() {} },
+    logger: {
+      info(message) { logs.push(`info: ${message}`) },
+      warn(message) { logs.push(`warn: ${message}`) },
+    },
     skills: {
       registerProvider(create) {
         const lifecycle = new AbortController()
@@ -30,8 +33,9 @@ function tempDir(t) {
 test('apply registers a lazy provider for skills_config without downloading', async (t) => {
   const root = tempDir(t)
   const registrations = []
+  const logs = []
   let fetches = 0
-  await apply(context(registrations), {
+  await apply(context(registrations, logs), {
     enabled: true,
     mountDir: join(root, 'skills'),
     endpoint: 'https://obs.test',
@@ -39,6 +43,8 @@ test('apply registers a lazy provider for skills_config without downloading', as
     skillsConfig: { 'id-1': { name: 'json-processor', description: 'Format JSON', version: 'v1' } },
   }, { fetchImpl: async () => { fetches += 1 } })
   assert.deepEqual(inject, ['skills'])
+  assert.equal(pluginName, 'dsh-agentarts-skill')
+  assert.ok(logs.some(line => line.includes('declared 1 skill(s): json-processor')))
   assert.equal(registrations.length, 1)
   assert.equal(fetches, 0)
   assert.equal(existsSync(join(root, 'skills')), false)
@@ -49,10 +55,11 @@ test('apply registers a lazy provider for skills_config without downloading', as
 test('apply retains eager preparation for legacy id:name:version skills', async (t) => {
   const root = tempDir(t)
   const registrations = []
+  const logs = []
   let fetches = 0
   const markdown = '---\nname: json-processor\ndescription: Legacy skill\n---\n\nLegacy body\n'
   const zip = zipSync({ 'json-processor/SKILL.md': Buffer.from(markdown) })
-  await apply(context(registrations), {
+  await apply(context(registrations, logs), {
     enabled: true,
     mountDir: join(root, 'skills'),
     endpoint: 'https://obs.test',
@@ -67,4 +74,19 @@ test('apply retains eager preparation for legacy id:name:version skills', async 
   assert.equal(registrations.length, 0)
   assert.equal(fetches, 1)
   assert.equal(existsSync(join(root, 'skills', 'json-processor', 'SKILL.md')), true)
+  assert.ok(logs.some(line => line.includes('loaded skill(s): json-processor')))
+})
+
+test('legacy preparation logs the failed skill name and reason', async (t) => {
+  const root = tempDir(t)
+  const logs = []
+  await apply(context([], logs), {
+    enabled: true,
+    mountDir: join(root, 'skills'),
+    endpoint: 'https://obs.test',
+    userBucket: 'bucket-a',
+    skills: 'id-1:json-processor:v1',
+  }, { fetchImpl: async () => new Response('missing', { status: 500 }) })
+  assert.ok(logs.some(line => line.includes('skill json-processor: download failed: HTTP 500')))
+  assert.ok(logs.some(line => line.includes('failed to load skill(s): json-processor')))
 })

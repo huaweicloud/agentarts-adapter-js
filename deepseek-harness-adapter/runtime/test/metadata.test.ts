@@ -73,4 +73,13 @@ describe('managed harness configuration', () => {
         expect(config.acpEnv['DSH_AGENTARTS_GATEWAY_ENABLED']).toBeUndefined()
         expect(config.acpEnv['UNRELATED_SECRET']).toBeUndefined()
     })
+
+    it('ignores removed mcp_gateway_config metadata and keeps only the explicit gateway URL', () => {
+        const metadata = JSON.stringify({ mcp_gateway_config: { endpoint: 'https://removed.example/mcp' } })
+        expect(loadConfig({ agent_metadata: metadata }).gateway.mcpUrl).toBeUndefined()
+        expect(loadConfig({
+            agent_metadata: metadata,
+            DSH_AGENTARTS_GATEWAY_MCP_URL: 'https://explicit.example/mcp',
+        }).gateway.mcpUrl).toBe('https://explicit.example/mcp')
+    })
 })

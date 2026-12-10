@@ -2,8 +2,8 @@
 # skills_config supplies catalog metadata and is loaded lazily by the provider.
 # Legacy id:name:version skills still use the statically injected mount directory.
 - insert:
-    - id: dsh-skill-obs
-      name: '@agentarts/dsh-skill-obs'
+    - id: dsh-agentarts-skill
+      name: '@agentarts/dsh-agentarts-skill'
       config:
         enabled: !!js Boolean(process.env.agent_metadata || process.env.AGENTRUN_SKILLS || process.env.AGENTRUN_SKILLS_CONFIG)
         mountDir: !!js (process.env.AGENTRUN_DIR || '/home/agentarts') + '/skills'
@@ -12,7 +12,7 @@
         forceRefresh: !!js process.env.AGENTRUN_SKILLS_FORCE_REFRESH === '1'
 
 # Only the legacy format needs directory discovery. A skills_config catalog is
-# supplied by dsh-skill-obs itself, so mounting this root too would duplicate names.
+# supplied by dsh-agentarts-skill itself, so mounting this root too would duplicate names.
 - id: skill-filesystem
   config:
     includeDefaultRoots: true

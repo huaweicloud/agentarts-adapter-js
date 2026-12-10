@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { loadAdapterConfig } from '../src/config.js';
+import { configDiagnostics, loadAdapterConfig } from '../src/config.js';
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -87,6 +87,36 @@ agent_metadata:
       },
     ]);
     expect(config.dsh.dshHome).toBe(join(cwd, 'custom-home'));
+  });
+
+  it('uses mcp_config.name and preserves memory_config.name in config and diagnostics', () => {
+    const config = loadAdapterConfig({
+      env: {
+        agent_metadata: JSON.stringify({
+          mcp_config: [{
+            id: 'train-query', name: 'railway', serverName: 'legacy-ignored',
+            endpoint: 'https://mcp.example/mcp',
+          }],
+          memory_config: { id: 'memory-space', name: 'Long-term memory' },
+        }),
+      },
+    });
+    expect(config.mcps[0]).toMatchObject({ id: 'train-query', serverName: 'railway' });
+    expect(config.memory).toMatchObject({ spaceId: 'memory-space', name: 'Long-term memory' });
+    expect(configDiagnostics(config).memory).toMatchObject({
+      spaceId: 'memory-space', name: 'Long-term memory',
+    });
+  });
+
+  it('no longer uses mcp_config.serverName when name is absent', () => {
+    const config = loadAdapterConfig({
+      env: {
+        agent_metadata: JSON.stringify({
+          mcp_config: [{ id: 'train-query', serverName: 'legacy-name', endpoint: 'https://mcp.example/mcp' }],
+        }),
+      },
+    });
+    expect(config.mcps[0]?.serverName).toBe('train-query');
   });
 
   it('accepts the lower-case agent_metadata env without the agent_metadata wrapper', () => {
