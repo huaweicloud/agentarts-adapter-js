@@ -13,8 +13,9 @@
 
 ## 发起对话
 
-测试环境使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer 凭据。新对话和续聊都发送 `query`，并在同一会话内复用
-`X-Hw-Agentarts-Session-Id`。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
+本地直连使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer。经网关调用时，按网关的入站认证配置构造请求。只接收网关已鉴权请求的单一身份部署可按 [协议鉴权模式](../adapter/README.md#协议鉴权模式) 配置 `trusted_gateway`。
+
+新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
 
 `project_dir` 可以选择部署工作区内的目录。同一会话使用该目录的实际路径，续聊省略 `project_dir` 时沿用已有目录。
 
