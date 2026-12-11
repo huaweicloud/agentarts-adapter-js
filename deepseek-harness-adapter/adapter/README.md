@@ -21,18 +21,18 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 通过 AgentArts 网关调用时使用 `PREFIX_MATCH`，公网基址为
 `https://{gateway_domain}/runtimes/{runtime_name}/invocations`。调用和恢复示例见 [Managed Chat 对接指南](../docs/DSH-Adapter-Invocation-对接指南.md)。
 
-### Managed Chat 鉴权模式
+### 协议鉴权模式
 
-| `AGENTARTS_MANAGED_CHAT_AUTH_MODE` | 部署配置 |
+| `AGENTARTS_PROTOCOL_AUTH_MODE` | 部署配置 |
 |---|---|
 | `bearer_token`（默认） | 设置 `AGENTARTS_PROTOCOL_TOKEN`，客户端向 Adapter 发送匹配的 Bearer。适用于本地直连和由 Adapter 校验共享令牌的部署。 |
-| `trusted_gateway` | 仅用于部署方已确认三个 Managed Chat 容器路由只能收到网关已鉴权的请求的场景。客户端按网关配置提交 `Authorization`，Adapter 使用部署身份处理会话，无需为 Managed Chat 设置 `AGENTARTS_PROTOCOL_TOKEN`。 |
+| `trusted_gateway` | 仅用于部署方已确认 Managed Chat、A2A 和 AG-UI 容器路由只能收到网关已鉴权的请求的场景。客户端按网关配置提交凭据，Adapter 使用部署身份处理会话，无需设置 `AGENTARTS_PROTOCOL_TOKEN`。 |
 
-`trusted_gateway` 下，同一部署的所有请求共享一个身份，适用于单一调用身份。调用方提供的 `X-Hw-Agentgateway-User-Id` 不参与身份判定。容器路由可被客户端直连的部署应使用 `bearer_token`。
+`trusted_gateway` 下，同一部署的所有请求共享一个身份，适用于单一调用身份。调用方提供的 `X-Hw-Agentgateway-User-Id` 不参与身份判定。容器路由可被客户端直连的部署应使用 `bearer_token`。显式配置的 `AGENTARTS_MANAGED_CHAT_AUTH_MODE` 仍可单独覆盖 Managed Chat。
 
-仓库根目录的 AgentArts 托管 Dockerfile 默认设置 `trusted_gateway`。直接运行该镜像进行本地调用时，设置 `AGENTARTS_MANAGED_CHAT_AUTH_MODE=bearer_token` 和 `AGENTARTS_PROTOCOL_TOKEN`。
+仓库根目录的 AgentArts 托管 Dockerfile 默认设置 `AGENTARTS_PROTOCOL_AUTH_MODE=trusted_gateway`。直接运行该镜像进行本地调用时，设置 `AGENTARTS_PROTOCOL_AUTH_MODE=bearer_token` 和 `AGENTARTS_PROTOCOL_TOKEN`。
 
-SDK `0.0.11` 在执行认证回调前仍要求容器请求携带 `Authorization`。当前 `trusted_gateway` 适用于网关保留原始头的部署。支持网关剥离原始头由 [SDK #35](https://github.com/huaweicloud/agentarts-sdk-js/issues/35) 跟踪。
+Managed Chat 的 SDK `0.0.11` 在执行认证回调前仍要求容器请求携带 `Authorization`。支持省略原始头由 [SDK #35](https://github.com/huaweicloud/agentarts-sdk-js/issues/35) 跟踪。A2A 和 AG-UI 在 `trusted_gateway` 模式下可以接收网关省略原始 `Authorization` 的请求。
 
 ### 携带 Agent Identity 凭证
 
@@ -59,7 +59,7 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ## A2A 与 AG-UI
 
-设置 `AGENTARTS_PROTOCOL_TOKEN` 启用两个 SDK 完整协议服务，token 至少 32 字节。沿用 SDK 本地示例，一个 token 代表一个部署身份。云上需由部署方提供认证与网关路由。
+独立 HTTP 入口中的 A2A 和 AG-UI 可通过 `trusted_gateway` 启用。本地直连可设置至少 32 字节的 `AGENTARTS_PROTOCOL_TOKEN`，由 Adapter 校验共享令牌。一个令牌代表一个部署身份。
 
 | 设置 | 用途 |
 |---|---|
@@ -77,7 +77,7 @@ A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询�
 `agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.11` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
-# 使用同一个 DSH_HOME，并按上文设置 AGENTARTS_PROTOCOL_TOKEN。
+# 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。
 agentarts-adapter prepare-profile
 agentarts-adapter prepare-hosted-profile
 dsh --profile agentarts

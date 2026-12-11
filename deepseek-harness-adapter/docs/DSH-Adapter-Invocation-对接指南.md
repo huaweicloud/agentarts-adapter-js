@@ -13,7 +13,7 @@
 
 ## 发起对话
 
-本地直连使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer。经网关调用时，按网关的入站认证配置构造请求。只接收网关已鉴权请求的单一身份部署可按 [Managed Chat 鉴权模式](../adapter/README.md#managed-chat-鉴权模式) 配置 `trusted_gateway`。
+本地直连使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer。经网关调用时，按网关的入站认证配置构造请求。只接收网关已鉴权请求的单一身份部署可按 [协议鉴权模式](../adapter/README.md#协议鉴权模式) 配置 `trusted_gateway`。
 
 新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
 

@@ -81,6 +81,17 @@ it('rejects an unrecognized Managed Chat authentication mode', () => {
         .toThrow('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
 })
 
+it('allows Managed Chat to override the shared authentication mode', async () => {
+    const token = 'local-protocol-token-for-managed-chat'
+    const authenticate = createManagedChatAuthenticator({ AGENTARTS_PROTOCOL_AUTH_MODE: 'trusted_gateway',
+        AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'bearer_token', AGENTARTS_PROTOCOL_TOKEN: token })
+    const signal = new AbortController().signal
+    expect(await authenticate({ headers: {}, signal })).toBeNull()
+    expect(await authenticate({ headers: { authorization: 'Bearer ' + token }, signal })).toEqual({
+        tenantId: 'deployment', subject: 'protocol-client',
+    })
+})
+
 it.each([
     { mode: undefined, protocolToken: undefined, allowed: false },
     { mode: 'bearer_token', protocolToken: 'local-protocol-token-for-managed-chat', allowed: false },
@@ -88,6 +99,7 @@ it.each([
 ])('handles forwarded Managed Chat requests with auth mode $mode', async ({ mode, protocolToken, allowed }) => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-chat-auth-'))
     const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', undefined)
     vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', mode)
     vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', protocolToken)
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)

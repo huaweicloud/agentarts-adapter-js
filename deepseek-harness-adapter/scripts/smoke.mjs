@@ -13,9 +13,11 @@ import { fileURLToPath } from 'node:url'
 import { materializeHostedProfile } from '../adapter/dist/hosted-profile.js'
 
 const local = path => fileURLToPath(new URL(path, import.meta.url))
-const [mode, dshBin, ...rest] = process.argv.slice(2)
+const cliArgs = process.argv.slice(2)
+const trustedGateway = cliArgs.includes('--trusted-gateway')
+const [mode, dshBin, ...rest] = cliArgs.filter(arg => arg !== '--trusted-gateway')
 assert.ok(mode === undefined || (mode === '--hosted-profile' && dshBin && !rest.length),
-    'Usage: node scripts/smoke.mjs [--hosted-profile /path/to/dsh/lib/bin.js]')
+    'Usage: node scripts/smoke.mjs [--trusted-gateway] [--hosted-profile /path/to/dsh/lib/bin.js]')
 async function port() {
     const server = createServer().listen(0, '127.0.0.1')
     await once(server, 'listening')
@@ -27,11 +29,18 @@ const dir = await mkdtemp(join(tmpdir(), 'agentarts-smoke-'))
 const main = await port()
 const base = 'http://127.0.0.1:' + main
 const prefix = '/runtimes/managed-smoke/invocations'
+const token = randomUUID()
 const gateway = createHttpServer((incoming, outgoing) => {
     if (!incoming.url?.startsWith(prefix + '/')) return outgoing.writeHead(404).end()
-    const upstream = request(base + incoming.url.slice(prefix.length), {
-        method: incoming.method, headers: incoming.headers,
-    }, response => {
+    const path = incoming.url.slice(prefix.length)
+    const headers = { ...incoming.headers }
+    if (trustedGateway && path !== '/ping') {
+        if (headers.authorization !== 'Bearer ' + token) return outgoing.writeHead(401).end()
+        // Exercise protocols without the original credential after the gateway authenticates the caller.
+        // Managed Chat SDK 0.0.11 still requires this header to dispatch its auth callback.
+        if (!path.startsWith('/v1/chat/')) delete headers.authorization
+    }
+    const upstream = request(base + path, { method: incoming.method, headers }, response => {
         outgoing.writeHead(response.statusCode, response.headers)
         response.pipe(outgoing)
     })
@@ -42,7 +51,6 @@ const gateway = createHttpServer((incoming, outgoing) => {
 gateway.listen(0, '127.0.0.1')
 await once(gateway, 'listening')
 const rpc = 'http://127.0.0.1:' + gateway.address().port + prefix
-const token = randomUUID()
 const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': 'rounds' }
 const post = (url, body, extra = {}) => fetch(url, { method: 'POST', headers: { ...headers, ...extra },
     body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })
@@ -52,7 +60,9 @@ const child = spawn(process.execPath, args, {
     cwd: dir, env: { ...process.env, AGENT_RUNTIME_TYPE: 'DSH', AGENT_SERVER_HOST: '127.0.0.1',
         AGENTRUN_MAX_CONCURRENCY: '2', AGENT_SERVER_PORT: String(main), DSH_AGENT_CWD: dir, AGENTRUN_DIR: dir,
         ...(dshBin ? { DSH_HOME: dir } : {}),
-        AGENTARTS_PROTOCOL_TOKEN: token, AGENTARTS_PROTOCOL_PUBLIC_ORIGIN: rpc,
+        AGENTARTS_MANAGED_CHAT_AUTH_MODE: undefined,
+        AGENTARTS_PROTOCOL_AUTH_MODE: trustedGateway ? 'trusted_gateway' : 'bearer_token',
+        AGENTARTS_PROTOCOL_TOKEN: trustedGateway ? undefined : token, AGENTARTS_PROTOCOL_PUBLIC_ORIGIN: rpc,
         AGENTARTS_PROTOCOL_STORAGE_DIR: dir, AGENTARTS_EVENT_STORAGE_DIR: dir,
         DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(local('../runtime/test/fixtures/fake-acp.mjs').replaceAll('\\', '/')),
     }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -117,6 +127,11 @@ try {
     ws.send(JSON.stringify({ sessionId: 'rounds', prompt: 'again' }))
     assert.equal((await end).text, 'Hello')
     ws.close()
+    const deniedCard = await fetch(rpc + '/.well-known/agent-card.json', {
+        headers: { ...headers, authorization: 'Bearer invalid-test-key' },
+    })
+    assert.equal(deniedCard.status, 401)
+    await deniedCard.text()
     const card = await fetch(rpc + '/.well-known/agent-card.json', { headers })
     assert.equal(card.status, 200)
     assert.deepEqual((await card.json()).supportedInterfaces.map(entry => entry.url), [rpc + '/a2a', rpc + '/a2a/rest'])
@@ -154,14 +169,17 @@ try {
     assert.match(await heldResponse.text(), /event: chat.interrupt_result/)
     const cancelled = await task('CancelTask', { id: taskId })
     assert.match(JSON.stringify(cancelled), /CANCEL[L]?ED/i)
-    const agui = await post(rpc + '/ag-ui', { threadId: 'thread', runId: 'r1',
-        messages: [{ id: 'u', role: 'user', content: 'hi' }] })
+    const aguiRequest = { threadId: 'thread', runId: 'r1', messages: [{ id: 'u', role: 'user', content: 'hi' }] }
+    const deniedAgui = await post(rpc + '/ag-ui', aguiRequest, { authorization: 'Bearer invalid-test-key' })
+    assert.equal(deniedAgui.status, 401)
+    await deniedAgui.text()
+    const agui = await post(rpc + '/ag-ui', aguiRequest)
     const events = await agui.text()
     assert.match(events, /TEXT_MESSAGE_CONTENT/)
     assert.match(events, /TOOL_CALL_RESULT/)
     assert.match(events, /RUN_FINISHED/)
     assert.doesNotMatch(events, /RUN_ERROR/)
-    console.log('OK: PREFIX_MATCH ping, Managed Chat approval/history/interrupt, WS, A2A and AG-UI')
+    console.log(`OK: PREFIX_MATCH ping, Managed Chat approval/history/interrupt, WS, A2A and AG-UI (${trustedGateway ? 'trusted gateway' : 'Bearer token'})`)
 } catch (error) {
     console.error(logs)
     throw error

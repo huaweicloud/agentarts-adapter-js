@@ -41,7 +41,7 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ENV NODE_ENV=production \
     AGENT_SERVER_HOST=0.0.0.0 \
     AGENT_SERVER_PORT=18092 \
-    AGENTARTS_MANAGED_CHAT_AUTH_MODE=trusted_gateway
+    AGENTARTS_PROTOCOL_AUTH_MODE=trusted_gateway
 
 WORKDIR /app/deepseek-harness-adapter
 

@@ -4,8 +4,20 @@ import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
 import type { HarnessEvent, HarnessRunner } from './runner.js'
 
 const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
+const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
+const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
+type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
 
-export function createProtocolAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
+export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
+    key: typeof PROTOCOL_AUTH_MODE | typeof MANAGED_CHAT_AUTH_MODE = PROTOCOL_AUTH_MODE): ProtocolAuthMode {
+    const mode = env[key] ?? 'bearer_token'
+    if (mode === 'bearer_token' || mode === 'trusted_gateway') return mode
+    throw new Error(`${key} must be bearer_token or trusted_gateway`)
+}
+
+function createProtocolAuthenticator(env: NodeJS.ProcessEnv, mode: ProtocolAuthMode): ProtocolAuthenticator {
+    // The deployment must restrict these routes to requests authenticated by the gateway.
+    if (mode === 'trusted_gateway') return () => deploymentPrincipal
     const token = env.AGENTARTS_PROTOCOL_TOKEN
     if (!token) return () => null
     if (Buffer.byteLength(token) < 32) throw new Error('AGENTARTS_PROTOCOL_TOKEN must contain at least 32 bytes')
@@ -18,19 +30,12 @@ export function createProtocolAuthenticator(env: NodeJS.ProcessEnv): ProtocolAut
 }
 
 export function createManagedChatAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
-    switch (env.AGENTARTS_MANAGED_CHAT_AUTH_MODE ?? 'bearer_token') {
-        case 'bearer_token':
-            return createProtocolAuthenticator(env)
-        case 'trusted_gateway':
-            // The deployment must restrict these routes to requests authenticated by the gateway.
-            return () => deploymentPrincipal
-        default:
-            throw new Error('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
-    }
+    const key = env[MANAGED_CHAT_AUTH_MODE] === undefined ? PROTOCOL_AUTH_MODE : MANAGED_CHAT_AUTH_MODE
+    return createProtocolAuthenticator(env, readProtocolAuthMode(env, key))
 }
 
-export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv) {
-    const authenticate = createProtocolAuthenticator(env)
+export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {
+    const authenticate = createProtocolAuthenticator(env, authMode)
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
     const storage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
