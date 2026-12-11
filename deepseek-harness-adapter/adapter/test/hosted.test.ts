@@ -10,6 +10,7 @@ import { startHostedHarness } from '../src/app.js'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
 import { ManagedChatSessions, managedChatSessionKey } from '../src/managed-chat-sessions.js'
+import { createManagedChatAuthenticator } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 it('hosts a non-DSH runner and shuts it down once with an idle websocket', async () => {
@@ -72,6 +73,68 @@ it('passes the disabled token stream setting to hosted ACP with the stream bundl
         expect(runner.runtime.ready).toBe(true)
     } finally {
         await runner.dispose()
+    }
+})
+
+it('rejects an unrecognized Managed Chat authentication mode', () => {
+    expect(() => createManagedChatAuthenticator({ AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'auto' }))
+        .toThrow('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
+})
+
+it.each([
+    { mode: undefined, protocolToken: undefined, allowed: false },
+    { mode: 'bearer_token', protocolToken: 'local-protocol-token-for-managed-chat', allowed: false },
+    { mode: 'trusted_gateway', protocolToken: undefined, allowed: true },
+])('handles forwarded Managed Chat requests with auth mode $mode', async ({ mode, protocolToken, allowed }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-chat-auth-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', mode)
+    vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', protocolToken)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', undefined)
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
+        const dsh = new DshRunner(config)
+        const turn = vi.spyOn(dsh, 'runManagedTurn')
+        service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0 })
+        await once(service.main, 'listening')
+        const base = `http://127.0.0.1:${(service.main.address() as { port: number }).port}/v1/chat`
+        const request = (route: string, body?: object, authorization = 'Bearer gateway-api-key', userId = 'user-one') =>
+            fetch(`${base}/${route}`, {
+                method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+                headers: { 'content-type': 'application/json', 'x-hw-agentarts-session-id': 'chat-auth',
+                    'x-hw-agentgateway-user-id': userId, ...(authorization ? { authorization } : {}) },
+                signal: AbortSignal.timeout(8000),
+            })
+
+        // SDK 0.0.11 requires the original header before it invokes the authenticator.
+        const stripped = await request('history?page_idx=1', undefined, '')
+        expect(stripped.status).toBe(401)
+        await stripped.text()
+
+        const chat = await request('completions', { query: 'chat gateway auth fixture' })
+        const chatBody = await chat.text()
+        const history = await request('history?page_idx=1', undefined, undefined, 'user-two')
+        const interruption = await request('interrupt', { intent: 'cancel' })
+        expect([chat.status, history.status, interruption.status]).toEqual(Array(3).fill(allowed ? 200 : 401))
+        const [historyBody, interruptionBody] = await Promise.all([history.text(), interruption.json()])
+        if (allowed) {
+            expect(turn).toHaveBeenCalledWith(expect.objectContaining({
+                principal: { tenantId: 'deployment', subject: 'protocol-client' },
+            }), expect.any(AbortSignal))
+            expect(chatBody).toContain('event: chat.final')
+            expect(historyBody).toContain('chat gateway auth fixture')
+            expect(interruptionBody).toMatchObject({ ok: false, data: { result: { message: 'No active turn' } } })
+        } else {
+            expect(turn).not.toHaveBeenCalled()
+        }
+    } finally {
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
     }
 })
 

@@ -7,7 +7,7 @@ import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type Ru
 import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
-import { createProtocolAuthenticator } from './protocol-options.js'
+import { createManagedChatAuthenticator } from './protocol-options.js'
 
 type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
 interface PendingQuestion {
@@ -58,6 +58,7 @@ function* chunks(text: string) {
 
 /** Bind the SDK's HTTP contract to the hosted DSH execution. */
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
+    const authenticate = createManagedChatAuthenticator(process.env)
     const active = new Map<string, ActiveTurn | null>()
     const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
     const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
@@ -174,7 +175,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
     }
 
     return mountManagedChatHttp(app, {
-        authenticate: createProtocolAuthenticator(process.env),
+        authenticate,
         async startChat(body, ctx) {
             const key = keyFor(ctx)
             if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')

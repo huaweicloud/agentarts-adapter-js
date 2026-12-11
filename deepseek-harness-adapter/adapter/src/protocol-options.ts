@@ -3,6 +3,8 @@ import { FileProtocolStorage, type ProtocolAuthenticator } from '@huaweicloud/ag
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
 import type { HarnessEvent, HarnessRunner } from './runner.js'
 
+const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
+
 export function createProtocolAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
     const token = env.AGENTARTS_PROTOCOL_TOKEN
     if (!token) return () => null
@@ -11,7 +13,19 @@ export function createProtocolAuthenticator(env: NodeJS.ProcessEnv): ProtocolAut
     return ({ headers }) => {
         const value = Buffer.from(typeof headers.authorization === 'string' ? headers.authorization : '')
         return value.length === expected.length && timingSafeEqual(value, expected)
-            ? { tenantId: 'deployment', subject: 'protocol-client' } : null
+            ? deploymentPrincipal : null
+    }
+}
+
+export function createManagedChatAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
+    switch (env.AGENTARTS_MANAGED_CHAT_AUTH_MODE ?? 'bearer_token') {
+        case 'bearer_token':
+            return createProtocolAuthenticator(env)
+        case 'trusted_gateway':
+            // The deployment must restrict these routes to requests authenticated by the gateway.
+            return () => deploymentPrincipal
+        default:
+            throw new Error('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
     }
 }
 
