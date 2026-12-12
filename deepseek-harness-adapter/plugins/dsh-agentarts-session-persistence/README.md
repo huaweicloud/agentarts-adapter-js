@@ -29,8 +29,6 @@ dsh --profile tui
 
 记忆库端点需支持 `prev_seq`。多进程使用同一个 Space 时，每个会话由一个进程负责写入。
 
-支持远端会话打开扩展的 DSH ACP 会调用插件的会话查询能力，区分会话存在、缺失和初始化未完成。在托管 Adapter 启用该能力后，DSH 使用网关授权的会话 ID 从 Memory 创建或恢复会话。
-
 ## 使用 IAM 认证
 
 在 AgentArts 运行时启用有目标记忆库数据面权限的委托，并为插件设置 `authType: IAM`。记忆库需启用 IAM 入站认证。通过 `AGENTARTS_MEMORY_DATA_ENDPOINT` 和 `AGENTARTS_MEMORY_SPACE_ID` 配置目标记忆库，并将 `HUAWEICLOUD_SDK_REGION` 设置为记忆库所在区域。

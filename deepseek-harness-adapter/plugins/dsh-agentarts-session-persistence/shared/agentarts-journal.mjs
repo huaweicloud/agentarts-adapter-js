@@ -139,14 +139,8 @@ export class SessionJournal {
     return page;
   }
 
-  async head(id, signal, { allowMissing = false } = {}) {
-    let session;
-    try {
-      session = await this.#store.getSession(id, signal);
-    } catch (error) {
-      if (allowMissing && error?.kind === 'not_found' && error.code === 'AgentArts.01020005') return undefined;
-      throw error;
-    }
+  async head(id, signal) {
+    const session = await this.#store.getSession(id, signal);
     if (session?.id !== id) throw new Error('AgentArts returned a different session ID');
     if (session.meta?.harness?.storage !== MESSAGE_STORAGE) throw new Error('Session is not an AgentArts runtime message Session');
     if (session.meta.harness.format !== this.#codec.format) throw new Error('Unsupported AgentArts runtime format');

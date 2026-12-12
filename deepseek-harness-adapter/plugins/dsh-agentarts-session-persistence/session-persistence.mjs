@@ -113,20 +113,6 @@ export class DshSessionPersistence extends SessionPersistence {
       return { header: harnessMetadata(head).header, revision: SessionPersistenceRevision(head.revision), eventCount: head.next_seq };
     } catch (error) { if (error instanceof SessionSeedPendingError || error?.kind === 'not_found') return undefined; throw error; }
   }
-  async lookupPlatformSession(id, { signal } = {}) {
-    signal?.throwIfAborted();
-    const head = await this.journal.head(id, signal, { allowMissing: true });
-    if (!head) return { state: 'missing' };
-    try {
-      const { header } = harnessMetadata(head);
-      assertStoredId(id, header);
-      assertVersion(header);
-      return { state: 'ready', header };
-    } catch (error) {
-      if (error instanceof SessionSeedPendingError) return { state: 'initializing' };
-      throw error;
-    }
-  }
   async forkSession(id, target = randomUUID()) {
     return this.openWriter(target, () => this.journal.forkRuntimeSession(id, target));
   }
