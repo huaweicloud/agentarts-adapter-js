@@ -78,7 +78,6 @@ test('plugin defaults to Bearer and signs IAM requests with the metadata token',
   const env = {
     AGENTARTS_MEMORY_DATA_ENDPOINT: '',
     AGENTARTS_MEMORY_SPACE_ID: 'fixture-space',
-    DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED: '0',
     HUAWEICLOUD_SDK_REGION: 'cn-north-4',
   };
   for (const [key, value] of Object.entries(env)) {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { BROWSER_CHILD_ENV_PATTERN, SESSION_PERSISTENCE_BTW_ENABLED_ENV, readInstrumentationChildEnv } from '@agentarts/harness-dsh-shared'
+import { BROWSER_CHILD_ENV_PATTERN, readInstrumentationChildEnv } from '@agentarts/harness-dsh-shared'
 
 interface Metadata {
     system_prompt?: string
@@ -44,7 +44,6 @@ export function childEnvironment(env: NodeJS.ProcessEnv): Record<string, string>
         'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'LC_ALL', 'TZ',
         'DSH_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'DSH_TELEMETRY_DISABLED',
         'DSH_ACP_MCP_STARTUP_MODE', 'DSH_ACP_MCP_STARTUP_TIMEOUT_MS', 'DSH_ACP_CHILD_STDERR',
-        SESSION_PERSISTENCE_BTW_ENABLED_ENV,
         'AGENTRUN_DIR',
         'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
         'NODE_TLS_REJECT_UNAUTHORIZED'])

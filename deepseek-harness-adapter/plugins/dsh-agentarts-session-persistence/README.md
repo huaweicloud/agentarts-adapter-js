@@ -24,9 +24,8 @@ dsh --profile tui
 | `endpoint` | `AGENTARTS_MEMORY_DATA_ENDPOINT` | AgentArts 记忆库数据面地址 |
 | `spaceId` | `AGENTARTS_MEMORY_SPACE_ID` | 记忆库 Space ID |
 | `apiKey` | `HUAWEICLOUD_SDK_MEMORY_API_KEY` | 记忆库数据面 API Key |
-| `enableBtw` | `DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED` | 启用 `/btw` 旁问 |
 
-在 Cordis 配置中选择 `authType: API_KEY`（默认）或 `authType: IAM`。`endpoint` 和 `spaceId` 优先读取非空的环境变量，其次读取 Cordis 配置。`enableBtw` 默认关闭，优先读取环境变量中的 `1` / `true` 或 `0` / `false`，其次读取 Cordis 配置。`apiKey` 是秘密字段，显式的非空值优先于环境变量。建议通过环境变量注入密钥。
+在 Cordis 配置中选择 `authType: API_KEY`（默认）或 `authType: IAM`。`endpoint` 和 `spaceId` 优先读取非空的环境变量，其次读取 Cordis 配置。`apiKey` 是秘密字段，显式的非空值优先于环境变量。建议通过环境变量注入密钥。
 
 记忆库端点需支持 `prev_seq`。多进程使用同一个 Space 时，每个会话由一个进程负责写入。
 
@@ -55,7 +54,3 @@ IAM 模式只从 [AgentArts 运行时 metadata 服务](https://support.huaweiclo
 | 删除会话 | `agentarts:memorySpace:deleteCoreSpaceSession` |
 
 按运行时或租户配置独立的委托和 Space，并用单个 Space 的 URN 限定授权范围。需要在同一 Space 内进一步限制访问时，按接口授权说明分别配置 `agentarts:MemoryActorId` 或 `agentarts:MemorySessionId` 条件。插件创建会话时发送 `id` 和 `meta`，列出会话时只发送分页参数。配置条件后，验证创建、列表、恢复和写入能访问预期数据，越权请求会被拒绝。[创建会话授权](https://support.huaweicloud.com/api-agentarts/CreateCoreSpaceSession.html) · [查询会话列表授权](https://support.huaweicloud.com/api-agentarts/ListCoreSpaceSessions.html) · [查询会话详情授权](https://support.huaweicloud.com/api-agentarts/ShowCoreSpaceSession.html)
-
-## 使用 `/btw` 旁问
-
-连接支持 Messages `branch` 的端点后，在配置中将 `enableBtw` 设为 `true`，或在启动前设置 `DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED=1`。在 DSH 会话中输入 `/btw <问题>`。

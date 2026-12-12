@@ -2,7 +2,6 @@ import Schema from '@deepseek-ai/schemastery';
 import { SessionJournal } from './shared/agentarts-journal.mjs';
 import { AgentArtsMemoryClient, resolveMemoryEndpoint } from './shared/agentarts-memory-client.mjs';
 import { CredentialProvider, MEMORY_API_KEY_ENV } from './shared/credential-provider.mjs';
-import { btwCommand } from './btw.mjs';
 import { dshCodec } from './message-codec.mjs';
 import { DshSessionPersistence } from './session-persistence.mjs';
 
@@ -12,7 +11,6 @@ export const Config = Schema.object({
   spaceId: Schema.string(),
   authType: Schema.union(['API_KEY', 'IAM']).default('API_KEY').description('AgentArts memory data-plane authentication.'),
   apiKey: Schema.string().role('secret').description(`AgentArts memory API key; defaults to ${MEMORY_API_KEY_ENV}.`),
-  enableBtw: Schema.boolean().default(false).description('Enable /btw and save side questions in AgentArts message branches.'),
 });
 
 export async function apply(ctx, config = {}) {
@@ -29,7 +27,4 @@ export async function apply(ctx, config = {}) {
   });
   const memory = new AgentArtsMemoryClient(endpoint, spaceId, credentialProvider);
   await ctx.plugin(DshSessionPersistence, new SessionJournal(memory, dshCodec));
-  const btw = process.env.DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED?.trim().toLowerCase();
-  const enableBtw = ['1', 'true'].includes(btw) || (!['0', 'false'].includes(btw) && config.enableBtw);
-  if (enableBtw) await ctx.plugin(btwCommand(memory));
 }

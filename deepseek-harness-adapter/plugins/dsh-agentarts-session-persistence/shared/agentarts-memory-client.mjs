@@ -133,10 +133,8 @@ export class AgentArtsMemoryClient {
 
   deleteSession(id) { return this.#request('DELETE', sessionPath(id)); }
 
-  listMessages(id, { offset, limit, signal, branch, includeParents }) {
+  listMessages(id, { offset, limit, signal }) {
     const query = new URLSearchParams({ sort_by: 'seq', order: 'asc', offset: String(offset), limit: String(limit) });
-    if (branch !== undefined) query.set('branch', branch);
-    if (includeParents !== undefined) query.set('include_parents', String(includeParents));
     return this.#request('GET', messagesPath(id) + '?' + query, undefined, false, signal);
   }
 
