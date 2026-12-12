@@ -10,7 +10,8 @@ import type { RoundHandle } from '../scheduler/run.js'
  * 终态：执行层暂存 driver 的 final/error，outcome 结算后恰好发一个终态。
  */
 export function createWsHandler<T>(scheduler: { run(request: T, signal?: AbortSignal): Promise<RoundHandle> },
-    slots: { acquireSlot(): { release(): void } }, decode: (payload: any, fallback?: string | null) => T) {
+    slots: { acquireSlot(): { release(): void } },
+    decode: (payload: any, header: string | null | undefined, signal: AbortSignal) => T | Promise<T>) {
     return async (ws: WebSocketConnection, ctx: RequestContext): Promise<void> => {
         while (!ws.closed) {
             let payload: any
@@ -22,9 +23,9 @@ export function createWsHandler<T>(scheduler: { run(request: T, signal?: AbortSi
             }
             let req
             try {
-                // sessionId 优先级：payload > 升级请求头 > 生成（与 invocations 对齐）
-                req = decode(payload, ctx.sessionId)
+                req = await decode(payload, ctx.sessionId, ws.signal)
             } catch (err) {
+                if (ws.closed) return
                 await ws.sendJson({ type: 'error', message: (err as Error).message })
                 continue
             }

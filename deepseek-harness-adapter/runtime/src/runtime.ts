@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 
 import { AcpClient, type AcpSessionInfo } from './acp-client.js'
 import { AsyncQueue } from './async-queue.js'
-import { RuntimeError, toRuntimeError } from './errors.js'
+import { AcpError, RuntimeError, toRuntimeError } from './errors.js'
 import {
     GatewayResolver,
     describeMcpServers,
@@ -66,6 +66,22 @@ function resumeError(error: unknown): Error {
         return wrap('session is already active', 'session_conflict', 409)
     }
     return error instanceof Error ? error : new Error(message)
+}
+
+function platformOpenError(error: unknown): unknown {
+    if (!(error instanceof AcpError)) return error
+    const code = (error.data as { code?: unknown } | undefined)?.code
+    switch (code) {
+        case 'session_conflict':
+        case 'session_cwd_mismatch':
+            return new RuntimeError(error.message, { code, statusCode: 409, cause: error })
+        case 'invalid_project_dir':
+            return new RuntimeError(error.message, { code, statusCode: 400, cause: error })
+        case 'session_initializing':
+            return new RuntimeError(error.message, { code, statusCode: 503, cause: error })
+        default:
+            return error
+    }
 }
 
 interface TextState {
@@ -374,9 +390,14 @@ export class AcpRuntime {
         return this.clientPromise
     }
 
+    async supportsPlatformSessions(signal?: AbortSignal): Promise<boolean> {
+        return (await waitForSetup(this.ensureClient(), signal)).supportsPlatformSessions
+    }
+
     private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
         const store = options?.sessionStore
-        if (store && request.acpSessionId !== undefined) {
+        const platformSessionId = options?.platformSessionId
+        if ((store || platformSessionId !== undefined) && request.acpSessionId !== undefined) {
             throw new RuntimeError('ACP session is assigned by the runtime', {
                 code: 'invalid_request', statusCode: 400,
             })
@@ -387,9 +408,15 @@ export class AcpRuntime {
         })
         const stored = store && !existing ? await waitForSetup(store.get(request.sessionId), signal) : undefined
         const binding = existing ?? stored
-        const requestedCwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
+        if (platformSessionId !== undefined && binding && binding.acpSessionId !== platformSessionId) {
+            throw new RuntimeError('The existing DSH session ID differs from X-Hw-Agentarts-Session-Id', {
+                code: 'session_conflict', statusCode: 409,
+            })
+        }
+        const requestedCwd = path.resolve(request.cwd ??
+            (store || platformSessionId !== undefined ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
         const resolveCwd = options?.resolveCwd
-        const cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
+        let cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
         if (binding && binding.cwd !== cwd) {
             let boundCwd = binding.cwd
             if (resolveCwd) {
@@ -402,11 +429,17 @@ export class AcpRuntime {
         if (existing) return { entry: existing, reused: true }
 
         const previousAcpId = stored?.acpSessionId ?? request.acpSessionId
-        if (previousAcpId && this.byAcp.has(previousAcpId)) {
+        const requestedAcpId = platformSessionId ?? previousAcpId
+        if (requestedAcpId && this.byAcp.has(requestedAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
         const client = await waitForSetup(this.ensureClient(), signal)
         if (signal?.aborted) throw cancelledBeforeStart()
+        if (platformSessionId !== undefined && !client.supportsPlatformSessions) {
+            throw new RuntimeError('The ACP child cannot open sessions in AgentArts Memory', {
+                code: 'acp_session_id_unsupported', statusCode: 502,
+            })
+        }
         let mcpServers = normalizeMcpServers(request.mcpServers)
         const gateway = await waitForSetup(this.gateway.resolve(request.gateway ?? {}), signal)
         if (gateway !== null) {
@@ -419,14 +452,27 @@ export class AcpRuntime {
         if (signal?.aborted) throw cancelledBeforeStart()
         let acpSessionId: string
         let configOptions: unknown
-        if (previousAcpId !== undefined) {
+        let reused = stored !== undefined
+        const acpServers = mcpServers as unknown as Record<string, unknown>[]
+        if (platformSessionId !== undefined) {
+            const opened = await client.openPlatformSession({
+                sessionId: platformSessionId,
+                workspaceRoot: this.config.workspaceCwd,
+                requestedCwd: request.cwd === undefined ? undefined : cwd,
+                mcpServers: acpServers,
+            }).catch((error: unknown) => { throw platformOpenError(error) })
+            acpSessionId = opened.sessionId
+            cwd = opened.cwd
+            configOptions = opened.configOptions
+            reused = opened.reused
+        } else if (previousAcpId !== undefined) {
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client
                 .resumeSession({
                     sessionId: previousAcpId,
                     cwd,
-                    mcpServers: mcpServers as unknown as Record<string, unknown>[],
+                    mcpServers: acpServers,
                 })
                 .catch((error: unknown) => {
                     throw resumeError(error)
@@ -434,9 +480,10 @@ export class AcpRuntime {
             acpSessionId = previousAcpId
             configOptions = resumed.configOptions
         } else {
+            if (signal?.aborted) throw cancelledBeforeStart()
             const created = await client.newSession({
                 cwd,
-                mcpServers: mcpServers as unknown as Record<string, unknown>[],
+                mcpServers: acpServers,
             })
             acpSessionId = created.sessionId
             configOptions = created.configOptions
@@ -446,6 +493,10 @@ export class AcpRuntime {
                 code: 'acp_error',
                 statusCode: 502,
             })
+        }
+        if (platformSessionId !== undefined && acpSessionId !== platformSessionId) {
+            await client.closeSession(acpSessionId).catch(() => {})
+            throw new RuntimeError('DSH returned an unexpected session ID', { code: 'acp_error', statusCode: 502 })
         }
 
         const entry: SessionEntry = {
@@ -469,7 +520,7 @@ export class AcpRuntime {
         this.sessions.set(entry.key, entry)
         this.byAcp.set(entry.acpSessionId, entry)
         this.prune()
-        return { entry, reused: stored !== undefined }
+        return { entry, reused }
     }
 
     private async applyModelConfig(

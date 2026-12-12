@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { FileProtocolStorage, type ProtocolAuthenticator } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticator } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
-import type { HarnessEvent, HarnessRunner } from './runner.js'
+import type { HarnessEvent, HarnessRequest, HarnessRunner } from './runner.js'
 
-const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
+export const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
 const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
@@ -41,8 +41,13 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
     const storage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
         key ? { encryptionKey: Buffer.from(key, 'hex') } : {})
     const allowedOrigins = env.AGENTARTS_PROTOCOL_ORIGINS?.split(',').map(value => value.trim()).filter(Boolean)
-    const execute: ExecuteProtocolTurn = (principal, id, prompt, signal, publish) =>
-        executeTurn(runner, sessionKey(principal, id), prompt, signal, publish)
+    const execute: ExecuteProtocolTurn = (principal, id, prompt, signal, publish) => {
+        const headerId = AgentArtsRuntimeContext.getSessionId()
+        return executeTurn(runner, {
+            sessionId: sessionKey(principal, id), prompt,
+            ...(headerId == null ? {} : { platformSession: { id: headerId, principal } }),
+        }, signal, publish)
+    }
     return { authenticate, storage, allowedOrigins, executeTurn: execute }
 }
 
@@ -52,10 +57,10 @@ function sessionKey(principal: { tenantId: string; subject: string }, id: string
     return createHash('sha256').update(JSON.stringify([principal.tenantId, principal.subject, id])).digest('hex')
 }
 
-async function executeTurn(runner: HarnessRunner, sessionId: string, prompt: string, signal: AbortSignal,
+async function executeTurn(runner: HarnessRunner, request: HarnessRequest, signal: AbortSignal,
     publish: (event: HarnessEvent) => void | Promise<void>) {
-    if (!prompt.trim()) throw new Error('A user text message is required')
-    const turn = await runner.runTurn({ sessionId, prompt }, signal)
+    if (!request.prompt.trim()) throw new Error('A user text message is required')
+    const turn = await runner.runTurn(request, signal)
     try {
         for await (const event of turn.events) {
             if (signal.aborted) break

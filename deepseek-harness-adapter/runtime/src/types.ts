@@ -187,6 +187,8 @@ export interface TurnOptions {
     skills?: readonly string[]
     requestId?: string
     sessionStore?: SessionStore
+    /** The gateway-authorized ID used to open a session in the active remote backend. */
+    platformSessionId?: string
     /** Apply the transport's workspace rules to requested and bound directories. */
     resolveCwd?: (cwd: string) => Promise<string>
     /** Suppress retractable text previews while still emitting committed ACP chunks. */

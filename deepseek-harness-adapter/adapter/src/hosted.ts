@@ -9,7 +9,7 @@ import { mountManagedChat } from './managed-chat.js'
 import { DshRunner } from './dsh.js'
 
 export function createHarnessApp(runner: HarnessRunner, maxConcurrency: number,
-    dispose = () => runner.dispose()) {
+    dispose = () => runner.dispose(), usesPlatformSessions?: (signal: AbortSignal) => Promise<boolean>) {
     let starting = true
     let stopped = false
     let nextAttempt = 0
@@ -33,7 +33,11 @@ export function createHarnessApp(runner: HarnessRunner, maxConcurrency: number,
         if (!starting && Date.now() >= nextAttempt) void warmup().catch(() => {})
         return starting ? PingStatus.INITING : PingStatus.UNHEALTHY
     })
-    app.websocket(createWsHandler(wsRounds(runner), app, decodeRequest))
+    app.websocket(createWsHandler(wsRounds(runner), app,
+        async (payload, header, signal) => {
+            const request = decodeRequest(payload, header)
+            return await usesPlatformSessions?.(signal) ? decodeRequest(payload, header, true) : request
+        }))
     return app
 }
 
@@ -50,7 +54,7 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
     const app = createHarnessApp(runner, config.maxConcurrency, async () => {
         try { await runner.dispose(); resolveClosed() }
         catch (error) { rejectClosed(error); throw error }
-    })
+    }, engine instanceof DshRunner ? signal => engine.usesPlatformSessions(signal) : undefined)
     if (engine instanceof DshRunner) mountManagedChat(app, engine)
     let main: Server | undefined
     const sockets = new Set<Socket>()
