@@ -141,6 +141,11 @@ describe('child environment', () => {
             DSH_ACP_MCP_STARTUP_TIMEOUT_MS: '5000',
         })
     })
+
+    it('forwards the session persistence /btw switch into the child', () => {
+        const config = loadConfig({ DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED: 'true' })
+        expect(config.acpEnv).toEqual({ DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED: 'true' })
+    })
 })
 
 describe('child stderr forwarding', () => {

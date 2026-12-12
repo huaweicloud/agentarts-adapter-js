@@ -113,6 +113,7 @@ describe('child env injection', () => {
       DSH_AGENTARTS_BROWSER_API_KEY: 'browser-key',
       HUAWEICLOUD_SDK_BROWSER_API_KEY: 'browser-key-alias',
       AGENTARTS_SDK_PATH: '/opt/agentarts-sdk',
+      DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED: '0',
       DSH_AGENTARTS_GATEWAY_ENABLED: 'true',
     });
     expect(env['PATH']).toBe('/bin');
@@ -133,7 +134,7 @@ describe('child env injection', () => {
     expect(env['DSH_AGENTARTS_BROWSER_API_KEY']).toBe('browser-key');
     expect(env['HUAWEICLOUD_SDK_BROWSER_API_KEY']).toBe('browser-key-alias');
     expect(env['AGENTARTS_SDK_PATH']).toBe('/opt/agentarts-sdk');
-    // Only the browser capability keys cross the whitelist; other AgentArts switches stay out.
+    expect(env['DSH_AGENTARTS_SESSION_PERSISTENCE_BTW_ENABLED']).toBe('0');
     expect(env['DSH_AGENTARTS_GATEWAY_ENABLED']).toBeUndefined();
     expect(env['DEEPSEEK_API_KEY']).toBe('model-secret');
     expect(env['MODEL_API_KEY']).toBe('model-secret');

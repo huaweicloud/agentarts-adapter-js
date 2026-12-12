@@ -16,6 +16,7 @@ import {
   readCloudPerformance,
   readInstrumentationChildEnv,
   SENSITIVE_ENV_PATTERN,
+  SESSION_PERSISTENCE_BTW_ENABLED_ENV,
 } from '@agentarts/harness-dsh-shared';
 import { parse } from 'yaml';
 
@@ -388,6 +389,7 @@ export function buildChildEnv(
       (DATALAKE_CHILD_ENV_PATTERN.test(key) ||
         MCP_URL_ENV_PATTERN.test(key) ||
         BROWSER_CHILD_ENV_PATTERN.test(key) ||
+        key === SESSION_PERSISTENCE_BTW_ENABLED_ENV ||
         KNOWLEDGE_BASE_CHILD_ENV.includes(key))
     ) {
       env[key] = value;
