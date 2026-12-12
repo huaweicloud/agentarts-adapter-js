@@ -21,6 +21,16 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 通过 AgentArts 网关调用时使用 `PREFIX_MATCH`，公网基址为
 `https://{gateway_domain}/runtimes/{runtime_name}/invocations`。调用和恢复示例见 [Managed Chat 对接指南](../docs/DSH-Adapter-Invocation-对接指南.md)。
 
+### 使用沙箱会话 ID
+
+在可信网关部署中，Adapter 根据 ACP `com.huaweicloud-agentarts/sessionOpen` 能力自动启用对齐。只有装配了支持该能力的 Memory 持久化后端时，DSH 才声明它。网关须校验调用方的会话访问权限并转发 `X-Hw-Agentarts-Session-Id` 原值。设置 `AGENTARTS_SESSION_ID_FROM_HEADER=1` 可显式要求此能力，设置为 `0` 则使用原有会话流程。
+
+Managed Chat、WebSocket、A2A 和 AG-UI 使用请求头原值打开 DSH 会话。DSH 按同一个 ID 从 Memory 恢复会话，确认缺失时才创建。续聊省略项目目录时使用远端会话记录中的 `cwd`。创建和续聊无需本地 ACP 会话绑定。历史 UUID 会话继续使用原配置及已有绑定。
+
+WebSocket 消息可省略 `sessionId` 或填写相同的值。A2A `contextId` 和 AG-UI `threadId` 用于各自的协议状态。Managed Chat 历史接口和协议去重各自管理其存储。
+
+使用 Memory 记忆库存储会话时，使用提供 `com.huaweicloud-agentarts/sessionOpen` 的 DSH 构建，将 `@agentarts/dsh-agentarts-session-persistence` 安装到 Adapter 启动的 `acp` profile，并确保沙箱会话 ID 在目标 Space 内唯一。仓库 Dockerfile 默认安装的 DSH `0.2.2-rc.3` 不提供此能力。
+
 ### 协议鉴权模式
 
 | `AGENTARTS_PROTOCOL_AUTH_MODE` | 部署配置 |

@@ -6,6 +6,10 @@ type JsonObject = Record<string, unknown>
 type NotificationHandler = (params: unknown) => void
 type RequestHandler = (params: unknown) => unknown | Promise<unknown>
 
+const SESSION_ID_EXTENSION = 'com.huaweicloud-agentarts/sessionId'
+const SESSION_OPEN_CAPABILITY = 'com.huaweicloud-agentarts/sessionOpen'
+const SESSION_OPEN_METHOD = '_com.huaweicloud-agentarts/session/open'
+
 // One process-level guard is intentional: a pipe error can arrive after an
 // individual AcpClient has already been disposed. Keeping it avoids a late
 // EPIPE becoming an unhandled EventEmitter error during process teardown.
@@ -54,6 +58,7 @@ export interface AcpSessionInfo {
  * reverse requests (`session/request_permission`) and child lifecycle.
  */
 export class AcpClient {
+    supportsPlatformSessions = false
     private child: ChildProcessWithoutNullStreams | null = null
     private nextId = 0
     private pending = new Map<number, Pending>()
@@ -157,13 +162,17 @@ export class AcpClient {
 
     async initialize(): Promise<unknown> {
         this.assertRunning()
-        return this.request('initialize', {
+        const hello = await this.request('initialize', {
             protocolVersion: 1,
             clientCapabilities: {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
+                _meta: { [SESSION_ID_EXTENSION]: true, [SESSION_OPEN_CAPABILITY]: 1 },
             },
         })
+        const capabilities = (hello as { agentCapabilities?: { _meta?: JsonObject } } | null)?.agentCapabilities
+        this.supportsPlatformSessions = capabilities?._meta?.[SESSION_OPEN_CAPABILITY] === 1
+        return hello
     }
 
     async newSession(input: {
@@ -174,6 +183,17 @@ export class AcpClient {
             cwd: input.cwd,
             mcpServers: input.mcpServers ?? [],
         })) as { sessionId: string; configOptions?: unknown }
+    }
+
+    async openPlatformSession(input: {
+        sessionId: string
+        workspaceRoot: string
+        requestedCwd?: string
+        mcpServers: JsonObject[]
+    }): Promise<{ sessionId: string; cwd: string; reused: boolean; configOptions?: unknown }> {
+        return await this.request(SESSION_OPEN_METHOD, input) as {
+            sessionId: string; cwd: string; reused: boolean; configOptions?: unknown
+        }
     }
 
     async resumeSession(input: {

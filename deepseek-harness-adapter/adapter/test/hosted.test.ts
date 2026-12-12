@@ -10,7 +10,7 @@ import { startHostedHarness } from '../src/app.js'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
 import { ManagedChatSessions, managedChatSessionKey } from '../src/managed-chat-sessions.js'
-import { createManagedChatAuthenticator } from '../src/protocol-options.js'
+import { createManagedChatAuthenticator, deploymentPrincipal } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 it('hosts a non-DSH runner and shuts it down once with an idle websocket', async () => {
@@ -79,6 +79,90 @@ it('passes the disabled token stream setting to hosted ACP with the stream bundl
 it('rejects an unrecognized Managed Chat authentication mode', () => {
     expect(() => createManagedChatAuthenticator({ AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'auto' }))
         .toThrow('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
+})
+
+it('uses the sandbox session header for all four hosted transports', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-platform-session-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    const token = 'platform-session-test-token-with-32-bytes'
+    vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', 'http://127.0.0.1')
+    const config = await loadHostedDshConfig({
+        AGENTARTS_PROTOCOL_AUTH_MODE: 'trusted_gateway', AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+        DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')),
+        DSH_ACP_CHILD_ENV: '{"FAKE_ACP_PLATFORM_SESSIONS":"1"}',
+    })
+    const dsh = new DshRunner(config)
+    const turns = vi.spyOn(dsh.runtime, 'runTurn')
+    const service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0 })
+    let ws: WebSocketClient | undefined
+    try {
+        await once(service.main, 'listening')
+        const port = (service.main.address() as { port: number }).port
+        const post = (route: string, sessionId: string, body: object) => fetch(`http://127.0.0.1:${port}${route}`, {
+            method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+            headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
+                'X-Hw-Agentarts-Session-Id': sessionId, 'a2a-version': '1.0' },
+        })
+
+        const chat = await post('/v1/chat/completions', 'Sandbox_Chat', { query: 'hello' })
+        expect(await chat.text()).toContain('event: chat.final')
+        const a2a = await post('/a2a', 'Sandbox_A2A', { jsonrpc: '2.0', id: 1, method: 'SendMessage',
+            params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
+                configuration: { returnImmediately: false } } })
+        expect(JSON.stringify((await a2a.json()).result)).toContain('Hello')
+        const agui = await post('/ag-ui', 'Sandbox_AGUI', { threadId: 'protocol-thread', runId: 'r1',
+            messages: [{ id: 'u', role: 'user', content: 'hello' }] })
+        expect(await agui.text()).toContain('RUN_FINISHED')
+
+        ws = new WebSocketClient(`ws://127.0.0.1:${port}/ws`, { headers: { 'X-Hw-Agentarts-Session-Id': 'Sandbox_WS' } })
+        await once(ws, 'open')
+        const conflict = once(ws, 'message', { signal: AbortSignal.timeout(5000) })
+        ws.send(JSON.stringify({ prompt: 'hello', sessionId: 'other' }))
+        expect(JSON.parse(String((await conflict)[0]))).toMatchObject({ type: 'error' })
+        const frames = on(ws, 'message', { signal: AbortSignal.timeout(5000) })
+        ws.send(JSON.stringify({ prompt: 'hello' }))
+        for await (const [data] of frames) {
+            const frame = JSON.parse(String(data))
+            if (frame.type !== 'final') continue
+            expect(frame.sessionId).toBe('Sandbox_WS')
+            break
+        }
+
+        for (const id of ['Sandbox_Chat', 'Sandbox_A2A', 'Sandbox_AGUI', 'Sandbox_WS']) {
+            expect(turns).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+                platformSessionId: id,
+            }))
+            expect(await dsh.getManagedSession(deploymentPrincipal, id)).toBeUndefined()
+        }
+    } finally {
+        ws?.close()
+        await service.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+})
+
+it('rejects required alignment when the ACP server lacks Memory session support', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-platform-session-legacy-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    const config = await loadHostedDshConfig({
+        AGENTARTS_SESSION_ID_FROM_HEADER: '1', AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+        DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')),
+    })
+    const dsh = new DshRunner(config)
+    try {
+        await expect(dsh.runManagedTurn({
+            principal: deploymentPrincipal, sessionId: 'Sandbox_Old', query: 'hello', requestId: 'first',
+        }, new AbortController().signal)).rejects.toMatchObject({ code: 'acp_session_id_unsupported' })
+        expect(await dsh.getManagedSession(deploymentPrincipal, 'Sandbox_Old')).toBeUndefined()
+    } finally {
+        await dsh.dispose()
+        await rm(dir, { recursive: true, force: true })
+    }
 })
 
 it('allows Managed Chat to override the shared authentication mode', async () => {

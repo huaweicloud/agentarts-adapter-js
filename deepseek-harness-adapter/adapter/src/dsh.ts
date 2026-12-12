@@ -4,7 +4,8 @@ import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal }
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
-import { ManagedChatSessions, managedChatSessionKey } from './managed-chat-sessions.js'
+import { ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
+import { deploymentPrincipal } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -39,8 +40,11 @@ export class DshRunner implements HarnessRunner {
     private managedSessions?: ManagedChatSessions
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, ...config }: HostedDshConfig) {
+    private readonly platformSessionMode: HostedDshConfig['platformSessionMode']
+
+    constructor({ prepareCredentials, platformSessionMode, ...config }: HostedDshConfig) {
         this.prepareCredentials = prepareCredentials
+        this.platformSessionMode = platformSessionMode
         this.runtime = new AcpRuntime(config, true)
     }
 
@@ -56,6 +60,18 @@ export class DshRunner implements HarnessRunner {
         return this.runtime.dispose()
     }
 
+    async usesPlatformSessions(signal?: AbortSignal): Promise<boolean> {
+        if (this.platformSessionMode === undefined) return false
+        await this.ensureCredentials(signal)
+        const supported = await this.runtime.supportsPlatformSessions(signal).catch(error => { throw toRuntimeError(error) })
+        if (!supported && this.platformSessionMode === 'required') {
+            throw new RuntimeError('The ACP child cannot open sessions in AgentArts Memory', {
+                code: 'acp_session_id_unsupported', statusCode: 502,
+            })
+        }
+        return supported
+    }
+
     async runTurn(request: HarnessRequest, signal?: AbortSignal) {
         let input
         try {
@@ -65,7 +81,15 @@ export class DshRunner implements HarnessRunner {
                 { code: 'invalid_request', statusCode: 400, cause })
         }
         await this.ensureCredentials(signal)
-        const turn = await this.runtime.runTurn(input, signal).catch(error => { throw toRuntimeError(error) })
+        const platformSessionId = await this.usesPlatformSessions(signal) ? requirePlatformSessionId(request.platformSession?.id) : undefined
+        const turnOptions = platformSessionId === undefined ? undefined : {
+            platformSessionId,
+            resolveCwd: (directory: string) => resolveProjectDir(this.runtime.config.workspaceCwd, directory),
+        }
+        if (platformSessionId !== undefined) {
+            input.sessionId = managedChatSessionKey(request.platformSession?.principal ?? deploymentPrincipal, platformSessionId)
+        }
+        const turn = await this.runtime.runTurn(input, signal, turnOptions).catch(error => { throw toRuntimeError(error) })
         return {
             ...turn,
             events: (async function* () {
@@ -82,8 +106,10 @@ export class DshRunner implements HarnessRunner {
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
+        const platformSessionId = await this.usesPlatformSessions(signal) ? requirePlatformSessionId(request.sessionId) : undefined
         return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd },
-            signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+            signal, { requestId: request.requestId, platformSessionId,
+                sessionStore: platformSessionId === undefined ? this.getManagedSessions() : undefined,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills })

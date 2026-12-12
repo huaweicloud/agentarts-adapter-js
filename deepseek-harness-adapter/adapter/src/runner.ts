@@ -1,3 +1,5 @@
+import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+
 /** Execution contract used by the platform transports. One active turn per session. */
 export interface HarnessRequest {
     sessionId: string
@@ -6,6 +8,8 @@ export interface HarnessRequest {
     eventId?: string
     attempt?: number
     options?: Record<string, unknown>
+    /** Set by the transport using the HTTP header, outside the request payload. */
+    platformSession?: { id: string; principal?: ExecutionPrincipal }
 }
 
 export interface HarnessEvent {

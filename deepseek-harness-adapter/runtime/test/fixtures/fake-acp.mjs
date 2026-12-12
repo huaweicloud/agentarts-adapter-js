@@ -59,9 +59,17 @@ lines.on('line', (line) => {
         if (process.env.FAKE_ACP_STDERR) process.stderr.write(process.env.FAKE_ACP_STDERR)
         reply({
             protocolVersion: 1,
-            agentCapabilities: {},
+            agentCapabilities: process.env.FAKE_ACP_PLATFORM_SESSIONS === '1'
+                && message.params?.clientCapabilities?._meta?.['com.huaweicloud-agentarts/sessionOpen'] === 1
+                ? { _meta: { 'com.huaweicloud-agentarts/sessionOpen': 1 } } : {},
             agentInfo: { name: 'fake-acp', version: '1.0.0' },
         })
+        return
+    }
+    if (message.method === '_com.huaweicloud-agentarts/session/open') {
+        sessionId = message.params.sessionId
+        workspace = message.params.requestedCwd ?? message.params.workspaceRoot
+        reply({ sessionId, cwd: workspace, reused: false, configOptions: [] })
         return
     }
     if (message.method === 'session/new') {

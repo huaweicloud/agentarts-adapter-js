@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto'
 import type { HarnessRequest, HarnessEvent, HarnessRunner } from '../runner.js'
 import type { Frame } from '@agentarts/harness-dsh-shared'
 import type { RoundOutcome } from '../scheduler/run.js'
+import { requirePlatformSessionId } from '../managed-chat-sessions.js'
 
-export function decodeRequest(body: Record<string, unknown>, fallback?: string | null): HarnessRequest {
+export function decodeRequest(body: Record<string, unknown>, header?: string | null, sessionIdFromHeader = false): HarnessRequest {
     const prompt = [body?.prompt, body?.input, body?.message].find(v => typeof v === 'string' && v.length > 0)
     if (typeof prompt !== 'string') throw Object.assign(new Error('prompt is required'), { code: 'invalid_request', statusCode: 400 })
+    const platformSessionId = sessionIdFromHeader ? requirePlatformSessionId(header) : undefined
+    if (platformSessionId !== undefined && (body.acpSessionId !== undefined
+        || (body.sessionId !== undefined && body.sessionId !== platformSessionId))) {
+        throw Object.assign(new Error('The session is assigned by X-Hw-Agentarts-Session-Id'), { code: 'invalid_request', statusCode: 400 })
+    }
     return {
         prompt,
-        sessionId: typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : fallback || randomUUID(),
+        sessionId: platformSessionId ?? (typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : header || randomUUID()),
+        ...(platformSessionId === undefined ? {} : { platformSession: { id: platformSessionId } }),
         stream: body.stream !== false,
         eventId: typeof body.eventId === 'string' && body.eventId ? body.eventId : undefined,
         attempt: typeof body.attempt === 'number' && Number.isSafeInteger(body.attempt) && body.attempt > 0 ? body.attempt : 1,

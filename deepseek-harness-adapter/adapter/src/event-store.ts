@@ -14,7 +14,9 @@ export class EventStoreRunner implements HarnessRunner {
     async runTurn(request: HarnessRequest, signal?: AbortSignal): Promise<HarnessTurn> {
         if (!request.eventId) return this.inner.runTurn(request, signal)
         const owner = randomUUID()
-        const scope = protocolFingerprint(['invocations', request.sessionId])
+        const scope = protocolFingerprint(request.platformSession === undefined
+            ? ['invocations', request.sessionId]
+            : ['invocations', request.sessionId, request.platformSession.id, request.platformSession.principal])
         const key = protocolFingerprint(request.eventId)
         const options = { ...request.options }
         for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]

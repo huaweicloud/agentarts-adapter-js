@@ -8,6 +8,7 @@ import { ADAPTER_ENV } from './adapter-env.js'
 import type { AdapterConfig } from './types.js'
 
 export interface HostedDshConfig extends RuntimeConfig {
+    platformSessionMode?: 'auto' | 'required'
     prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal) =>
         Promise<Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>>
 }
@@ -18,12 +19,18 @@ export async function loadHostedDshConfig(
     provider: CredentialProvider = SdkCredentialProvider.fromRegion(resolveRegion(env)),
 ): Promise<HostedDshConfig> {
     const configFile = env.AGENTRUN_CONFIG_FILE || env.AGENT_METADATA_FILE
-    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) return loadConfig(env)
+    const sessionIdMode = env.AGENTARTS_SESSION_ID_FROM_HEADER?.trim().toLowerCase()
+    if (sessionIdMode && !['0', '1', 'false', 'true'].includes(sessionIdMode)) {
+        throw new Error('AGENTARTS_SESSION_ID_FROM_HEADER must be 1, 0, true, or false')
+    }
+    const platformSessionMode: HostedDshConfig['platformSessionMode'] = sessionIdMode === '1' || sessionIdMode === 'true' ? 'required'
+        : !sessionIdMode && env.AGENTARTS_PROTOCOL_AUTH_MODE === 'trusted_gateway' ? 'auto' : undefined
+    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) return { ...loadConfig(env), platformSessionMode }
 
     const childEnvOverrides = parseAcpChildEnv(env.DSH_ACP_CHILD_ENV)
     const config = loadAdapterConfig({ env })
 
-    const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
+    const runtimeConfig = { ...buildRuntimeConfig(config, env, childEnvOverrides), platformSessionMode }
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
 
