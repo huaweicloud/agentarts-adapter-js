@@ -144,6 +144,12 @@ try {
     await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'first' }] })
     await request('session/close', { sessionId })
     assert.ok(modelRequests.length > 0, 'a turn reached the fixture model through the rendered provider row')
+    // The model request carries the prompt plus DSH's environment reminder (a
+    // separate user-role message, ordered last); count only real prompts.
+    const isReminder = message => JSON.stringify(message.content).includes('<system-reminder>')
+    const userTurns = modelRequests.at(-1).messages.filter(message => message.role === 'user' && !isReminder(message))
+    assert.equal(userTurns.length, 1, 'the model request carries the prompt exactly once: '
+        + JSON.stringify(modelRequests.at(-1).messages.map(message => message.role)))
 
     const stored = await readdir(sessionsRoot, { recursive: true })
     assert.ok(stored.some(path => path.includes(sessionId)),
