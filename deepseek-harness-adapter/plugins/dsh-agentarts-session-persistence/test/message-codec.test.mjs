@@ -187,13 +187,7 @@ test('decode rejects invalid rows', () => {
     copy.parts.at(-1).data.content = JSON.stringify(data);
   }, /Unsupported message layout/);
   rejects('non-data part in the tail', copy => { copy.parts.push({ type: 'text', text: 'x' }); });
-  // Corrupt JSON surfaces the bare SyntaxError from JSON.parse; it still aborts
-  // the recovery but is not one of the coded validation errors.
-  assert.throws(() => dshCodec.decodeMessage((() => {
-    const copy = structuredClone(wire(2));
-    copy.parts.at(-1).data.content = '{';
-    return copy;
-  })()), SyntaxError, 'corrupt JSON in the data part');
+  rejects('corrupt JSON in the data part', copy => { copy.parts.at(-1).data.content = '{'; });
   assert.throws(() => dshCodec.decodeMessage(wire(0)), { message: /Invalid/ }, 'zero seq');
   assert.throws(() => dshCodec.decodeMessage({ ...wire(2), parts: 'nope' }), { message: /Invalid/ }, 'parts not an array');
 });

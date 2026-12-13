@@ -109,7 +109,9 @@ export function readMessageRow(row, codec) {
     if (part.type !== 'data' || part.data?.kind !== 'custom' || typeof part.data.content !== 'string') throw new Error('Invalid runtime message data part');
     return part.data.content;
   }).join('');
-  const data = JSON.parse(raw);
+  let data;
+  try { data = JSON.parse(raw); }
+  catch { throw new Error('Invalid runtime message data part'); }
   if (metadata.encoding === 'raw') return { seq, type: metadata.type, payload: data };
   return { seq, type: metadata.type, payload: data.rest,
     projection: { layout: data.layout, parts: row.parts.slice(0, position) } };
