@@ -70,11 +70,9 @@ export class DshSessionPersistence extends SessionPersistence {
   async open(id, access, options = {}) {
     options.signal?.throwIfAborted();
     if (access === 'write') return this.openWriter(id, () => this.journal.open(id, options.signal));
-    try {
-      return this.track(id, await this.journal.head(id, options.signal));
-    } catch (error) {
-      throw persistenceError(id, error);
-    }
+    const head = await this.journal.head(id, options.signal, { allowMissing: true });
+    if (head === undefined) throw new SessionPersistenceNotFoundError(id);
+    return this.track(id, head);
   }
   async openWriter(id, acquire, deferredSeed = false) {
     if (this.disposing) throw new Error('DSH session persistence is closing');
