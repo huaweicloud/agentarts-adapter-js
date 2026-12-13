@@ -34,6 +34,12 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 
 Managed Chat 的 SDK `0.0.11` 在执行认证回调前仍要求容器请求携带 `Authorization`。支持省略原始头由 [SDK #35](https://github.com/huaweicloud/agentarts-sdk-js/issues/35) 跟踪。A2A 和 AG-UI 在 `trusted_gateway` 模式下可以接收网关省略原始 `Authorization` 的请求。
 
+### AgentArts 会话标识
+
+可信网关校验调用方的会话访问权限并转发 `X-Hw-Agentarts-Session-Id` 原值。运行支持 `com.huaweicloud-agentarts/managed` ACP 扩展的 DSH，并由 AgentArts 会话持久化插件接管存储时，Managed Chat、A2A、AG-UI 和 WebSocket 使用该头原值作为 Memory 会话 ID。重启后从 Memory 恢复会话和工作目录。WebSocket 的网关路由也须限制为已鉴权的请求。
+
+标准 DSH 构建未声明该扩展或运行时未加载持久化插件时，各入口沿用原有会话流程。Memory 会话 ID 在目标 Space 内唯一。
+
 ### 携带 Agent Identity 凭证
 
 部署配置通过 `credential_provider_name` 引用模型、记忆或 MCP 凭证时，首个推理轮次通过 `POST /v1/chat/completions` 请求头或 `/ws` 握手头提供 `X-HW-AgentGateway-Workload-Access-Token`。Adapter 使用该 WAT 向 Agent Identity 换取凭证，再启动 ACP 子进程。同一实例复用已解析的部署凭证。取证默认超时为 10 秒，可通过 `AGENTRUN_DSH_TIMEOUT_MS` 调整。

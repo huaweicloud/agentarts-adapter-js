@@ -57,6 +57,53 @@ it('hosts a non-DSH runner and shuts it down once with an idle websocket', async
     }
 })
 
+it.each([true, false])('resolves and replays trusted WebSocket events with managed capability %s', async managed => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-ws-session-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    let ws: WebSocketClient | undefined
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')),
+            DSH_ACP_CHILD_ENV: JSON.stringify({ FAKE_ACP_MANAGED: managed ? '1' : '0' }), DSH_AGENT_CWD: dir,
+        })
+        service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0 })
+        await once(service.main, 'listening')
+        const port = (service.main.address() as { port: number }).port
+        ws = new WebSocketClient(`ws://127.0.0.1:${port}/ws`, { headers: { 'X-Hw-Agentarts-Session-Id': 'Sandbox_One' } })
+        await once(ws, 'open')
+        if (managed) {
+            const error = once(ws, 'message', { signal: AbortSignal.timeout(5000) })
+            ws.send(JSON.stringify({ prompt: 'hello', sessionId: 'body-session' }))
+            expect(JSON.parse(String((await error)[0]))).toMatchObject({ type: 'error', code: 'invalid_request' })
+        }
+        const request = { prompt: 'hello', eventId: 'event-one', sessionId: managed ? 'Sandbox_One' : 'body-session' }
+        const frames = on(ws, 'message', { signal: AbortSignal.timeout(5000) })
+        ws.send(JSON.stringify(request))
+        let final
+        for await (const [data] of frames) {
+            const frame = JSON.parse(String(data))
+            expect(frame.type).not.toBe('error')
+            if (frame.type === 'final') {
+                final = frame
+                break
+            }
+        }
+        expect(final).toMatchObject({ type: 'final', sessionId: request.sessionId })
+        const replay = once(ws, 'message', { signal: AbortSignal.timeout(5000) })
+        ws.send(JSON.stringify(request))
+        expect(JSON.parse(String((await replay)[0]))).toEqual(final)
+    } finally {
+        ws?.close()
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+})
+
 it('passes the disabled token stream setting to hosted ACP with the stream bundle enabled', async () => {
     const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
     const config = await loadHostedDshConfig({

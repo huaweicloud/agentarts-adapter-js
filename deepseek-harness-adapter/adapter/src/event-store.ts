@@ -11,8 +11,13 @@ export class EventStoreRunner implements HarnessRunner {
     get ready() { return this.inner.ready }
     dispose() { return this.inner.dispose() }
 
-    async runTurn(request: HarnessRequest, signal?: AbortSignal): Promise<HarnessTurn> {
-        if (!request.eventId) return this.inner.runTurn(request, signal)
+    runTurn(request: HarnessRequest, signal?: AbortSignal): Promise<HarnessTurn> {
+        return this.runAdmittedTurn(request, signal, (input, abort) => this.inner.runTurn(input, abort))
+    }
+
+    async runAdmittedTurn(request: HarnessRequest, signal: AbortSignal | undefined,
+        execute: HarnessRunner['runTurn']): Promise<HarnessTurn> {
+        if (!request.eventId) return execute(request, signal)
         const owner = randomUUID()
         const scope = protocolFingerprint(['invocations', request.sessionId])
         const key = protocolFingerprint(request.eventId)
@@ -34,7 +39,7 @@ export class EventStoreRunner implements HarnessRunner {
         }
         let turn: HarnessTurn
         try {
-            turn = await this.inner.runTurn(request, signal)
+            turn = await execute(request, signal)
         } catch (error) {
             // runTurn rejects before handing off execution. No prompt was admitted.
             await this.storage.update<RecordValue>(scope, key, previous => previous?.owner === owner ? undefined : previous)

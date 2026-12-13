@@ -54,17 +54,27 @@ lines.on('line', (line) => {
     if (message.id === undefined) return
     const reply = (result) =>
         send({ jsonrpc: '2.0', id: message.id, result })
+    const managedExtension = 'com.huaweicloud-agentarts/managed'
+    const managed = process.env.FAKE_ACP_MANAGED === '1'
 
     if (message.method === 'initialize') {
         if (process.env.FAKE_ACP_STDERR) process.stderr.write(process.env.FAKE_ACP_STDERR)
         reply({
             protocolVersion: 1,
-            agentCapabilities: {},
+            agentCapabilities: managed ? { _meta: { [managedExtension]: { version: 1, capabilities: ['sessionAlignment'] } } } : {},
             agentInfo: { name: 'fake-acp', version: '1.0.0' },
         })
         return
     }
     if (message.method === 'session/new') {
+        const request = message.params?._meta?.[managedExtension]
+        if (managed && request?.version === 1 && typeof request.session?.id === 'string') {
+            sessionId = request.session.id
+            workspace = message.params.cwd
+            reply({ sessionId, configOptions: [],
+                _meta: { [managedExtension]: { version: 1, session: { cwd: workspace, reused: false } } } })
+            return
+        }
         sessionId = `fake-${++attempt}`
         workspace = message.params?.cwd ?? workspace
         reply({ sessionId, configOptions: [] })

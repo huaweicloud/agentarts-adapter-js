@@ -16,7 +16,7 @@ export function decodeRequest(body: Record<string, unknown>, fallback?: string |
     }
 }
 
-export function wsRounds(runner: HarnessRunner) {
+export function wsRounds(runner: Pick<HarnessRunner, 'runTurn'>) {
     return {
         async run(request: HarnessRequest, signal?: AbortSignal) {
             const turn = await runner.runTurn({ ...request, stream: true }, signal)

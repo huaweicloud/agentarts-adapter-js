@@ -5,6 +5,8 @@ import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError,
     type TurnHandle, type TurnOptions, type TurnRequest } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
+import type { EventStoreRunner } from './event-store.js'
+import { wsRounds } from './handlers/harness-ws.js'
 import { ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
 import { deploymentPrincipal } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
@@ -18,6 +20,12 @@ interface ManagedChatTurn {
     trustedGateway?: boolean
     /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
+}
+
+interface WebSocketTurn {
+    request: HarnessRequest
+    header: string | null | undefined
+    events: EventStoreRunner
 }
 
 type RunManagedSession = (id: string, request: TurnRequest, options?: TurnOptions) => Promise<TurnHandle>
@@ -80,6 +88,24 @@ export class DshRunner implements HarnessRunner {
         return this.executeHarnessTurn(request, signal, input =>
             this.hostedRuntime.withManagedConnection(true, signal, open =>
                 this.runHostedTurn(input, AgentArtsRuntimeContext.getSessionId(), signal, open)))
+    }
+
+    async runWebSocketTurn({ request, header, events }: WebSocketTurn, signal?: AbortSignal) {
+        await this.ensureCredentials(signal)
+        return this.hostedRuntime.withManagedConnection(true, signal, open => {
+            if (!open) return wsRounds(events).run(request, signal)
+            const id = requirePlatformSessionId(header)
+            const body = request.options
+            if (body?.acpSessionId !== undefined || (body?.sessionId !== undefined && body.sessionId !== id)) {
+                throw new RuntimeError('The session is assigned by X-Hw-Agentarts-Session-Id', {
+                    code: 'invalid_request', statusCode: 400,
+                })
+            }
+            const rounds = wsRounds({ runTurn: (admitted, abort) => events.runAdmittedTurn(admitted, abort,
+                (input, turnSignal) => this.executeHarnessTurn(input, turnSignal,
+                    turn => this.runHostedTurn(turn, id, turnSignal, open))) })
+            return rounds.run({ ...request, sessionId: id }, signal)
+        }).catch(error => { throw toRuntimeError(error) })
     }
 
     private runHostedTurn(input: TurnRequest, header: string | null | undefined, signal: AbortSignal | undefined,
