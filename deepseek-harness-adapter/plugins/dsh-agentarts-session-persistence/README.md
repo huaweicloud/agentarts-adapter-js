@@ -1,6 +1,6 @@
 # DSH AgentArts 会话持久化
 
-此插件通过 AgentArts 记忆库的 `/messages` 持久化 DSH 会话。安装包支持 DSH `0.2.2-rc.3` 及以上版本。安装后，指定 profile 使用 AgentArts 记忆库存储会话。
+此插件通过 AgentArts 记忆库的 `/messages` 持久化 DSH 会话。DSH 事件与 Messages 入参的编码映射规则见 [CODEC.md](CODEC.md)。安装包支持 DSH `0.2.2-rc.3` 及以上版本。安装后，指定 profile 使用 AgentArts 记忆库存储会话。
 
 包名为 `@agentarts/dsh-agentarts-session-persistence`，Cordis 配置行 ID 为 `dsh-agentarts-session-persistence`。
 
