@@ -9,11 +9,12 @@ export class HostedProtocolApp extends AgentArtsRuntimeApp {
 
     override registerProtocol(protocol: RuntimeProtocol) {
         if (protocol.authentication?.protocol !== 'ag-ui') return super.registerProtocol(protocol)
+        const namespace = 'agui:' + protocol.routes[0]?.path
         return super.registerProtocol({
             ...protocol,
             handle: (request, host) => request.method === 'OPTIONS'
                 ? protocol.handle(request, host)
-                : this.runner.withProtocolAdmission(request.signal, () => protocol.handle(request, host)),
+                : this.runner.withProtocolAdmission(request.signal, namespace, () => protocol.handle(request, host)),
         })
     }
 
@@ -31,7 +32,7 @@ export class HostedProtocolApp extends AgentArtsRuntimeApp {
                 response.once('close', abort)
                 try {
                     if (request.aborted || response.destroyed) return
-                    await this.runner.withProtocolAdmission(controller.signal, () => {
+                    await this.runner.withProtocolAdmission(controller.signal, 'a2a:agent', () => {
                         if (!controller.signal.aborted) return protocol.handleHttp(request, response)
                     })
                 } finally {

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AgentArtsRuntimeContext, FileProtocolStorage } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, FileProtocolStorage, protocolFingerprint } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { expect, it, vi } from 'vitest'
 import WebSocketClient from 'ws'
 import { startHostedHarness } from '../src/app.js'
@@ -157,6 +157,12 @@ it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session'
             else expect(content).toContain('RUN_FINISHED')
         }
         expect(execute).toHaveBeenCalledTimes(2)
+        const namespace = route === '/a2a' ? 'a2a:agent' : 'agui:' + route
+        const originalScope = protocolFingerprint([namespace, 'deployment', 'protocol-client'])
+        const storage = new FileProtocolStorage(dir)
+        for (const id of ['Sandbox_One', 'Sandbox_Two']) {
+            expect(await storage.list(protocolFingerprint([originalScope, id]))).not.toHaveLength(0)
+        }
         const invalid = await post()
         const invalidContent = await invalid.text()
         if (route === '/a2a') expect(JSON.parse(invalidContent)).not.toHaveProperty('result')

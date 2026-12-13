@@ -34,7 +34,7 @@ type RunManagedSession = (id: string, request: TurnRequest, signal: AbortSignal 
 
 type ProtocolAdmission =
     | { kind: 'legacy' }
-    | { kind: 'managed'; id: string; open: RunManagedSession }
+    | { kind: 'managed'; id: string; open: RunManagedSession; namespace: string }
     | { kind: 'failed'; error: ProtocolHttpError }
 
 class HostedDshRuntime extends AcpRuntime {
@@ -113,8 +113,8 @@ export class DshRunner implements HarnessRunner {
             : this.runtime.runTurn(input, signal))
     }
 
-    async withProtocolAdmission<T>(signal: AbortSignal, handle: () => T | Promise<T>): Promise<T> {
-        const admission = await this.resolveProtocolAdmission(signal)
+    async withProtocolAdmission<T>(signal: AbortSignal, namespace: string, handle: () => T | Promise<T>): Promise<T> {
+        const admission = await this.resolveProtocolAdmission(signal, namespace)
         return this.protocolAdmission.run(admission, handle)
     }
 
@@ -126,16 +126,29 @@ export class DshRunner implements HarnessRunner {
         } : deploymentPrincipal
     }
 
-    assertProtocolAdmission(): void {
+    protocolStorageScope(scope: string): string {
+        this.assertProtocolAdmission()
+        const admission = this.protocolAdmission.getStore()
+        if (admission?.kind !== 'managed') return scope
+        const principal = this.trustedProtocolPrincipal()
+        if (scope !== protocolFingerprint([admission.namespace, principal.tenantId, principal.subject])) {
+            throw new ProtocolHttpError(502, 'acp_error', 'Unexpected protocol storage scope')
+        }
+        // Keep the original persisted keys while exposing the scoped principal to the SDK's in-memory checks.
+        const original = protocolFingerprint([admission.namespace, deploymentPrincipal.tenantId, deploymentPrincipal.subject])
+        return protocolFingerprint([original, admission.id])
+    }
+
+    private assertProtocolAdmission(): void {
         const admission = this.protocolAdmission.getStore()
         if (admission?.kind === 'failed') throw admission.error
     }
 
-    private async resolveProtocolAdmission(signal: AbortSignal): Promise<ProtocolAdmission> {
+    private async resolveProtocolAdmission(signal: AbortSignal, namespace: string): Promise<ProtocolAdmission> {
         try {
             await this.ensureCredentials(signal)
             return await this.hostedRuntime.withManagedConnection<ProtocolAdmission>(true, signal, async open => open
-                ? { kind: 'managed', id: requirePlatformSessionId(AgentArtsRuntimeContext.getSessionId()), open }
+                ? { kind: 'managed', id: requirePlatformSessionId(AgentArtsRuntimeContext.getSessionId()), open, namespace }
                 : { kind: 'legacy' })
         } catch (error) {
             const failure = toRuntimeError(error)

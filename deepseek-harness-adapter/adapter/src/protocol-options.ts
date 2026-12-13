@@ -9,7 +9,7 @@ const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
 type ProtocolRunner = Pick<HarnessRunner, 'runTurn'> & {
     authenticate?: ProtocolAuthenticator
-    checkStorage?: () => void
+    storageScope?: (scope: string) => string
 }
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
@@ -48,26 +48,23 @@ export function createProtocolOptions(runner: ProtocolRunner, env: NodeJS.Proces
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
     const fileStorage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
         key ? { encryptionKey: Buffer.from(key, 'hex') } : {})
-    const storage = runner.checkStorage ? guardStorage(fileStorage, runner.checkStorage) : fileStorage
+    const storage = runner.storageScope ? mapStorage(fileStorage, runner.storageScope) : fileStorage
     const allowedOrigins = env.AGENTARTS_PROTOCOL_ORIGINS?.split(',').map(value => value.trim()).filter(Boolean)
     const execute: ExecuteProtocolTurn = (principal, id, prompt, signal, publish) =>
         executeTurn(runner, sessionKey(principal, id), prompt, signal, publish)
     return { authenticate, storage, allowedOrigins, executeTurn: execute }
 }
 
-function guardStorage(storage: ProtocolStorage, check: () => void): ProtocolStorage {
+function mapStorage(storage: ProtocolStorage, scopeFor: (scope: string) => string): ProtocolStorage {
     return {
         async get<T>(scope: string, key: string) {
-            check()
-            return storage.get<T>(scope, key)
+            return storage.get<T>(scopeFor(scope), key)
         },
         async update<T>(scope: string, key: string, change: (previous: T | undefined) => T | undefined) {
-            check()
-            return storage.update<T>(scope, key, change)
+            return storage.update<T>(scopeFor(scope), key, change)
         },
         async list<T>(scope: string) {
-            check()
-            return storage.list<T>(scope)
+            return storage.list<T>(scopeFor(scope))
         },
     }
 }

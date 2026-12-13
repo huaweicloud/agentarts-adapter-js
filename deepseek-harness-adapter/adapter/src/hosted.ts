@@ -105,7 +105,7 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
             return trustedGateway && engine instanceof DshRunner
                 ? { runTurn: engine.runTrustedProtocolTurn.bind(engine),
                     authenticate: engine.trustedProtocolPrincipal.bind(engine),
-                    checkStorage: engine.assertProtocolAdmission.bind(engine) } : runner
+                    storageScope: engine.protocolStorageScope.bind(engine) } : runner
         },
     }
 }
