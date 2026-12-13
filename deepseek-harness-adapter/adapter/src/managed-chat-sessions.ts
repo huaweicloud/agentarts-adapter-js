@@ -3,6 +3,15 @@ import { RuntimeError, type SessionBinding, type SessionStore } from '@agentarts
 
 const SCOPE = 'managed-chat-sessions'
 
+export function requirePlatformSessionId(value: string | null | undefined): string {
+    if (value == null || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+        throw new RuntimeError('A valid X-Hw-Agentarts-Session-Id header is required', {
+            code: 'invalid_request', statusCode: 400,
+        })
+    }
+    return value
+}
+
 export function managedChatSessionKey(principal: ExecutionPrincipal, sessionId: string) {
     return protocolFingerprint([SCOPE, principal.tenantId, principal.subject, sessionId])
 }

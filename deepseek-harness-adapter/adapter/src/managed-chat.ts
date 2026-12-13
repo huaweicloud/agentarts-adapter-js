@@ -7,7 +7,7 @@ import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type Ru
 import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
-import { createManagedChatAuthenticator } from './protocol-options.js'
+import { createManagedChatAuthenticator, readManagedChatAuthMode } from './protocol-options.js'
 
 type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
 interface PendingQuestion {
@@ -59,6 +59,7 @@ function* chunks(text: string) {
 /** Bind the SDK's HTTP contract to the hosted DSH execution. */
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
     const authenticate = createManagedChatAuthenticator(process.env)
+    const trustedGateway = readManagedChatAuthMode(process.env) === 'trusted_gateway'
     const active = new Map<string, ActiveTurn | null>()
     const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
     const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
@@ -183,7 +184,8 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             let turn: TurnHandle | undefined
             try {
                 turn = await runner.runManagedTurn({ principal: ctx.principal, sessionId: ctx.sessionId,
-                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined, skills: body.skills }, ctx.signal)
+                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
+                    trustedGateway }, ctx.signal)
                 const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
                     startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
                 await record(key, ctx, state, { role: 'user', content: body.query })

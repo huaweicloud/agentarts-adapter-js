@@ -1,10 +1,11 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
+import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError,
+    type TurnHandle, type TurnOptions, type TurnRequest } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
-import { ManagedChatSessions, managedChatSessionKey } from './managed-chat-sessions.js'
+import { ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -13,8 +14,20 @@ interface ManagedChatTurn {
     requestId: string
     query: string
     skills?: readonly string[]
+    trustedGateway?: boolean
     /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
+}
+
+type RunManagedSession = (id: string, request: TurnRequest, options?: TurnOptions) => Promise<TurnHandle>
+
+class HostedDshRuntime extends AcpRuntime {
+    async withManagedConnection<T>(trustedGateway: boolean, signal: AbortSignal | undefined,
+        run: (open?: RunManagedSession) => Promise<T>): Promise<T> {
+        const client = trustedGateway ? await this.managedSessionClient(signal) : undefined
+        return run(client && ((sessionId, request, options) =>
+            this.executeTurn(request, signal, options, { client, sessionId })))
+    }
 }
 
 async function resolveProjectDir(root: string, requested: string): Promise<string> {
@@ -34,6 +47,7 @@ async function resolveProjectDir(root: string, requested: string): Promise<strin
 
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
+    private readonly hostedRuntime: HostedDshRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private credentialSetup?: Promise<void>
     private managedSessions?: ManagedChatSessions
@@ -41,7 +55,8 @@ export class DshRunner implements HarnessRunner {
 
     constructor({ prepareCredentials, ...config }: HostedDshConfig) {
         this.prepareCredentials = prepareCredentials
-        this.runtime = new AcpRuntime(config, true)
+        this.hostedRuntime = new HostedDshRuntime(config, true)
+        this.runtime = this.hostedRuntime
     }
 
     async start() {
@@ -82,12 +97,15 @@ export class DshRunner implements HarnessRunner {
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
-        return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd },
-            signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+        return this.hostedRuntime.withManagedConnection(request.trustedGateway === true, signal, open => {
+            const input = { sessionId: key, prompt: request.query, cwd }
+            const options: TurnOptions = { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
-                interactivePermissions: true, turnControl: true, skills: request.skills })
-            .catch(error => { throw toRuntimeError(error) })
+                interactivePermissions: true, turnControl: true, skills: request.skills }
+            return open ? open(requirePlatformSessionId(request.sessionId), input, options)
+                : this.runtime.runTurn(input, signal, { ...options, sessionStore: this.getManagedSessions() })
+        }).catch(error => { throw toRuntimeError(error) })
     }
 
     getManagedSession(principal: ExecutionPrincipal, sessionId: string) {

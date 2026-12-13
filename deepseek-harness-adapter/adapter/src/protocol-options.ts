@@ -30,8 +30,12 @@ function createProtocolAuthenticator(env: NodeJS.ProcessEnv, mode: ProtocolAuthM
 }
 
 export function createManagedChatAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
+    return createProtocolAuthenticator(env, readManagedChatAuthMode(env))
+}
+
+export function readManagedChatAuthMode(env: NodeJS.ProcessEnv): ProtocolAuthMode {
     const key = env[MANAGED_CHAT_AUTH_MODE] === undefined ? PROTOCOL_AUTH_MODE : MANAGED_CHAT_AUTH_MODE
-    return createProtocolAuthenticator(env, readProtocolAuthMode(env, key))
+    return readProtocolAuthMode(env, key)
 }
 
 export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {

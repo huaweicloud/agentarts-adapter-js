@@ -12,6 +12,7 @@ import {
     mergeMcpServers,
     normalizeMcpServers,
 } from './gateway.js'
+import { managedSessionError, managedSessionMeta, readManagedSession, supportsManagedSession } from './managed-session.js'
 import { InteractivePermissions, PermissionBroker, permissionOutcome, type PermissionOption } from './permission.js'
 import { SystemPromptStore, normalizeSystemPromptMode } from './prompt.js'
 import { TURN_CONTROL_PATCH, TurnControlClient } from './turn-control.js'
@@ -81,11 +82,18 @@ interface PromptRunHooks {
     onPermission(params: Record<string, unknown>): Promise<unknown>
 }
 
+interface ManagedSessionConnection {
+    client: AcpClient
+    sessionId: string
+}
+
 /** Owns one `dsh acp` child process and all ACP sessions multiplexed over it. */
 export class AcpRuntime {
     readonly config: RuntimeConfig
     private client: AcpClient | null = null
     private clientPromise: Promise<AcpClient> | null = null
+    private readonly managedClients = new WeakSet<AcpClient>()
+    private readonly managedSessions = new WeakSet<SessionEntry>()
     private controls?: TurnControlClient
     private readonly sessions = new Map<string, SessionEntry>()
     private readonly byAcp = new Map<string, SessionEntry>()
@@ -186,6 +194,16 @@ export class AcpRuntime {
     }
 
     async runTurn(request: TurnRequest, signal?: AbortSignal, options?: TurnOptions): Promise<TurnHandle> {
+        return this.executeTurn(request, signal, options)
+    }
+
+    protected async managedSessionClient(signal?: AbortSignal): Promise<AcpClient | undefined> {
+        const client = await waitForSetup(this.ensureClient(), signal)
+        return this.managedClients.has(client) ? client : undefined
+    }
+
+    protected async executeTurn(request: TurnRequest, signal?: AbortSignal, options?: TurnOptions,
+        managed?: ManagedSessionConnection): Promise<TurnHandle> {
         if (this.disposed) {
             throw new RuntimeError('runtime is shutting down', {
                 code: 'shutting_down',
@@ -196,10 +214,11 @@ export class AcpRuntime {
         try {
             const checkCancelled = () => { if (signal?.aborted) throw cancelledBeforeStart() }
             checkCancelled()
-            const { entry, reused } = await this.openSession(request, options, signal)
-            const client = await this.ensureClient()
+            const { entry, reused } = await this.openSession(request, options, signal, managed)
+            const client = managed?.client ?? await this.ensureClient()
             checkCancelled()
-            if (this.sessions.get(request.sessionId) !== entry || entry.quarantined) {
+            if (this.sessions.get(request.sessionId) !== entry || entry.quarantined
+                || (managed && this.client !== client)) {
                 throw new RuntimeError('session closed during preparation', { code: 'session_unavailable', statusCode: 503 })
             }
             const queue = new AsyncQueue<RuntimeEvent>(request.stream !== false, event => ({
@@ -360,6 +379,7 @@ export class AcpRuntime {
             await client.start()
             const hello = await client.initialize() as { protocolVersion?: number } | null
             if (hello?.protocolVersion !== 1) throw new RuntimeError('ACP version 1 handshake required', { statusCode: 502 })
+            if (supportsManagedSession(hello)) this.managedClients.add(client)
             this.initialized = true
             return client
         })().catch(async (error) => {
@@ -374,22 +394,28 @@ export class AcpRuntime {
         return this.clientPromise
     }
 
-    private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
+    private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal,
+        managed?: ManagedSessionConnection) {
         const store = options?.sessionStore
-        if (store && request.acpSessionId !== undefined) {
+        if ((store || managed) && request.acpSessionId !== undefined) {
             throw new RuntimeError('ACP session is assigned by the runtime', {
                 code: 'invalid_request', statusCode: 400,
             })
         }
+        if (managed) this.assertManagedConnection(managed.client)
         const existing = this.sessions.get(request.sessionId)
         if (existing?.quarantined) throw new RuntimeError('session cleanup required', {
             code: 'session_unavailable', statusCode: 503,
         })
+        if (existing && (this.managedSessions.has(existing) !== (managed !== undefined)
+            || (managed && existing.acpSessionId !== managed.sessionId))) {
+            throw new RuntimeError('Session is already attached with a different identity', { code: 'session_conflict', statusCode: 409 })
+        }
         const stored = store && !existing ? await waitForSetup(store.get(request.sessionId), signal) : undefined
         const binding = existing ?? stored
-        const requestedCwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
+        const requestedCwd = path.resolve(request.cwd ?? (store || managed ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
         const resolveCwd = options?.resolveCwd
-        const cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
+        let cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
         if (binding && binding.cwd !== cwd) {
             let boundCwd = binding.cwd
             if (resolveCwd) {
@@ -402,10 +428,11 @@ export class AcpRuntime {
         if (existing) return { entry: existing, reused: true }
 
         const previousAcpId = stored?.acpSessionId ?? request.acpSessionId
-        if (previousAcpId && this.byAcp.has(previousAcpId)) {
+        const requestedAcpId = managed?.sessionId ?? previousAcpId
+        if (requestedAcpId && this.byAcp.has(requestedAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
-        const client = await waitForSetup(this.ensureClient(), signal)
+        const client = managed?.client ?? await waitForSetup(this.ensureClient(), signal)
         if (signal?.aborted) throw cancelledBeforeStart()
         let mcpServers = normalizeMcpServers(request.mcpServers)
         const gateway = await waitForSetup(this.gateway.resolve(request.gateway ?? {}), signal)
@@ -419,14 +446,39 @@ export class AcpRuntime {
         if (signal?.aborted) throw cancelledBeforeStart()
         let acpSessionId: string
         let configOptions: unknown
-        if (previousAcpId !== undefined) {
+        let reused = stored !== undefined
+        const acpServers = mcpServers as unknown as Record<string, unknown>[]
+        if (managed) {
+            this.assertManagedConnection(client)
+            const response = await client.request('session/new', {
+                cwd,
+                mcpServers: acpServers,
+                _meta: managedSessionMeta(managed.sessionId, request.cwd === undefined ? undefined : this.config.workspaceCwd),
+            }).catch((error: unknown) => { throw managedSessionError(error) })
+            const returnedId = (response as { sessionId?: unknown } | null)?.sessionId
+            try {
+                if (returnedId !== managed.sessionId) {
+                    throw new RuntimeError('DSH returned an unexpected session ID', { code: 'acp_error', statusCode: 502 })
+                }
+                const opened = readManagedSession(response)
+                cwd = opened.cwd
+                reused = opened.reused
+                configOptions = opened.configOptions
+                acpSessionId = managed.sessionId
+            } catch (error) {
+                if (typeof returnedId === 'string' && returnedId && !this.byAcp.has(returnedId)) {
+                    await client.closeSession(returnedId).catch(() => {})
+                }
+                throw error
+            }
+        } else if (previousAcpId !== undefined) {
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client
                 .resumeSession({
                     sessionId: previousAcpId,
                     cwd,
-                    mcpServers: mcpServers as unknown as Record<string, unknown>[],
+                    mcpServers: acpServers,
                 })
                 .catch((error: unknown) => {
                     throw resumeError(error)
@@ -436,7 +488,7 @@ export class AcpRuntime {
         } else {
             const created = await client.newSession({
                 cwd,
-                mcpServers: mcpServers as unknown as Record<string, unknown>[],
+                mcpServers: acpServers,
             })
             acpSessionId = created.sessionId
             configOptions = created.configOptions
@@ -462,14 +514,22 @@ export class AcpRuntime {
             if (signal?.aborted) throw cancelledBeforeStart()
             if (store && !stored) await store.bind(entry.key, { acpSessionId, cwd })
             if (signal?.aborted) throw cancelledBeforeStart()
+            if (managed) this.assertManagedConnection(client)
         } catch (error) {
             await client.closeSession(entry.acpSessionId).catch(() => {})
             throw error
         }
         this.sessions.set(entry.key, entry)
         this.byAcp.set(entry.acpSessionId, entry)
+        if (managed) this.managedSessions.add(entry)
         this.prune()
-        return { entry, reused: stored !== undefined }
+        return { entry, reused }
+    }
+
+    private assertManagedConnection(client: AcpClient) {
+        if (this.client !== client || !client.running) {
+            throw new RuntimeError('ACP connection changed before opening the managed session', { code: 'acp_error', statusCode: 502 })
+        }
     }
 
     private async applyModelConfig(
