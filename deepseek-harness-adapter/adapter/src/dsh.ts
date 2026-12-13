@@ -30,7 +30,7 @@ interface WebSocketTurn {
     events: EventStoreRunner
 }
 
-type RunManagedSession = (id: string, request: TurnRequest, options?: TurnOptions) => Promise<TurnHandle>
+type RunManagedSession = (id: string, request: TurnRequest, signal: AbortSignal | undefined, options?: TurnOptions) => Promise<TurnHandle>
 
 type ProtocolAdmission =
     | { kind: 'legacy' }
@@ -43,8 +43,8 @@ class HostedDshRuntime extends AcpRuntime {
     async withManagedConnection<T>(trustedGateway: boolean, signal: AbortSignal | undefined,
         run: (open?: RunManagedSession) => Promise<T>): Promise<T> {
         const client = trustedGateway ? await this.managedSessionClient(signal) : undefined
-        return run(client && ((sessionId, request, options) =>
-            this.executeTurn(request, signal, options, { client, sessionId })))
+        return run(client && ((sessionId, request, turnSignal, options) =>
+            this.executeTurn(request, turnSignal, options, { client, sessionId })))
     }
 }
 
@@ -167,7 +167,7 @@ export class DshRunner implements HarnessRunner {
         if (!open) return this.runtime.runTurn(input, signal)
         const id = requirePlatformSessionId(header)
         const workspace = this.runtime.config.workspaceCwd
-        return open(id, { ...input, sessionId: alignedSessionKey(deploymentPrincipal, id) },
+        return open(id, { ...input, sessionId: alignedSessionKey(deploymentPrincipal, id) }, signal,
             { resolveCwd: directory => resolveProjectDir(workspace, directory) })
     }
 
@@ -205,7 +205,7 @@ export class DshRunner implements HarnessRunner {
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills }
-            return open ? open(requirePlatformSessionId(request.sessionId), input, options)
+            return open ? open(requirePlatformSessionId(request.sessionId), input, signal, options)
                 : this.runtime.runTurn(input, signal, { ...options, sessionStore: this.getManagedSessions() })
         }).catch(error => { throw toRuntimeError(error) })
     }

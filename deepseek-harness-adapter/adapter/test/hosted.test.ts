@@ -144,7 +144,7 @@ it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session'
                 configuration: { returnImmediately: false },
             } }
             : { threadId: 'thread-one', runId: 'run-one', messages: [{ id: 'user-one', role: 'user', content: 'hello' }] }
-        const post = (id?: string, input = body) => fetch(`http://127.0.0.1:${port}${route}`, {
+        const post = (id?: string, input: unknown = body) => fetch(`http://127.0.0.1:${port}${route}`, {
             method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(8000),
             headers: { 'content-type': 'application/json', 'a2a-version': '1.0',
                 ...(id === undefined ? {} : { 'X-Hw-Agentarts-Session-Id': id }) },
@@ -162,6 +162,26 @@ it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session'
         if (route === '/a2a') expect(JSON.parse(invalidContent)).not.toHaveProperty('result')
         else expect(invalidContent).not.toContain('RUN_FINISHED')
         expect(execute).toHaveBeenCalledTimes(2)
+
+        if ('params' in body) {
+            const entered = Promise.withResolvers<void>()
+            execute.mockImplementationOnce(async (request, signal) => {
+                const turn = await run(request, signal)
+                entered.resolve()
+                return turn
+            })
+            const pending = await (await post('Sandbox_One', { ...body, params: {
+                message: { ...body.params.message, messageId: 'cancel-me', parts: [{ text: 'hang' }] },
+                configuration: { returnImmediately: true },
+            } })).json()
+            const taskId = pending.result?.task?.id
+            expect(taskId).toBeTruthy()
+            await entered.promise
+            const result = await (await post('Sandbox_One', {
+                jsonrpc: '2.0', id: 2, method: 'CancelTask', params: { id: taskId },
+            })).json()
+            expect(result.result?.status?.state).toBe('TASK_STATE_CANCELED')
+        }
 
         if ('runId' in body) {
             const entered = Promise.withResolvers<void>()
