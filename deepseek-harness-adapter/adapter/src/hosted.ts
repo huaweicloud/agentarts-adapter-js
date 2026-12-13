@@ -7,6 +7,7 @@ import { createWsHandler } from './handlers/ws.js'
 import { decodeRequest, wsRounds } from './handlers/harness-ws.js'
 import { mountManagedChat } from './managed-chat.js'
 import { DshRunner } from './dsh.js'
+import { HostedProtocolApp } from './hosted-protocol-app.js'
 import type { RoundHandle } from './scheduler/run.js'
 
 export function createHarnessApp(runner: HarnessRunner, maxConcurrency: number,
@@ -15,7 +16,8 @@ export function createHarnessApp(runner: HarnessRunner, maxConcurrency: number,
 }
 
 function buildHarnessApp(runner: HarnessRunner, maxConcurrency: number, dispose: () => Promise<void>,
-    runDshWebSocket?: (input: { request: HarnessRequest; header: string | null | undefined }, signal?: AbortSignal) => Promise<RoundHandle>) {
+    runDshWebSocket?: (input: { request: HarnessRequest; header: string | null | undefined }, signal?: AbortSignal) => Promise<RoundHandle>,
+    trustedDsh?: DshRunner) {
     let starting = true
     let stopped = false
     let nextAttempt = 0
@@ -26,13 +28,14 @@ function buildHarnessApp(runner: HarnessRunner, maxConcurrency: number, dispose:
             nextAttempt = Date.now() + 5000
         }
     }
-    const app = new AgentArtsRuntimeApp({ maxConcurrency, lifespan: {
+    const options = { maxConcurrency, lifespan: {
         onStartup: warmup,
         async onShutdown() {
             stopped = true
             await dispose()
         },
-    } })
+    } }
+    const app = trustedDsh ? new HostedProtocolApp(options, trustedDsh) : new AgentArtsRuntimeApp(options)
     app.ping(() => {
         if (runner.ready) return PingStatus.HEALTHY
         if (stopped) return PingStatus.UNHEALTHY
@@ -58,14 +61,16 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
     let rejectClosed!: (error: unknown) => void
     const closed = new Promise<void>((resolve, reject) => { resolveClosed = resolve; rejectClosed = reject })
     void closed.catch(() => {})
-    const runDshWebSocket = engine instanceof DshRunner && process.env.AGENTARTS_PROTOCOL_AUTH_MODE === 'trusted_gateway'
+    const trustedDsh = engine instanceof DshRunner && process.env.AGENTARTS_PROTOCOL_AUTH_MODE === 'trusted_gateway'
+        ? engine : undefined
+    const runDshWebSocket = trustedDsh
         ? (input: { request: HarnessRequest; header: string | null | undefined }, signal?: AbortSignal) =>
-            engine.runWebSocketTurn({ ...input, events: runner }, signal)
+            trustedDsh.runWebSocketTurn({ ...input, events: runner }, signal)
         : undefined
     const app = buildHarnessApp(runner, config.maxConcurrency, async () => {
         try { await runner.dispose(); resolveClosed() }
         catch (error) { rejectClosed(error); throw error }
-    }, runDshWebSocket)
+    }, runDshWebSocket, trustedDsh)
     if (engine instanceof DshRunner) mountManagedChat(app, engine)
     let main: Server | undefined
     const sockets = new Set<Socket>()
@@ -99,7 +104,8 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
         protocolRunner(trustedGateway: boolean) {
             return trustedGateway && engine instanceof DshRunner
                 ? { runTurn: engine.runTrustedProtocolTurn.bind(engine),
-                    storageScope: engine.scopeTrustedProtocolStorage.bind(engine) } : runner
+                    authenticate: engine.trustedProtocolPrincipal.bind(engine),
+                    checkStorage: engine.assertProtocolAdmission.bind(engine) } : runner
         },
     }
 }

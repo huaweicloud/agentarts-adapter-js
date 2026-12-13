@@ -133,18 +133,19 @@ it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session'
             DSH_ACP_CHILD_ENV: '{"FAKE_ACP_MANAGED":"1"}', DSH_AGENT_CWD: dir,
         })
         const dsh = new DshRunner(config)
+        const run = dsh.runTrustedProtocolTurn.bind(dsh)
         const execute = vi.spyOn(dsh, 'runTrustedProtocolTurn')
         service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0 })
         await once(service.main, 'listening')
-        const port = (service.main.address() as { port: number }).port
+        let port = (service.main.address() as { port: number }).port
         const body = route === '/a2a'
             ? { jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {
                 message: { messageId: 'message-one', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
                 configuration: { returnImmediately: false },
             } }
             : { threadId: 'thread-one', runId: 'run-one', messages: [{ id: 'user-one', role: 'user', content: 'hello' }] }
-        const post = (id?: string) => fetch(`http://127.0.0.1:${port}${route}`, {
-            method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+        const post = (id?: string, input = body) => fetch(`http://127.0.0.1:${port}${route}`, {
+            method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(8000),
             headers: { 'content-type': 'application/json', 'a2a-version': '1.0',
                 ...(id === undefined ? {} : { 'X-Hw-Agentarts-Session-Id': id }) },
         })
@@ -161,6 +162,50 @@ it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session'
         if (route === '/a2a') expect(JSON.parse(invalidContent)).not.toHaveProperty('result')
         else expect(invalidContent).not.toContain('RUN_FINISHED')
         expect(execute).toHaveBeenCalledTimes(2)
+
+        if ('runId' in body) {
+            const entered = Promise.withResolvers<void>()
+            const release = Promise.withResolvers<void>()
+            execute.mockImplementationOnce(async (request, signal) => {
+                entered.resolve()
+                await release.promise
+                return run(request, signal)
+            })
+            const concurrent = { ...body, runId: 'run-concurrent' }
+            const first = post('Sandbox_One', concurrent).then(response => response.text())
+            try {
+                await entered.promise
+                expect(await (await post('Sandbox_Two', concurrent)).text()).toContain('RUN_FINISHED')
+            } finally {
+                release.resolve()
+                expect(await first).toContain('RUN_FINISHED')
+            }
+        }
+
+        const beforeOutage = 'params' in body
+            ? { ...body, params: { ...body.params, message: { ...body.params.message, messageId: 'before-outage' } } }
+            : { ...body, runId: 'before-outage' }
+        execute.mockImplementationOnce(async (request, signal) => {
+            const turn = await run(request, signal)
+            await turn.result
+            await dsh.runtime.dispose()
+            return turn
+        })
+        const finish = await post('Sandbox_One', beforeOutage)
+        const finished = await finish.text()
+        if (route === '/a2a') expect(JSON.parse(finished)).toHaveProperty('result')
+        else expect(finished).toContain('RUN_FINISHED')
+        await service.stop()
+
+        const recovered = new DshRunner(config)
+        const executeAfterRestart = vi.spyOn(recovered, 'runTrustedProtocolTurn')
+        service = startHostedHarness(recovered, { ...config, host: '127.0.0.1', port: 0 })
+        await once(service.main, 'listening')
+        port = (service.main.address() as { port: number }).port
+        const replay = await (await post('Sandbox_One', beforeOutage)).text()
+        if (route === '/a2a') expect(JSON.parse(replay)).toHaveProperty('result')
+        else expect(replay).toContain('RUN_FINISHED')
+        expect(executeAfterRestart).not.toHaveBeenCalled()
     } finally {
         await service?.stop()
         vi.unstubAllEnvs()

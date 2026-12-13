@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { AgentArtsRuntimeContext, FileProtocolStorage, ProtocolHttpError, protocolFingerprint,
@@ -30,6 +31,11 @@ interface WebSocketTurn {
 }
 
 type RunManagedSession = (id: string, request: TurnRequest, options?: TurnOptions) => Promise<TurnHandle>
+
+type ProtocolAdmission =
+    | { kind: 'legacy' }
+    | { kind: 'managed'; id: string; open: RunManagedSession }
+    | { kind: 'failed'; error: ProtocolHttpError }
 
 class HostedDshRuntime extends AcpRuntime {
     get lastManagedCapability(): boolean | undefined { return this.lastManagedSessionCapability }
@@ -75,6 +81,7 @@ export class DshRunner implements HarnessRunner {
     private credentialSetup?: Promise<void>
     private managedSessions?: ManagedChatSessions
     private readonly shutdown = new AbortController()
+    private readonly protocolAdmission = new AsyncLocalStorage<ProtocolAdmission>()
 
     constructor({ prepareCredentials, ...config }: HostedDshConfig) {
         this.prepareCredentials = prepareCredentials
@@ -99,20 +106,41 @@ export class DshRunner implements HarnessRunner {
     }
 
     async runTrustedProtocolTurn(request: HarnessRequest, signal?: AbortSignal) {
-        return this.executeHarnessTurn(request, signal, input =>
-            this.hostedRuntime.withManagedConnection(true, signal, open =>
-                this.runHostedTurn(input, AgentArtsRuntimeContext.getSessionId(), signal, open)))
+        const admission = this.protocolAdmission.getStore()
+        this.assertProtocolAdmission()
+        return this.executeHarnessTurn(request, signal, input => admission?.kind === 'managed'
+            ? this.runHostedTurn(input, admission.id, signal, admission.open)
+            : this.runtime.runTurn(input, signal))
     }
 
-    async scopeTrustedProtocolStorage(scope: string): Promise<string> {
+    async withProtocolAdmission<T>(signal: AbortSignal, handle: () => T | Promise<T>): Promise<T> {
+        const admission = await this.resolveProtocolAdmission(signal)
+        return this.protocolAdmission.run(admission, handle)
+    }
+
+    trustedProtocolPrincipal(): ExecutionPrincipal {
+        const admission = this.protocolAdmission.getStore()
+        return admission?.kind === 'managed' ? {
+            ...deploymentPrincipal,
+            subject: protocolFingerprint([deploymentPrincipal.subject, admission.id]),
+        } : deploymentPrincipal
+    }
+
+    assertProtocolAdmission(): void {
+        const admission = this.protocolAdmission.getStore()
+        if (admission?.kind === 'failed') throw admission.error
+    }
+
+    private async resolveProtocolAdmission(signal: AbortSignal): Promise<ProtocolAdmission> {
         try {
-            await this.ensureCredentials()
-            return await this.hostedRuntime.withManagedConnection(true, undefined, async open => open
-                ? protocolFingerprint([scope, requirePlatformSessionId(AgentArtsRuntimeContext.getSessionId())])
-                : scope)
+            await this.ensureCredentials(signal)
+            return await this.hostedRuntime.withManagedConnection<ProtocolAdmission>(true, signal, async open => open
+                ? { kind: 'managed', id: requirePlatformSessionId(AgentArtsRuntimeContext.getSessionId()), open }
+                : { kind: 'legacy' })
         } catch (error) {
             const failure = toRuntimeError(error)
-            throw new ProtocolHttpError(failure.statusCode, failure.code, failure.message)
+            // SDKs sanitize errors thrown by authenticators. Report admission failures through their storage path.
+            return { kind: 'failed', error: new ProtocolHttpError(failure.statusCode, failure.code, failure.message) }
         }
     }
 

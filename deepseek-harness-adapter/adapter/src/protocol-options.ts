@@ -8,7 +8,8 @@ const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
 type ProtocolRunner = Pick<HarnessRunner, 'runTurn'> & {
-    storageScope?: (scope: string) => Promise<string>
+    authenticate?: ProtocolAuthenticator
+    checkStorage?: () => void
 }
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
@@ -42,25 +43,32 @@ export function readManagedChatAuthMode(env: NodeJS.ProcessEnv): ProtocolAuthMod
 }
 
 export function createProtocolOptions(runner: ProtocolRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {
-    const authenticate = createProtocolAuthenticator(env, authMode)
+    const authenticate = runner.authenticate ?? createProtocolAuthenticator(env, authMode)
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
     const fileStorage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
         key ? { encryptionKey: Buffer.from(key, 'hex') } : {})
-    const storage = runner.storageScope ? scopeStorage(fileStorage, runner.storageScope) : fileStorage
+    const storage = runner.checkStorage ? guardStorage(fileStorage, runner.checkStorage) : fileStorage
     const allowedOrigins = env.AGENTARTS_PROTOCOL_ORIGINS?.split(',').map(value => value.trim()).filter(Boolean)
     const execute: ExecuteProtocolTurn = (principal, id, prompt, signal, publish) =>
         executeTurn(runner, sessionKey(principal, id), prompt, signal, publish)
     return { authenticate, storage, allowedOrigins, executeTurn: execute }
 }
 
-function scopeStorage(storage: ProtocolStorage, scopeFor: (scope: string) => Promise<string>): ProtocolStorage {
+function guardStorage(storage: ProtocolStorage, check: () => void): ProtocolStorage {
     return {
-        async get<T>(scope: string, key: string) { return storage.get<T>(await scopeFor(scope), key) },
-        async update<T>(scope: string, key: string, change: (previous: T | undefined) => T | undefined) {
-            return storage.update<T>(await scopeFor(scope), key, change)
+        async get<T>(scope: string, key: string) {
+            check()
+            return storage.get<T>(scope, key)
         },
-        async list<T>(scope: string) { return storage.list<T>(await scopeFor(scope)) },
+        async update<T>(scope: string, key: string, change: (previous: T | undefined) => T | undefined) {
+            check()
+            return storage.update<T>(scope, key, change)
+        },
+        async list<T>(scope: string) {
+            check()
+            return storage.list<T>(scope)
+        },
     }
 }
 
