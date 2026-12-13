@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>@agentarts/dsh-agentarts-acp</title>
+  <!-- Bridge glyph: two protocol pillars joined by the session-id thread. -->
+  <rect x="3" y="6" width="7" height="20" rx="1.5" fill="#4a7dff"/>
+  <rect x="22" y="6" width="7" height="20" rx="1.5" fill="#4a7dff"/>
+  <path d="M10 16h4.5a3 3 0 0 1 3 3v0a3 3 0 0 0 3 3H22" fill="none" stroke="#ff6a00" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M10 10h4.5a3 3 0 0 1 3 3m1.5 3H22" fill="none" stroke="#ff6a00" stroke-width="2.5" stroke-linecap="round" opacity="0.55"/>
+</svg>

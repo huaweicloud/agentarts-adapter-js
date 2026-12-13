@@ -12,6 +12,7 @@
     "@agentarts/dsh-agentarts-task-optimizer": "file:./vendor/dsh-agentarts-task-optimizer",
     "@agentarts/dsh-agentarts-session-checkpoint-policy": "file:./vendor/dsh-agentarts-session-checkpoint-policy",
     "@agentarts/dsh-agentarts-session-persistence-jsonl": "file:./vendor/dsh-agentarts-session-persistence-jsonl",
+    "@agentarts/dsh-agentarts-acp": "file:./vendor/dsh-agentarts-acp",
     "esdk-obs-nodejs": "^3.26.10",
     "fflate": "^0.8.2",
     "yaml": "^2.9.1",

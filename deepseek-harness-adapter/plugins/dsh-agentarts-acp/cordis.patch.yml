@@ -1,0 +1,21 @@
+# Replace the official ACP bridge row (`acp`, inserted by @deepseek-ai/dsh-acp-app)
+# with the AgentArts build vendored in this bundle. The vendored bridge is a
+# behavioral superset of @deepseek-ai/dsh-acp: with `managedSessions` unset it
+# behaves like the official bridge; when the adapter profile sets
+# `managedSessions: true` (DSH_CLOUD_PERF=managed-sessions), `session/new`
+# accepts a host-authorized session id in `_meta` and aligns persistence keys
+# with AgentArts platform session ids.
+#
+# Row shape mirrors @deepseek-ai/dsh-acp-app's own insert (including the
+# acpAppStartup injection that binds the bridge to stdio lifetime); config
+# defaults mirror the official row so behavior is unchanged until overridden
+# by the rendered profile patch.
+- id: acp
+  disabled: true
+- insert:
+    - id: acp-agentarts
+      name: '@agentarts/dsh-agentarts-acp'
+      inject: [acpAppStartup]
+      config:
+        provider: deepseek-official
+        model: deepseek-v4-flash

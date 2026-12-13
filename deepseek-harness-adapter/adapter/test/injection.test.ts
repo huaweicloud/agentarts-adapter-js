@@ -277,6 +277,28 @@ describe('profile rendering', () => {
     vi.mocked(spawnSync).mockClear();
   });
 
+  it('swaps the official ACP bridge for the vendored AgentArts build on managed-sessions', () => {
+    const { config } = fixture();
+    const rendered = materializeProfile({ ...config, dsh: { ...config.dsh,
+      performance: ['managed-sessions'] } });
+    const manifest = JSON.parse(readFileSync(join(rendered.profileDir, 'package.json'), 'utf8'));
+    const bundles = manifest.dsh.profile.bundles as string[];
+    // The bridge bundle must load after dsh-acp-app: its patch disables the
+    // official `acp` row that dsh-acp-app's own patch inserts.
+    expect(bundles).toContain('@agentarts/dsh-agentarts-acp');
+    expect(bundles.indexOf('@agentarts/dsh-agentarts-acp'))
+      .toBeGreaterThan(bundles.indexOf('@deepseek-ai/dsh-acp-app'));
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-acp']).toBe('file:./vendor/dsh-agentarts-acp');
+    expect(existsSync(join(rendered.profileDir, 'vendor', 'dsh-agentarts-acp', 'dist', 'index.js'))).toBe(true);
+    expect(existsSync(join(rendered.profileDir, 'vendor', 'dsh-agentarts-acp', 'cordis.patch.yml'))).toBe(true);
+    expect(existsSync(join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-acp', 'dist', 'index.js'))).toBe(true);
+    expect(rendered.renderedPatch).toContain('id: acp-agentarts');
+    expect(rendered.renderedPatch).toContain('managedSessions: true');
+    expect(rendered.expected).toContainEqual({ id: 'acp', disabled: true });
+    expect(rendered.expected).toContainEqual({ id: 'acp-agentarts', disabled: false });
+    vi.mocked(spawnSync).mockClear();
+  });
+
   it('materializes the ACP profile and all vendored plugins without writing secrets', () => {
     const { config } = fixture();
     const rendered = materializeProfile(config);
@@ -311,6 +333,8 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['agentarts-instrumentation-dsh']).toBe(
       'file:./vendor/agentarts-instrumentation-dsh',
     );
+    // Without managed-sessions the official ACP bridge stays in place.
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-acp']).toBeUndefined();
     expect(
       existsSync(
         join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-memory', 'index.js'),

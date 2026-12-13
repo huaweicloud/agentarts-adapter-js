@@ -36,19 +36,11 @@ Managed Chat 的 SDK `0.0.11` 在执行认证回调前仍要求容器请求携�
 
 ### AgentArts 会话标识
 
-在部署的 ACP profile 中配置 AgentArts 会话持久化，再把 `managedSessions: true` 加到同一 profile 现有的 `acp.config`。在同一处保留已配置的 `provider`、`model` 等字段。
+`DSH_CLOUD_PERF` 加入 `managed-sessions` 后，profile 准备阶段会把 `@agentarts/dsh-agentarts-acp`（AgentArts 维护的 DSH ACP 桥，见其 `VENDORED.md`）作为 bundle 装进部署的 ACP profile。该 bundle 的 patch 禁用官方 `acp` 行并插入 `acp-agentarts` 行取而代之，adapter 渲染的 profile patch 为该行写入部署的 `provider`、`model` 和 `managedSessions: true`。镜像内安装的 `@deepseek-ai/dsh-acp` 保持原样，不做任何文件替换。
 
-```yaml
-- id: acp
-  config:
-    provider: <provider>
-    model: <model>
-    managedSessions: true
-```
+可信网关先校验调用方的会话访问权限，再转发 `X-Hw-Agentarts-Session-Id` 原值。桥在 ACP 握手时声明支持 `com.huaweicloud-agentarts/managed` 后，Managed Chat、A2A、AG-UI 和 WebSocket 使用该头原值作为会话 ID。重启后从 Memory 恢复会话和工作目录。WebSocket 的网关路由也须限制为已鉴权的请求。Memory 会话 ID 在目标 Space 内唯一。
 
-可信网关先校验调用方的会话访问权限，再转发 `X-Hw-Agentarts-Session-Id` 原值。DSH 在 ACP 握手时声明支持 `com.huaweicloud-agentarts/managed` 后，Managed Chat、A2A、AG-UI 和 WebSocket 使用该头原值作为会话 ID。重启后从 Memory 恢复会话和工作目录。WebSocket 的网关路由也须限制为已鉴权的请求。Memory 会话 ID 在目标 Space 内唯一。
-
-`managedSessions` 默认为关闭。DSH 未声明该扩展时，各入口沿用原有会话流程。WebSocket 冷启动时先完成 ACP 握手以确定会话模式，再查找可重放的结果。
+`managed-sessions` 默认不启用：不设该位时 profile 完全使用官方 `acp` 行，各入口沿用原有会话流程。WebSocket 冷启动时先完成 ACP 握手以确定会话模式，再查找可重放的结果。
 
 ### 携带 Agent Identity 凭证
 

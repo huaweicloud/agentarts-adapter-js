@@ -84,11 +84,12 @@ node scripts/smoke-acp.mjs /absolute/path/to/dsh/lib/bin.js
 
 ## DSH 性能 bundle
 
-`DSH_CLOUD_PERF` 接受逗号分隔的 `stream,tools,checkpoint,persistence`。例如在执行 `agentarts-adapter prepare-profile` 和 `agentarts-adapter start` 时都设为 `stream,tools,checkpoint`。未设置时使用现有 profile 组合。更改选择后重新准备 profile 再启动。
+`DSH_CLOUD_PERF` 接受逗号分隔的 `stream,tools,checkpoint,persistence,managed-sessions`。例如在执行 `agentarts-adapter prepare-profile` 和 `agentarts-adapter start` 时都设为 `stream,tools,checkpoint`。未设置时使用现有 profile 组合。更改选择后重新准备 profile 再启动。
 
 - `stream` 通过 ACP JSON-RPC 传输助手预览。设置 `DSH_ACP_TOKEN_STREAM=0` 可关闭预览。[流式插件](plugins/dsh-agentarts-assistant-stream/README.md)
 - `tools` 根据模型输入模态隐藏不可用的图像工具。自定义多模态模型可在 `model_config.input_modalities` 声明 `["text", "image"]`。[任务优化插件](plugins/dsh-agentarts-task-optimizer/README.md)
 - `checkpoint` 合并只读工具的检查点。有待持久化事件时，模型请求和写类工具仍要在派发前完成刷盘。[检查点插件](plugins/dsh-agentarts-session-checkpoint-policy/README.md)
 - `persistence` 使用相同的 `AGENTRUN_DIR/sessions` 路径和 Zstd 格式，优化 Linux 上新建普通会话的写入。[持久化插件](plugins/dsh-agentarts-session-persistence-jsonl/README.md)
+- `managed-sessions` 以 AgentArts 维护的 ACP 桥 bundle 替换官方 `acp` 行，使 ACP 会话 ID 对齐 AgentArts 平台会话 ID（详见 adapter README 的「AgentArts 会话标识」）。[ACP 桥](plugins/dsh-agentarts-acp/README.md)
 
 WebSocket 客户端收到 `attempt_reset` 时应撤回相应 `attemptId` 的预览，以 `final.text` 为最终正文。

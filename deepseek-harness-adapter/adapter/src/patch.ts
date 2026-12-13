@@ -88,7 +88,19 @@ export function renderPatch(
     expected.push({ id: 'skill-filesystem', config: configValue });
   }
   const modelRows = modelProviderRows(config);
-  if (performance.includes('tools')) {
+  // The managed-sessions feature vendors the AgentArts ACP bridge bundle, whose
+  // patch disables the official `acp` row and inserts `acp-agentarts` in its
+  // place. The bridge is a behavioral superset of @deepseek-ai/dsh-acp; the
+  // rendered row always carries the full config because a loader patch replaces
+  // the row's whole config.
+  const managedBridge = performance.includes('managed-sessions');
+  if (managedBridge) {
+    expected.push({ id: 'acp', disabled: true }, { id: 'acp-agentarts', disabled: false });
+    modelRows.push({
+      id: 'acp-agentarts',
+      config: { provider: config.model.provider, model: config.model.name, managedSessions: true },
+    });
+  } else if (performance.includes('tools')) {
     modelRows.push({ id: 'acp', config: { provider: config.model.provider, model: config.model.name } });
   }
   let patch = template
@@ -199,6 +211,7 @@ const PERFORMANCE_PLUGINS = [
   ['tools', 'dsh-agentarts-task-optimizer'],
   ['checkpoint', 'dsh-agentarts-session-checkpoint-policy'],
   ['persistence', 'dsh-agentarts-session-persistence-jsonl'],
+  ['managed-sessions', 'dsh-agentarts-acp'],
 ] as const;
 
 const HOST_PLUGIN_ASSETS = [

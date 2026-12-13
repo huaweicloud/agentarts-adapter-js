@@ -1,4 +1,4 @@
-const features = ['stream', 'tools', 'checkpoint', 'persistence'] as const
+const features = ['stream', 'tools', 'checkpoint', 'persistence', 'managed-sessions'] as const
 
 export type CloudPerformanceFeature = typeof features[number]
 
