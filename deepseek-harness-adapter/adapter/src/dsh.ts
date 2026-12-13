@@ -6,6 +6,7 @@ import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError,
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
 import { ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
+import { deploymentPrincipal } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -72,6 +73,26 @@ export class DshRunner implements HarnessRunner {
     }
 
     async runTurn(request: HarnessRequest, signal?: AbortSignal) {
+        return this.executeHarnessTurn(request, signal, input => this.runtime.runTurn(input, signal))
+    }
+
+    async runTrustedProtocolTurn(request: HarnessRequest, signal?: AbortSignal) {
+        return this.executeHarnessTurn(request, signal, input =>
+            this.hostedRuntime.withManagedConnection(true, signal, open =>
+                this.runHostedTurn(input, AgentArtsRuntimeContext.getSessionId(), signal, open)))
+    }
+
+    private runHostedTurn(input: TurnRequest, header: string | null | undefined, signal: AbortSignal | undefined,
+        open: RunManagedSession | undefined): Promise<TurnHandle> {
+        if (!open) return this.runtime.runTurn(input, signal)
+        const id = requirePlatformSessionId(header)
+        const workspace = this.runtime.config.workspaceCwd
+        return open(id, { ...input, sessionId: managedChatSessionKey(deploymentPrincipal, id) },
+            { resolveCwd: directory => resolveProjectDir(workspace, directory) })
+    }
+
+    private async executeHarnessTurn(request: HarnessRequest, signal: AbortSignal | undefined,
+        execute: (input: TurnRequest) => Promise<TurnHandle>) {
         let input
         try {
             input = normalizePayload({ ...request.options, ...request })
@@ -80,7 +101,7 @@ export class DshRunner implements HarnessRunner {
                 { code: 'invalid_request', statusCode: 400, cause })
         }
         await this.ensureCredentials(signal)
-        const turn = await this.runtime.runTurn(input, signal).catch(error => { throw toRuntimeError(error) })
+        const turn = await execute(input).catch(error => { throw toRuntimeError(error) })
         return {
             ...turn,
             events: (async function* () {

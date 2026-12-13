@@ -8,11 +8,12 @@ export { createHarnessApp } from './hosted.js'
 
 type HostedConfig = Parameters<typeof prepareHostedHarness>[1]
 
-function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessRunner, mainPort: number) {
+function configureStandaloneProtocols(app: AgentArtsRuntimeApp,
+    hosted: ReturnType<typeof prepareHostedHarness>, mainPort: number) {
     const env = process.env
     const mode = readProtocolAuthMode(env)
     if (mode === 'bearer_token' && !env.AGENTARTS_PROTOCOL_TOKEN && !env.AGENTARTS_PROTOCOL_PUBLIC_ORIGIN && !env.AGENTARTS_PROTOCOL_STORAGE_DIR) return
-    const options = createProtocolOptions(runner, env, mode)
+    const options = createProtocolOptions(hosted.protocolRunner(mode === 'trusted_gateway'), env, mode)
     const publicBase = env.AGENTARTS_PROTOCOL_PUBLIC_ORIGIN || 'http://127.0.0.1:' + mainPort
     app.use(createAguiProtocol(options))
     mountHostedA2a(app, options, publicBase)
@@ -20,7 +21,7 @@ function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessR
 
 export function startHostedHarness(engine: HarnessRunner, config: HostedConfig) {
     const hosted = prepareHostedHarness(engine, config)
-    configureStandaloneProtocols(hosted.app, hosted.runner, config.port)
+    configureStandaloneProtocols(hosted.app, hosted, config.port)
     const main = hosted.listen()
     const stop = () => {
         process.off('SIGTERM', onSignal)

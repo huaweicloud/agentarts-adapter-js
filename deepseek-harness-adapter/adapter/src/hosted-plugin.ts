@@ -2,7 +2,7 @@ import { loadDotEnv } from '@agentarts/harness-dsh-runtime'
 import { loadHostedDshConfig } from './acp-config.js'
 import { DshRunner } from './dsh.js'
 import { prepareHostedHarness } from './hosted.js'
-import { createProtocolOptions, type ProtocolOptions } from './protocol-options.js'
+import { createProtocolOptions, readProtocolAuthMode, type ProtocolOptions } from './protocol-options.js'
 
 interface HostContext {
     get(name: 'appReady'): { onReady(listener: () => void): () => void }
@@ -35,6 +35,9 @@ export async function apply(ctx: HostContext) {
     ctx.provide('agentArtsHost', {
         app: hosted.app,
         port: config.port,
-        protocolOptions: () => protocolOptions ??= createProtocolOptions(hosted.runner, process.env),
+        protocolOptions: () => {
+            const mode = readProtocolAuthMode(process.env)
+            return protocolOptions ??= createProtocolOptions(hosted.protocolRunner(mode === 'trusted_gateway'), process.env, mode)
+        },
     })
 }

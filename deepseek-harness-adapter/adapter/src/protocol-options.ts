@@ -3,10 +3,11 @@ import { FileProtocolStorage, type ProtocolAuthenticator } from '@huaweicloud/ag
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
 import type { HarnessEvent, HarnessRunner } from './runner.js'
 
-const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
+export const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
 const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
+type ProtocolRunner = Pick<HarnessRunner, 'runTurn'>
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
     key: typeof PROTOCOL_AUTH_MODE | typeof MANAGED_CHAT_AUTH_MODE = PROTOCOL_AUTH_MODE): ProtocolAuthMode {
@@ -38,7 +39,7 @@ export function readManagedChatAuthMode(env: NodeJS.ProcessEnv): ProtocolAuthMod
     return readProtocolAuthMode(env, key)
 }
 
-export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {
+export function createProtocolOptions(runner: ProtocolRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {
     const authenticate = createProtocolAuthenticator(env, authMode)
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
@@ -56,7 +57,7 @@ function sessionKey(principal: { tenantId: string; subject: string }, id: string
     return createHash('sha256').update(JSON.stringify([principal.tenantId, principal.subject, id])).digest('hex')
 }
 
-async function executeTurn(runner: HarnessRunner, sessionId: string, prompt: string, signal: AbortSignal,
+async function executeTurn(runner: ProtocolRunner, sessionId: string, prompt: string, signal: AbortSignal,
     publish: (event: HarnessEvent) => void | Promise<void>) {
     if (!prompt.trim()) throw new Error('A user text message is required')
     const turn = await runner.runTurn({ sessionId, prompt }, signal)
