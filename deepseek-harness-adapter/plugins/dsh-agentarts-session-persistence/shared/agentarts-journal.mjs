@@ -55,11 +55,18 @@ export class SessionJournal {
     if (session?.id !== id) throw new Error('AgentArts returned a different session ID');
     const head = { ...session, next_seq: 0, revision: '0' };
     const queue = new AppendQueue(this, id, head);
-    // The pending-seed marker survives ambiguous network failures during creation.
-    for (const batch of batches) await queue.append(batch);
-    head.next_seq = queue.next;
-    head.revision = String(queue.next);
-    if (!head.meta?.harness) Object.assign(head, await this.head(id));
+    try {
+      // The pending-seed marker survives ambiguous network failures during creation.
+      for (const batch of batches) await queue.append(batch);
+      head.next_seq = queue.next;
+      head.revision = String(queue.next);
+      if (!head.meta?.harness) Object.assign(head, await this.head(id));
+    } catch (error) {
+      // A Session whose seed never landed stays initializing forever and blocks its id.
+      // Only this confirmed self-created Session is removed; a concurrent owner is never deleted.
+      await this.#store.deleteSession(id).catch(() => {});
+      throw error;
+    }
     return queue;
   }
 
