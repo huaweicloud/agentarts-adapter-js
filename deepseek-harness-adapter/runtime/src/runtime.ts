@@ -94,6 +94,7 @@ export class AcpRuntime {
     private clientPromise: Promise<AcpClient> | null = null
     private readonly managedClients = new WeakSet<AcpClient>()
     private readonly managedSessions = new WeakSet<SessionEntry>()
+    private lastNegotiatedManaged: boolean | undefined
     private controls?: TurnControlClient
     private readonly sessions = new Map<string, SessionEntry>()
     private readonly byAcp = new Map<string, SessionEntry>()
@@ -200,6 +201,10 @@ export class AcpRuntime {
     protected async managedSessionClient(signal?: AbortSignal): Promise<AcpClient | undefined> {
         const client = await waitForSetup(this.ensureClient(), signal)
         return this.managedClients.has(client) ? client : undefined
+    }
+
+    protected get lastManagedSessionCapability(): boolean | undefined {
+        return this.lastNegotiatedManaged
     }
 
     protected async executeTurn(request: TurnRequest, signal?: AbortSignal, options?: TurnOptions,
@@ -379,7 +384,8 @@ export class AcpRuntime {
             await client.start()
             const hello = await client.initialize() as { protocolVersion?: number } | null
             if (hello?.protocolVersion !== 1) throw new RuntimeError('ACP version 1 handshake required', { statusCode: 502 })
-            if (supportsManagedSession(hello)) this.managedClients.add(client)
+            this.lastNegotiatedManaged = supportsManagedSession(hello)
+            if (this.lastNegotiatedManaged) this.managedClients.add(client)
             this.initialized = true
             return client
         })().catch(async (error) => {

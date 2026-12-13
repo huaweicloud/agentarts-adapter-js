@@ -1,13 +1,14 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, FileProtocolStorage, ProtocolHttpError, protocolFingerprint,
+    type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError,
     type TurnHandle, type TurnOptions, type TurnRequest } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
 import type { EventStoreRunner } from './event-store.js'
 import { wsRounds } from './handlers/harness-ws.js'
-import { ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
+import { alignedSessionKey, ManagedChatSessions, managedChatSessionKey, requirePlatformSessionId } from './managed-chat-sessions.js'
 import { deploymentPrincipal } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
@@ -31,12 +32,25 @@ interface WebSocketTurn {
 type RunManagedSession = (id: string, request: TurnRequest, options?: TurnOptions) => Promise<TurnHandle>
 
 class HostedDshRuntime extends AcpRuntime {
+    get lastManagedCapability(): boolean | undefined { return this.lastManagedSessionCapability }
+
     async withManagedConnection<T>(trustedGateway: boolean, signal: AbortSignal | undefined,
         run: (open?: RunManagedSession) => Promise<T>): Promise<T> {
         const client = trustedGateway ? await this.managedSessionClient(signal) : undefined
         return run(client && ((sessionId, request, options) =>
             this.executeTurn(request, signal, options, { client, sessionId })))
     }
+}
+
+function alignWebSocketRequest(request: HarnessRequest, header: string | null | undefined): HarnessRequest {
+    const id = requirePlatformSessionId(header)
+    const body = request.options
+    if (body?.acpSessionId !== undefined || (body?.sessionId !== undefined && body.sessionId !== id)) {
+        throw new RuntimeError('The session is assigned by X-Hw-Agentarts-Session-Id', {
+            code: 'invalid_request', statusCode: 400,
+        })
+    }
+    return { ...request, sessionId: id }
 }
 
 async function resolveProjectDir(root: string, requested: string): Promise<string> {
@@ -90,21 +104,33 @@ export class DshRunner implements HarnessRunner {
                 this.runHostedTurn(input, AgentArtsRuntimeContext.getSessionId(), signal, open)))
     }
 
+    async scopeTrustedProtocolStorage(scope: string): Promise<string> {
+        try {
+            await this.ensureCredentials()
+            return await this.hostedRuntime.withManagedConnection(true, undefined, async open => open
+                ? protocolFingerprint([scope, requirePlatformSessionId(AgentArtsRuntimeContext.getSessionId())])
+                : scope)
+        } catch (error) {
+            const failure = toRuntimeError(error)
+            throw new ProtocolHttpError(failure.statusCode, failure.code, failure.message)
+        }
+    }
+
     async runWebSocketTurn({ request, header, events }: WebSocketTurn, signal?: AbortSignal) {
+        const previousMode = this.hostedRuntime.lastManagedCapability
+        if (!this.runtime.ready && request.eventId && previousMode !== undefined) {
+            const resolved = previousMode ? alignWebSocketRequest(request, header) : request
+            const replay = await events.replayCompleted(resolved)
+            if (replay) return wsRounds({ runTurn: async () => replay }).run(resolved, signal)
+        }
         await this.ensureCredentials(signal)
         return this.hostedRuntime.withManagedConnection(true, signal, open => {
             if (!open) return wsRounds(events).run(request, signal)
-            const id = requirePlatformSessionId(header)
-            const body = request.options
-            if (body?.acpSessionId !== undefined || (body?.sessionId !== undefined && body.sessionId !== id)) {
-                throw new RuntimeError('The session is assigned by X-Hw-Agentarts-Session-Id', {
-                    code: 'invalid_request', statusCode: 400,
-                })
-            }
+            const resolved = alignWebSocketRequest(request, header)
             const rounds = wsRounds({ runTurn: (admitted, abort) => events.runAdmittedTurn(admitted, abort,
                 (input, turnSignal) => this.executeHarnessTurn(input, turnSignal,
-                    turn => this.runHostedTurn(turn, id, turnSignal, open))) })
-            return rounds.run({ ...request, sessionId: id }, signal)
+                    turn => this.runHostedTurn(turn, resolved.sessionId, turnSignal, open))) })
+            return rounds.run(resolved, signal)
         }).catch(error => { throw toRuntimeError(error) })
     }
 
@@ -113,7 +139,7 @@ export class DshRunner implements HarnessRunner {
         if (!open) return this.runtime.runTurn(input, signal)
         const id = requirePlatformSessionId(header)
         const workspace = this.runtime.config.workspaceCwd
-        return open(id, { ...input, sessionId: managedChatSessionKey(deploymentPrincipal, id) },
+        return open(id, { ...input, sessionId: alignedSessionKey(deploymentPrincipal, id) },
             { resolveCwd: directory => resolveProjectDir(workspace, directory) })
     }
 
@@ -143,8 +169,9 @@ export class DshRunner implements HarnessRunner {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
-        const key = managedChatSessionKey(request.principal, request.sessionId)
         return this.hostedRuntime.withManagedConnection(request.trustedGateway === true, signal, open => {
+            const keyFor = open ? alignedSessionKey : managedChatSessionKey
+            const key = keyFor(request.principal, request.sessionId)
             const input = { sessionId: key, prompt: request.query, cwd }
             const options: TurnOptions = { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),

@@ -15,16 +15,21 @@ export class EventStoreRunner implements HarnessRunner {
         return this.runAdmittedTurn(request, signal, (input, abort) => this.inner.runTurn(input, abort))
     }
 
+    async replayCompleted(request: HarnessRequest): Promise<HarnessTurn | undefined> {
+        if (!request.eventId) return undefined
+        const { scope, key, fingerprint, attempt } = eventRequest(request, request.eventId)
+        const record = await this.storage.get<RecordValue>(scope, key)
+        if (!record?.result || record.fingerprint !== fingerprint || (attempt > record.attempt && retryable(record.result))) {
+            return undefined
+        }
+        return replayTurn(record.result)
+    }
+
     async runAdmittedTurn(request: HarnessRequest, signal: AbortSignal | undefined,
         execute: HarnessRunner['runTurn']): Promise<HarnessTurn> {
         if (!request.eventId) return execute(request, signal)
         const owner = randomUUID()
-        const scope = protocolFingerprint(['invocations', request.sessionId])
-        const key = protocolFingerprint(request.eventId)
-        const options = { ...request.options }
-        for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
-        const fingerprint = protocolFingerprint([request.prompt, options])
-        const attempt = request.attempt ?? 1
+        const { scope, key, fingerprint, attempt } = eventRequest(request, request.eventId)
         const claimed = await this.storage.update<RecordValue>(scope, key, previous => {
             if (!previous || (previous.fingerprint === fingerprint && attempt > previous.attempt && retryable(previous.result))) {
                 return { owner, fingerprint, attempt }
@@ -35,7 +40,7 @@ export class EventStoreRunner implements HarnessRunner {
         if (claimed.owner !== owner) {
             if (claimed.fingerprint !== fingerprint) throw conflict('event_conflict', 'eventId was already used with different input')
             if (!claimed.result) throw conflict('event_pending', 'Event is running or awaits reconciliation')
-            return { events: (async function* () {})(), result: Promise.resolve(claimed.result), cancel() {} }
+            return replayTurn(claimed.result)
         }
         let turn: HarnessTurn
         try {
@@ -63,6 +68,21 @@ export class EventStoreRunner implements HarnessRunner {
         void result.catch(() => {})
         return { ...turn, result }
     }
+}
+
+function eventRequest(request: HarnessRequest, id: string) {
+    const options = { ...request.options }
+    for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
+    return {
+        scope: protocolFingerprint(['invocations', request.sessionId]),
+        key: protocolFingerprint(id),
+        fingerprint: protocolFingerprint([request.prompt, options]),
+        attempt: request.attempt ?? 1,
+    }
+}
+
+function replayTurn(result: HarnessResult): HarnessTurn {
+    return { events: (async function* () {})(), result: Promise.resolve(result), cancel() {} }
 }
 
 function retryable(result: HarnessResult | undefined): boolean {

@@ -16,6 +16,10 @@ export function managedChatSessionKey(principal: ExecutionPrincipal, sessionId: 
     return protocolFingerprint([SCOPE, principal.tenantId, principal.subject, sessionId])
 }
 
+export function alignedSessionKey(principal: ExecutionPrincipal, sessionId: string) {
+    return protocolFingerprint(['agentarts-managed-session', principal.tenantId, principal.subject, sessionId])
+}
+
 export class ManagedChatSessions implements SessionStore {
     constructor(private readonly storage: ProtocolStorage) {}
 

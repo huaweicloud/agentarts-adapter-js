@@ -70,7 +70,8 @@ it.each([true, false])('resolves and replays trusted WebSocket events with manag
             DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')),
             DSH_ACP_CHILD_ENV: JSON.stringify({ FAKE_ACP_MANAGED: managed ? '1' : '0' }), DSH_AGENT_CWD: dir,
         })
-        service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0 })
+        const dsh = new DshRunner(config)
+        service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0 })
         await once(service.main, 'listening')
         const port = (service.main.address() as { port: number }).port
         ws = new WebSocketClient(`ws://127.0.0.1:${port}/ws`, { headers: { 'X-Hw-Agentarts-Session-Id': 'Sandbox_One' } })
@@ -93,11 +94,74 @@ it.each([true, false])('resolves and replays trusted WebSocket events with manag
             }
         }
         expect(final).toMatchObject({ type: 'final', sessionId: request.sessionId })
+        await dsh.runtime.dispose()
         const replay = once(ws, 'message', { signal: AbortSignal.timeout(5000) })
         ws.send(JSON.stringify(request))
         expect(JSON.parse(String((await replay)[0]))).toEqual(final)
+        if (!managed) {
+            ws.close()
+            await service.stop()
+            const cold = new DshRunner(config)
+            await cold.runtime.dispose()
+            service = startHostedHarness(cold, { ...config, host: '127.0.0.1', port: 0 })
+            await once(service.main, 'listening')
+            const coldPort = (service.main.address() as { port: number }).port
+            ws = new WebSocketClient(`ws://127.0.0.1:${coldPort}/ws`)
+            await once(ws, 'open')
+            const failure = once(ws, 'message', { signal: AbortSignal.timeout(5000) })
+            ws.send(JSON.stringify(request))
+            expect(JSON.parse(String((await failure)[0]))).toMatchObject({ type: 'error', code: 'shutting_down' })
+        }
     } finally {
         ws?.close()
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+})
+
+it.each(['/a2a', '/ag-ui'])('scopes %s replays to the authorized Memory session', async route => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-protocol-session-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')),
+            DSH_ACP_CHILD_ENV: '{"FAKE_ACP_MANAGED":"1"}', DSH_AGENT_CWD: dir,
+        })
+        const dsh = new DshRunner(config)
+        const execute = vi.spyOn(dsh, 'runTrustedProtocolTurn')
+        service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0 })
+        await once(service.main, 'listening')
+        const port = (service.main.address() as { port: number }).port
+        const body = route === '/a2a'
+            ? { jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {
+                message: { messageId: 'message-one', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
+                configuration: { returnImmediately: false },
+            } }
+            : { threadId: 'thread-one', runId: 'run-one', messages: [{ id: 'user-one', role: 'user', content: 'hello' }] }
+        const post = (id?: string) => fetch(`http://127.0.0.1:${port}${route}`, {
+            method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+            headers: { 'content-type': 'application/json', 'a2a-version': '1.0',
+                ...(id === undefined ? {} : { 'X-Hw-Agentarts-Session-Id': id }) },
+        })
+        for (const id of ['Sandbox_One', 'Sandbox_Two', 'Sandbox_One']) {
+            const response = await post(id)
+            expect(response.ok).toBe(true)
+            const content = await response.text()
+            if (route === '/a2a') expect(JSON.parse(content)).toHaveProperty('result')
+            else expect(content).toContain('RUN_FINISHED')
+        }
+        expect(execute).toHaveBeenCalledTimes(2)
+        const invalid = await post()
+        const invalidContent = await invalid.text()
+        if (route === '/a2a') expect(JSON.parse(invalidContent)).not.toHaveProperty('result')
+        else expect(invalidContent).not.toContain('RUN_FINISHED')
+        expect(execute).toHaveBeenCalledTimes(2)
+    } finally {
         await service?.stop()
         vi.unstubAllEnvs()
         await rm(dir, { recursive: true, force: true })
