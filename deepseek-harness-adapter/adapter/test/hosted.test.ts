@@ -175,7 +175,8 @@ it('binds Managed Chat to the physical workspace and preserves a selected subdir
         const request = { principal, sessionId: 'root', requestId: 'first', query: 'hello' }
         const first = await (await dsh.runManagedTurn(request, signal)).result
         const canonical = await realpath(workspace)
-        expect(first).toMatchObject({ ok: true, cwd: canonical })
+        // The Managed Chat header owns the DSH session id.
+        expect(first).toMatchObject({ ok: true, cwd: canonical, acpSessionId: 'root' })
         expect(await dsh.getManagedSession(principal, 'root')).toMatchObject({ cwd: canonical })
 
         const continued = await dsh.runManagedTurn({ ...request, requestId: 'second', cwd: alias }, signal)

@@ -1,0 +1,273 @@
+/**
+ * Session bootstrap mailbox.
+ *
+ * The ACP bridge can only attach an externally assigned DSH session id through
+ * `session/resume`, which requires the session to be durable, resumable, and
+ * not yet live in this process. ACP's `session/new` mints a random id, so the
+ * Adapter cannot get an upstream id through that entry point.
+ *
+ * This Host plugin materializes the session for a caller-supplied id before the
+ * Adapter sends `session/resume`:
+ *
+ *   agents.create({ sessionId, meta: { cwd } })  create the session and its
+ *                                                Agent through the normal
+ *                                                factory (same path as
+ *                                                session/new)
+ *   sessions.flush(agent.session)                durability barrier: the
+ *                                                attached log writer
+ *                                                materializes the header
+ *   handle.dispose()                             stop the Agent, close its
+ *                                                write handle, and remove both
+ *                                                registries
+ *
+ * Disposal is awaited before the reply because `session/resume` rejects an id
+ * that is still live in this process. Callers that want no Agent at all can
+ * substitute `sessions.prepare` + `sessionPersistence` + flush/close, but the
+ * Agent path is the one DSH's own `session/new` uses.
+ *
+ * Requests and responses are files in the child-private directory named by
+ * DSH_AGENTARTS_BOOTSTRAP_DIR (same pattern as the turn-control mailbox):
+ * `<uuid>.request` is published atomically, `<uuid>.response` answers it, and
+ * `ready` appears once the mailbox is observed.
+ *
+ * @module @agentarts/dsh-agentarts-session-bootstrap
+ */
+
+import { randomUUID } from 'node:crypto'
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+
+export const name = 'dsh-agentarts-session-bootstrap'
+export const inject = ['agents', 'sessions', 'sessionPersistence']
+
+/** Request bodies are tiny; anything larger is not ours. */
+const MAX_REQUEST_BYTES = 64 * 1024
+const MAX_SESSION_ID_LENGTH = 1024
+const REQUEST = /^[a-f0-9-]{36}\.request$/
+/** A request the Adapter abandoned must not be answered forever. */
+const STALE_MS = 5 * 60 * 1000
+/** Give a concurrent creator time to publish its artifact before reporting a conflict. */
+const RACE_WAIT_MS = 2000
+const RACE_POLL_MS = 25
+
+class BootstrapFailure extends Error {
+    constructor(code, message) {
+        super(message)
+        this.name = 'BootstrapFailure'
+        this.code = code
+    }
+}
+
+function fail(code, message) {
+    return new BootstrapFailure(code, message)
+}
+
+function validRequest(value) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw fail('invalid_request', 'Invalid session bootstrap request')
+    }
+    if (value.v !== 1) throw fail('invalid_request', 'Unsupported session bootstrap request version')
+    const { sessionId, cwd } = value
+    if (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > MAX_SESSION_ID_LENGTH) {
+        throw fail('invalid_request', 'Invalid session id')
+    }
+    if (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd)) {
+        throw fail('invalid_request', 'cwd must be an absolute path')
+    }
+    return { sessionId, cwd }
+}
+
+/** Compare an existing header cwd with the requested one exactly as resume does. */
+async function sameDirectory(left, right) {
+    if (typeof left !== 'string') return false
+    try {
+        const [a, b] = await Promise.all([realpath(left), realpath(right)])
+        return a === b
+    } catch {
+        return resolve(left) === resolve(right)
+    }
+}
+
+async function assertResumable(persistence, sessionId, cwd) {
+    const stored = await persistence.stat(sessionId)
+    if (stored === undefined) return false
+    if (stored.header.origin === 'subagent') throw fail('not_resumable', `session is not resumable: ${sessionId}`)
+    if (!await sameDirectory(stored.header.cwd, cwd)) throw fail('cwd_mismatch', 'session cwd does not match')
+    return true
+}
+
+async function waitForMaterialized(persistence, sessionId, cwd) {
+    const deadline = Date.now() + RACE_WAIT_MS
+    for (;;) {
+        try {
+            if (await assertResumable(persistence, sessionId, cwd)) return true
+        } catch (error) {
+            // A conflicting header is a definitive answer, not a race to keep waiting on.
+            if (error instanceof BootstrapFailure) return false
+            throw error
+        }
+        if (Date.now() >= deadline) return false
+        await new Promise(done => setTimeout(done, RACE_POLL_MS))
+    }
+}
+
+/**
+ * Materialize one externally assigned session id through the Agent factory.
+ * @param services - live `agents`, `sessions`, and `sessionPersistence` services.
+ * @param request - `{ v, sessionId, cwd }` from the Adapter mailbox.
+ * @returns `{ ok: true, sessionId, cwd, reused }` once the id is resumable.
+ * @throws {BootstrapFailure} with a stable `code` the Adapter maps to HTTP.
+ */
+export async function bootstrapSession({ agents, sessions, persistence }, request) {
+    const { sessionId, cwd } = validRequest(request)
+
+    // A live session in this process cannot be resumed; the ACP bridge would reject it too.
+    if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
+        throw fail('conflict', 'session is already active')
+    }
+    if (await assertResumable(persistence, sessionId, cwd)) {
+        return { ok: true, sessionId, cwd, reused: true }
+    }
+
+    let handle
+    let primary
+    try {
+        handle = await agents.create({ sessionId, meta: { cwd } })
+        // `session/new` relies on the same barrier: the attached log writer is what
+        // materializes the session, and flush reports whether a listener took part.
+        const durable = await sessions.flush(handle.agent.session)
+        if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
+    } catch (error) {
+        primary = error
+    }
+    try {
+        await handle?.dispose()
+    } catch (error) {
+        primary ??= error
+    }
+    if (primary !== undefined) {
+        // Another process may have materialized the same id during the create race.
+        if (await waitForMaterialized(persistence, sessionId, cwd)
+            && sessions.get(sessionId) === undefined
+            && agents.get(sessionId) === undefined) {
+            return { ok: true, sessionId, cwd, reused: true }
+        }
+        if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
+            throw fail('conflict', 'session is still active after bootstrap')
+        }
+        throw fail('store_unavailable', primary instanceof Error ? primary.message : String(primary))
+    }
+
+    // dispose() must have released both registries before resume may run.
+    if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
+        throw fail('conflict', 'session is still active after bootstrap')
+    }
+    // Flush is the durability barrier; re-read the stored header to prove it landed.
+    if (!await assertResumable(persistence, sessionId, cwd)) {
+        throw fail('store_unavailable', 'session was not materialized')
+    }
+    return { ok: true, sessionId, cwd, reused: false }
+}
+
+function writeAtomic(file, value) {
+    const temporary = file + '.' + randomUUID()
+    try {
+        writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+        renameSync(temporary, file)
+    } finally {
+        rmSync(temporary, { force: true })
+    }
+}
+
+/**
+ * Mount the mailbox poller until the plugin is disposed.
+ * @param ctx - Cordis context carrying the injected Agent, Session, and persistence services.
+ */
+export function apply(ctx) {
+    const mailbox = process.env.DSH_AGENTARTS_BOOTSTRAP_DIR
+    // Without the Adapter-provided mailbox this plugin is inert.
+    if (!mailbox) return
+    const services = { agents: ctx.agents, sessions: ctx.sessions, persistence: ctx.sessionPersistence }
+    const inflight = new Map()
+    const responsePath = name => join(mailbox, name.replace(/\.request$/, '.response'))
+
+    async function respond(filename, signal) {
+        const base = filename.slice(0, -'.request'.length)
+        let outcome
+        let nonce
+        try {
+            const contents = readFileSync(join(mailbox, filename), 'utf8')
+            if (contents.length > MAX_REQUEST_BYTES) throw fail('invalid_request', 'Session bootstrap request is too large')
+            const parsed = JSON.parse(contents)
+            if (typeof parsed?.nonce === 'string') nonce = parsed.nonce
+            outcome = await bootstrapSession(services, parsed)
+        } catch (error) {
+            if (error?.code === 'ENOENT') return
+            const known = error instanceof BootstrapFailure
+            if (!known) {
+                ctx.logger.warn(`DSH session bootstrap failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            outcome = {
+                ok: false,
+                code: known ? error.code : 'store_unavailable',
+                message: error instanceof Error ? error.message : 'DSH session bootstrap failed',
+            }
+        }
+        // A withdrawn request must not leave a response behind.
+        if (signal.aborted) return
+        writeAtomic(join(mailbox, `${base}.response`), nonce === undefined ? outcome : { ...outcome, nonce })
+    }
+
+    function scan() {
+        try {
+            const files = new Set(readdirSync(mailbox).filter(name => REQUEST.test(name)))
+            for (const [name, controller] of inflight) {
+                if (files.has(name)) continue
+                controller.abort()
+                rmSync(responsePath(name), { force: true })
+                inflight.delete(name)
+            }
+            const now = Date.now()
+            for (const name of readdirSync(mailbox)) {
+                if (!name.endsWith('.request') && !name.endsWith('.response')) continue
+                if (inflight.has(name)) continue
+                try {
+                    if (now - statSync(join(mailbox, name)).mtimeMs > STALE_MS) {
+                        rmSync(join(mailbox, name), { force: true })
+                    }
+                } catch {
+                    // Removed by the Adapter between readdir and stat.
+                }
+            }
+            for (const name of files) {
+                if (inflight.has(name)) continue
+                const controller = new AbortController()
+                inflight.set(name, controller)
+                void respond(name, controller.signal)
+                    .catch(error => ctx.logger.warn(`DSH session bootstrap response: ${error instanceof Error ? error.message : String(error)}`))
+                // The request stays in `inflight` until the Adapter withdraws the
+                // file; otherwise our own response write would wake the watcher and
+                // re-answer the same request.
+            }
+        } catch (error) {
+            if (error?.code !== 'ENOENT') {
+                ctx.logger.warn(`DSH session bootstrap mailbox: ${error instanceof Error ? error.message : String(error)}`)
+            }
+        }
+    }
+
+    // The interval also covers coalesced filesystem notifications.
+    const watcher = watch(mailbox, { persistent: false }, scan)
+    watcher.on('error', error => ctx.logger.warn(`DSH session bootstrap watcher: ${error instanceof Error ? error.message : String(error)}`))
+    const timer = setInterval(scan, 500)
+    timer.unref()
+    writeFileSync(join(mailbox, 'ready'), '', { mode: 0o600 })
+    ctx.on('dispose', () => {
+        watcher.close()
+        clearInterval(timer)
+        for (const controller of inflight.values()) controller.abort()
+        inflight.clear()
+        rmSync(join(mailbox, 'ready'), { force: true })
+    })
+}
