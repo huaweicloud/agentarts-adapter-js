@@ -28,7 +28,7 @@ and passes `cordis.patch.yml` through `dsh acp --patch`.
 | File | Direction | Fields |
 | --- | --- | --- |
 | `ready` | plugin → Adapter | present once the mailbox is watched |
-| `<uuid>.request` | Adapter → plugin | `{ "v": 1, "sessionId": string, "cwd": absolute string, "nonce"?: string }` |
+| `<uuid>.request` | Adapter → plugin | `sessionId`, absolute `cwd`, optional `nonce`, and either `"v": 1` to prepare or `"v": 2, "mode": "check"` to check only |
 | `<uuid>.response` | plugin → Adapter | `{ "ok": true, "sessionId", "cwd", "reused": boolean }` or `{ "ok": false, "code", "message" }` |
 
 `code` values: `invalid_request`, `not_resumable`, `cwd_mismatch`, `conflict`,
@@ -37,30 +37,37 @@ a temporary file plus rename; stale entries are removed after five minutes.
 
 ## Preparation state
 
-A `stat` hit only proves that some archive exists, not that this bootstrap
-finished. Before creating, the plugin writes a pending record under
-`DSH_HOME/agentarts-session-bootstrap/pending/` (keyed by the hashed session id).
-Only after `create` + `flush` + `dispose` all succeed is it atomically renamed to
-`completed/`.
+Only a newly assigned ID may create or recover a session. An explicit
+`acpSessionId` or stored binding sends a check-only request for the actual DSH
+ID. A v1 host rejects that request before any creation. Missing archives return
+404. An unfinished archive returns 503 (`session_bootstrap_incomplete`).
 
-If an attempt fails or is cancelled, the pending record stays. The next request
-for the same id does not resume that archive: the plugin moves the session
-directory left by the unfinished attempt into `quarantine/` (preserved, never
-deleted) and creates a fresh session there. If the directory cannot be moved,
-the request fails with `incomplete` instead of resuming a half-initialized
-session.
+The host claims the ID with an exclusive file in `locks/` before its first
+storage lookup. A competing request receives 409. The host writes
+`pending/<sha256(sessionId)>.json` before creation. It removes the record only
+after a successful create, flush, disposal, header check and final cancellation
+check, or after confirming that recovery is safe. Pending records have no TTL.
 
-Only the persistence layer's explicit `SessionAlreadyExistsError` /
-`SessionAlreadyOwnedError` are treated as a concurrent-create race. Arbitrary
-errors — including startup listeners that flush and then throw — remain storage
-failures.
+For JSONL, state lives in `<session root>/.agentarts-session-bootstrap/`.
+If startup fails after the factory identifies the session, the host records
+the matching log path, creation time and revision. A retry takes the DSH write
+lease, checks the identity again, and atomically moves only the matching v4
+log into `quarantine/`. The session directory and lock file stay in place.
+A missing log permits a fresh attempt. Unverified or changed logs stay intact.
 
-## Configuration
+For AgentArts Memory, persist and share `AGENTRUN_DIR` across all hosts using
+the same store. State lives in `agentarts-session-bootstrap/<namespace hash>/`
+under that directory. The persistence plugin supplies the endpoint and space
+as its storage namespace. Without `AGENTRUN_DIR`, the host uses `DSH_HOME`
+or `~/.dsh`. A pathless snapshot cannot be quarantined. The host keeps the
+pending record and returns 503 until the backend confirms the archive is gone.
 
-| Environment | Meaning |
-| --- | --- |
-| `DSH_AGENTARTS_BOOTSTRAP_DIR` | mailbox directory; without it the plugin is inert |
-| `DSH_HOME` | hosts the preparation-state directory; the mailbox is used when unset |
+## Operator recovery
 
-No other configuration exists: the Adapter always assigns the
-`x-hw-agentarts-session-id` value as the DSH session id.
+Stop writers for the ID before intervening. A process killed during a request
+may leave a lock. Verify the owner is gone on every host before removing that
+lock. Keep the pending record. If a log has changed, ownership is unclear, or
+an older unscoped marker exists in `DSH_HOME/agentarts-session-bootstrap/pending/`,
+back up and reconcile the archive with the original attempt first. Only clear
+a pending record after verifying the session completed or its incomplete data
+was safely rolled back. Never delete a remote session solely by matching ID.

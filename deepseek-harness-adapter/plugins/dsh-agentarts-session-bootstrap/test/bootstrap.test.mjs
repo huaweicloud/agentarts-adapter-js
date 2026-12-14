@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -124,7 +124,7 @@ describe('bootstrapSession', () => {
         expect(state.calls).toEqual(['create', 'flush', 'dispose'])
     })
 
-    it('accepts an id another process materialized during the create race', async () => {
+    it('rejects a competing writer even if its header is already visible', async () => {
         const header = { id: 'upstream-1', cwd: '/workspace' }
         let visible = false
         const services = {
@@ -138,7 +138,7 @@ describe('bootstrapSession', () => {
             sessions: { get: () => undefined },
             persistence: { stat: async () => visible ? { header } : undefined },
         }
-        await expect(bootstrapSession(services, request())).resolves.toMatchObject({ reused: true })
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'conflict' })
     })
 
     it('does not treat a startup listener failure as a create race', async () => {
@@ -188,7 +188,7 @@ describe('bootstrapSession', () => {
         await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'store_unavailable' })
     })
 
-    it('propagates a definitive header conflict found during the create race', async () => {
+    it('never resumes a competing creator based on a post-conflict stat', async () => {
         let seen = 0
         const services = {
             agents: {
@@ -202,15 +202,20 @@ describe('bootstrapSession', () => {
                 stat: async () => (++seen > 1 ? { header: { id: 'upstream-1', cwd: '/other' } } : undefined),
             },
         }
-        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'cwd_mismatch' })
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'conflict' })
+        expect(seen).toBe(1)
     })
 
-    it('quarantines an unfinished bootstrap archive before retrying', async () => {
+    const recoveryCases = ['flush error', 'abort during dispose', 'replaced log', 'busy writer', 'foreign path']
+    it.each(recoveryCases)('quarantines only owned, unchanged logs after %s', async scenario => {
         const root = tempDir()
-        const state = new BootstrapState(join(root, 'state'))
+        const state = BootstrapState.forStore({ config: { root: join(root, 'sessions') } }, {})
+        const controller = new AbortController()
+        let releases = 0
         const firstCwd = join(root, 'first')
         const secondCwd = join(root, 'second')
-        const firstLog = join(root, 'sessions', 'first', 'upstream-1', 'session.v4.jsonl.zstd')
+        const source = scenario === 'foreign path' ? 'unrelated' : 'sessions'
+        const firstLog = join(root, source, 'first', 'upstream-1', 'session.v4.jsonl.zstd')
         const archives = new Map()
         let flushes = 0
         const services = {
@@ -220,7 +225,12 @@ describe('bootstrapSession', () => {
                     const session = {
                         header: { version: 4, id: sessionId, createdAt: 1, cwd: meta.cwd, isSeeded: false },
                     }
-                    return { agent: { session }, async dispose() {} }
+                    return {
+                        agent: { session },
+                        async dispose() {
+                            if (scenario === 'abort during dispose' && flushes === 1) controller.abort()
+                        },
+                    }
                 },
             },
             sessions: {
@@ -231,12 +241,14 @@ describe('bootstrapSession', () => {
                     if (flushes === 1) {
                         // A startup listener appended/flushed, then failed: the archive
                         // exists but this bootstrap never completed.
-                        mkdirSync(join(root, 'sessions', 'first', id), { recursive: true })
+                        mkdirSync(join(root, source, 'first', id), { recursive: true })
                         writeFileSync(firstLog, 'partial')
                         archives.set(id, {
                             header: session.header,
                             location: { kind: 'jsonl', path: firstLog },
+                            revision: 'first',
                         })
+                        if (scenario === 'abort during dispose') return true
                         throw new Error('startup listener failed')
                     }
                     const log = join(root, 'sessions', 'second', id, 'session.v4.jsonl.zstd')
@@ -250,6 +262,12 @@ describe('bootstrapSession', () => {
                 },
             },
             persistence: {
+                async open(id, access) {
+                    expect(access).toBe('write')
+                    if (scenario === 'busy writer') throw new Error('owned')
+                    if (scenario === 'replaced log') archives.get(id).revision = 'changed'
+                    return { async close() { releases++ } }
+                },
                 async stat(id) {
                     const entry = archives.get(id)
                     if (entry === undefined) return undefined
@@ -263,17 +281,28 @@ describe('bootstrapSession', () => {
             state,
         }
 
-        await expect(bootstrapSession(services, request({ cwd: firstCwd })))
-            .rejects.toMatchObject({ code: 'store_unavailable' })
+        await expect(bootstrapSession(services, request({ cwd: firstCwd }), controller.signal))
+            .rejects.toMatchObject({ code: scenario === 'abort during dispose' ? 'cancelled' : 'store_unavailable' })
         expect(state.pending('upstream-1')).toBeDefined()
         expect(existsSync(firstLog)).toBe(true)
 
+        await expect(bootstrapSession(services, request({ v: 2, mode: 'check', cwd: firstCwd })))
+            .rejects.toMatchObject({ code: 'incomplete' })
+        expect(existsSync(firstLog)).toBe(true)
+        if (['busy writer', 'replaced log', 'foreign path'].includes(scenario)) {
+            await expect(bootstrapSession(services, request({ cwd: secondCwd })))
+                .rejects.toMatchObject({ code: 'incomplete' })
+            expect(existsSync(firstLog)).toBe(true)
+            expect(state.pending('upstream-1')).toBeDefined()
+            expect(releases).toBe(scenario === 'replaced log' ? 1 : 0)
+            return
+        }
         // The retry must not resume the unfinished archive; it is moved aside and recreated.
         await expect(bootstrapSession(services, request({ cwd: secondCwd }))).resolves
             .toMatchObject({ ok: true, cwd: secondCwd, reused: false })
         expect(existsSync(firstLog)).toBe(false)
-        expect(readdirSync(join(root, 'state', 'quarantine'))).toHaveLength(1)
-        expect(state.completed('upstream-1')).toBeDefined()
+        expect(readdirSync(join(state.directory, 'quarantine'))).toHaveLength(1)
+        expect(releases).toBe(1)
         expect(state.pending('upstream-1')).toBeUndefined()
         expect(flushes).toBe(2)
     })
@@ -327,7 +356,65 @@ describe('bootstrapSession', () => {
         await expect(bootstrapSession(services, request({ cwd: '/second' }))).resolves
             .toMatchObject({ ok: true, cwd: '/second', reused: false })
         expect(state.pending('upstream-1')).toBeUndefined()
-        expect(state.completed('upstream-1')).toBeDefined()
+    })
+
+    it('serializes across hosts and never clears a failed owner\'s pending record', async () => {
+        const root = tempDir()
+        const { services, calls } = setup({ flush: 'throw-after-store' })
+        const state = new BootstrapState(root)
+        const started = Promise.withResolvers()
+        const finish = Promise.withResolvers()
+        const create = services.agents.create
+        services.agents.create = async options => {
+            started.resolve()
+            await finish.promise
+            return create(options)
+        }
+        const owner = bootstrapSession({ ...services, state }, request())
+        await started.promise
+        const marker = state.pending('upstream-1')
+        try {
+            await expect(bootstrapSession({ ...services, state: new BootstrapState(root) }, request()))
+                .rejects.toMatchObject({ code: 'conflict' })
+            expect(() => state.finish('upstream-1', 'other-attempt')).toThrow()
+        } finally {
+            finish.resolve()
+        }
+        await expect(owner).rejects.toMatchObject({ code: 'store_unavailable' })
+        await expect(bootstrapSession({ ...services, state }, request())).rejects.toMatchObject({ code: 'incomplete' })
+        expect(state.pending('upstream-1')).toEqual(marker)
+        expect(calls).toEqual(['create', 'flush', 'dispose'])
+    })
+
+    it('keeps pending across restarts and age without DSH_HOME, even for a pathless store', async () => {
+        const env = { AGENTRUN_DIR: tempDir() }
+        const { services, calls, stored } = setup({ flush: 'throw-after-store' })
+        const backend = { storageNamespace: 'space-A' }
+        const state = BootstrapState.forStore(backend, env)
+        await expect(bootstrapSession({ ...services, state }, request())).rejects.toMatchObject({ code: 'store_unavailable' })
+        utimesSync(state.pendingPath('upstream-1'), 1, 1)
+        const restarted = { ...services, state: BootstrapState.forStore(backend, env) }
+        await expect(bootstrapSession(restarted, request())).rejects.toMatchObject({ code: 'incomplete' })
+        await expect(bootstrapSession(restarted, request({ v: 2, mode: 'check' }))).rejects.toMatchObject({ code: 'incomplete' })
+        expect(restarted.state.pending('upstream-1')).toBeDefined()
+        expect(BootstrapState.forStore({ storageNamespace: 'space-B' }, env).pending('upstream-1')).toBeUndefined()
+        stored.clear()
+        await expect(bootstrapSession(restarted, request({ v: 2, mode: 'check' }))).rejects.toMatchObject({ code: 'not_resumable' })
+        expect(calls).toEqual(['create', 'flush', 'dispose'])
+    })
+
+    it('isolates two JSONL roots under one DSH_HOME, including after a child restart', async () => {
+        const env = { DSH_HOME: tempDir() }
+        const a = { config: { root: tempDir() } }
+        const b = { config: { root: tempDir() } }
+        const state = BootstrapState.forStore(a, env)
+        const { services } = setup({ flush: 'throw-after-store' })
+        await expect(bootstrapSession({ ...services, state }, request())).rejects.toMatchObject({ code: 'store_unavailable' })
+        const other = setup({ materialized: [{ id: 'upstream-1', cwd: '/workspace' }] })
+        await expect(bootstrapSession({ ...other.services, state: BootstrapState.forStore(b, env) }, request()))
+            .resolves.toMatchObject({ reused: true })
+        expect(BootstrapState.forStore(a, {}).pending('upstream-1')).toBeDefined()
+        expect(other.calls).toEqual([])
     })
 
     it.each([

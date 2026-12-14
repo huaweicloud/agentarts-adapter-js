@@ -21,9 +21,8 @@
  *                                                registries
  *
  * Disposal is awaited before the reply because `session/resume` rejects an id
- * that is still live in this process. Callers that want no Agent at all can
- * substitute `sessions.prepare` + `sessionPersistence` + flush/close, but the
- * Agent path is the one DSH's own `session/new` uses.
+ * that is still live in this process. Explicit resumes and historical bindings
+ * use a check-only request that never calls the factory.
  *
  * Requests and responses are files in the child-private directory named by
  * DSH_AGENTARTS_BOOTSTRAP_DIR (same pattern as the turn-control mailbox):
@@ -33,12 +32,12 @@
  * @module @agentarts/dsh-agentarts-session-bootstrap
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import {
-    cpSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync,
-} from 'node:fs'
+import { readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
+import { BootstrapFailure, BootstrapState, fail, writeAtomic } from './state.mjs'
+
+export { BootstrapState }
 
 export const name = 'dsh-agentarts-session-bootstrap'
 export const inject = ['agents', 'sessions', 'sessionPersistence']
@@ -49,27 +48,15 @@ const MAX_SESSION_ID_LENGTH = 1024
 const REQUEST = /^[a-f0-9-]{36}\.request$/
 /** A request the Adapter abandoned must not be answered forever. */
 const STALE_MS = 5 * 60 * 1000
-/** Give a concurrent creator time to publish its artifact before reporting a conflict. */
-const RACE_WAIT_MS = 2000
-const RACE_POLL_MS = 25
-
-class BootstrapFailure extends Error {
-    constructor(code, message) {
-        super(message)
-        this.name = 'BootstrapFailure'
-        this.code = code
-    }
-}
-
-function fail(code, message) {
-    return new BootstrapFailure(code, message)
-}
 
 function validRequest(value) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         throw fail('invalid_request', 'Invalid session bootstrap request')
     }
-    if (value.v !== 1) throw fail('invalid_request', 'Unsupported session bootstrap request version')
+    const checkOnly = value.v === 2 && value.mode === 'check'
+    if (!checkOnly && (value.v !== 1 || value.mode !== undefined)) {
+        throw fail('invalid_request', 'Unsupported session bootstrap request')
+    }
     const { sessionId, cwd } = value
     if (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > MAX_SESSION_ID_LENGTH) {
         throw fail('invalid_request', 'Invalid session id')
@@ -77,7 +64,7 @@ function validRequest(value) {
     if (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd)) {
         throw fail('invalid_request', 'cwd must be an absolute path')
     }
-    return { sessionId, cwd }
+    return { sessionId, cwd, checkOnly }
 }
 
 /** Compare an existing header cwd with the requested one exactly as resume does. */
@@ -91,23 +78,9 @@ async function sameDirectory(left, right) {
     }
 }
 
-async function assertResumable(persistence, sessionId, cwd) {
-    const stored = await persistence.stat(sessionId)
-    if (stored === undefined) return false
+async function assertResumable(stored, sessionId, cwd) {
     if (stored.header.origin === 'subagent') throw fail('not_resumable', `session is not resumable: ${sessionId}`)
     if (!await sameDirectory(stored.header.cwd, cwd)) throw fail('cwd_mismatch', 'session cwd does not match')
-    return true
-}
-
-async function waitForMaterialized(persistence, sessionId, cwd, signal) {
-    const deadline = Date.now() + RACE_WAIT_MS
-    for (;;) {
-        throwIfAborted(signal)
-        // A definitive header conflict (cwd/subagent) propagates; only absence keeps waiting.
-        if (await assertResumable(persistence, sessionId, cwd)) return true
-        if (Date.now() >= deadline) return false
-        await new Promise(done => setTimeout(done, RACE_POLL_MS))
-    }
 }
 
 function throwIfAborted(signal) {
@@ -126,234 +99,89 @@ function isCreateConflict(error) {
     return CREATE_CONFLICTS.has(error?.name)
 }
 
-/**
- * Durable per-id preparation records. A pending record means one bootstrap
- * attempt started but never completed its create/flush/release sequence; an
- * archive it left behind must not be resumed blindly.
- */
-export class BootstrapState {
-    constructor(directory) {
-        this.directory = directory
-        for (const name of ['pending', 'completed', 'quarantine']) {
-            mkdirSync(join(directory, name), { recursive: true, mode: 0o700 })
-        }
-    }
-
-    key(sessionId) {
-        return createHash('sha256').update(sessionId).digest('hex')
-    }
-
-    pendingPath(sessionId) {
-        return join(this.directory, 'pending', this.key(sessionId) + '.json')
-    }
-
-    completedPath(sessionId) {
-        return join(this.directory, 'completed', this.key(sessionId) + '.json')
-    }
-
-    pending(sessionId) {
-        return readMarker(this.pendingPath(sessionId))
-    }
-
-    completed(sessionId) {
-        return readMarker(this.completedPath(sessionId))
-    }
-
-    /** Record a new attempt before touching the DSH session registry. */
-    begin(sessionId, cwd) {
-        rmSync(this.completedPath(sessionId), { force: true })
-        writeAtomic(this.pendingPath(sessionId), { sessionId, cwd, attempt: randomUUID(), startedAt: Date.now() })
-    }
-
-    /** Mark the id recoverable only after create, flush, and release all succeeded. */
-    complete(sessionId) {
-        try {
-            renameSync(this.pendingPath(sessionId), this.completedPath(sessionId))
-        } catch (error) {
-            if (error?.code !== 'ENOENT') throw error
-        }
-    }
-
-    abandon(sessionId) {
-        rmSync(this.pendingPath(sessionId), { force: true })
-    }
-
-    /**
-     * Move an archive left by an unfinished attempt out of the store, keeping it
-     * under quarantine instead of deleting it.
-     * @returns true when a durable artifact was moved.
-     */
-    recover(sessionId, snapshot) {
-        const location = snapshot?.location?.path
-        if (typeof location !== 'string' || location === '') {
-            this.abandon(sessionId)
-            return false
-        }
-        const target = join(this.directory, 'quarantine', `${this.key(sessionId)}-${Date.now()}`)
-        moveDirectory(dirname(location), target)
-        this.abandon(sessionId)
-        return true
-    }
-
-    /** Drop old pending/completed markers; quarantined archives are never deleted. */
-    sweep(maxAgeMs = 30 * 24 * 60 * 60 * 1000) {
-        const deadline = Date.now() - maxAgeMs
-        for (const name of ['pending', 'completed']) {
-            const directory = join(this.directory, name)
-            for (const entry of readdirSync(directory)) {
-                try {
-                    if (statSync(join(directory, entry)).mtimeMs < deadline) {
-                        rmSync(join(directory, entry), { force: true })
-                    }
-                } catch {
-                    // Removed concurrently.
-                }
-            }
-        }
-    }
+/** Check or prepare one id under the store's exclusive bootstrap claim. */
+export async function bootstrapSession(services, request, signal) {
+    const input = validRequest(request)
+    throwIfAborted(signal)
+    const run = attempt => prepare(services, input, signal, attempt)
+    return services.state ? services.state.exclusive(input.sessionId, run) : run()
 }
 
-function readMarker(file) {
-    try {
-        return JSON.parse(readFileSync(file, 'utf8'))
-    } catch (error) {
-        if (error?.code === 'ENOENT') return undefined
-        throw error
-    }
-}
-
-/** Move a directory across volumes while preserving its contents. */
-function moveDirectory(source, target) {
-    try {
-        renameSync(source, target)
-        return
-    } catch (error) {
-        if (error?.code !== 'EXDEV') throw error
-    }
-    cpSync(source, target, { recursive: true })
-    rmSync(source, { recursive: true, force: true })
-}
-
-/**
- * Materialize one externally assigned session id through the Agent factory.
- * @param services - live `agents`, `sessions`, `persistence`, and optional `state` services.
- * @param request - `{ v, sessionId, cwd }` from the Adapter mailbox.
- * @param signal - mailbox withdrawal; forwarded to Agent creation and checked at every phase.
- * @returns `{ ok: true, sessionId, cwd, reused }` once the id is resumable.
- * @throws {BootstrapFailure} with a stable `code` the Adapter maps to HTTP.
- */
-export async function bootstrapSession({ agents, sessions, persistence, state }, request, signal) {
-    const { sessionId, cwd } = validRequest(request)
+async function prepare({ agents, sessions, persistence, state }, { sessionId, cwd, checkOnly }, signal, attempt) {
     const live = () => sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined
-    throwIfAborted(signal)
-
-    // A live session in this process cannot be resumed; the ACP bridge would reject it too.
+    const reused = { ok: true, sessionId, cwd, reused: true }
     if (live()) throw fail('conflict', 'session is already active')
-
-    // An unfinished attempt must not be resumed: quarantine what it left behind.
-    if (state?.pending(sessionId) !== undefined) {
-        if (state.completed(sessionId) !== undefined) {
-            state.abandon(sessionId)
-        } else {
-            let snapshot
-            try {
-                snapshot = await persistence.stat(sessionId)
-            } catch (error) {
-                throw fail('store_unavailable', detail(error))
-            }
-            try {
-                state.recover(sessionId, snapshot)
-            } catch (error) {
-                throw fail('incomplete', `unfinished session bootstrap could not be recovered: ${detail(error)}`)
-            }
-        }
-        throwIfAborted(signal)
-    }
-
-    if (await assertResumable(persistence, sessionId, cwd)) {
-        return { ok: true, sessionId, cwd, reused: true }
-    }
-
-    // Re-check right before creating: the durability probe above may have taken time.
+    const pending = state?.pending(sessionId)
+    const stored = await persistence.stat(sessionId)
     throwIfAborted(signal)
-    state?.begin(sessionId, cwd)
-    let handle
+    if (checkOnly) {
+        // An explicit id or an old binding can neither create nor repair an archive.
+        if (stored === undefined) throw fail('not_resumable', 'session does not exist')
+        if (pending) throw fail('incomplete', 'session bootstrap did not complete')
+        return reused
+    }
+    if (pending) {
+        try {
+            await state.recover(persistence, pending, stored)
+        } catch (error) {
+            throw fail('incomplete', `unfinished session could not be recovered: ${detail(error)}`)
+        }
+    } else if (stored !== undefined) {
+        await assertResumable(stored, sessionId, cwd)
+        return reused
+    }
+
+    throwIfAborted(signal)
+    state?.begin(sessionId, cwd, attempt)
+    let header
     try {
-        handle = await agents.create({
+        const handle = await agents.create({
             sessionId,
             meta: { cwd },
+            // setup runs before agent/created listeners. Even if one flushes and
+            // throws before create returns, we can identify the factory's header.
+            setup: (_ctx, agent) => { header = agent.session.header },
             ...(signal === undefined ? {} : { signal }),
         })
-    } catch (error) {
-        // A withdrawn request must not fall through to the concurrent-create branch.
-        throwIfAborted(signal)
-        if (!isCreateConflict(error)) throw fail('store_unavailable', detail(error))
-        // The id belongs to another creator; the pending record is not ours to recover.
-        state?.abandon(sessionId)
-        // Only a known create conflict may mean another creator already materialized it.
-        if (await waitForMaterialized(persistence, sessionId, cwd, signal) && !live()) {
-            return { ok: true, sessionId, cwd, reused: true }
+        try {
+            header = handle.agent.session.header
+            throwIfAborted(signal)
+            const durable = await sessions.flush(handle.agent.session)
+            if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
+        } finally {
+            await handle.dispose()
         }
+        throwIfAborted(signal)
         if (live()) throw fail('conflict', 'session is still active after bootstrap')
+        const snapshot = await persistence.stat(sessionId)
+        if (!snapshot) throw fail('store_unavailable', 'session was not materialized')
+        if (snapshot.header.id !== sessionId || snapshot.header.createdAt !== header.createdAt) {
+            throw fail('incomplete', 'session changed during bootstrap')
+        }
+        await assertResumable(snapshot, sessionId, cwd)
+        throwIfAborted(signal)
+        state?.finish(sessionId, attempt)
+        return { ...reused, reused: false }
+    } catch (error) {
+        if (!header && isCreateConflict(error)) {
+            // We never acquired the session. A visible header alone says nothing
+            // about whether its owner finished startup. Let the caller retry.
+            state?.finish(sessionId, attempt)
+            throwIfAborted(signal)
+            throw fail('conflict', 'session is owned by another creator')
+        }
+        if (state?.root && header && !live()) {
+            try {
+                state.remember(sessionId, attempt, header, await persistence.stat(sessionId))
+            } catch {
+                // Without proof of ownership the original pending marker blocks reuse.
+            }
+        }
+        throwIfAborted(signal)
+        if (live()) throw fail('conflict', 'session is still active after bootstrap')
+        if (error instanceof BootstrapFailure) throw error
         throw fail('store_unavailable', detail(error))
     }
-
-    // Creation succeeded. Flush and disposal failures are storage failures; a readable
-    // header is not evidence that the barrier or the release succeeded.
-    let primary
-    try {
-        throwIfAborted(signal)
-        // `session/new` relies on the same barrier: the attached log writer is what
-        // materializes the session, and flush reports whether a listener took part.
-        const durable = await sessions.flush(handle.agent.session)
-        if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
-        throwIfAborted(signal)
-    } catch (error) {
-        primary = error
-    }
-    try {
-        await handle.dispose()
-    } catch (error) {
-        primary ??= error
-    }
-    // The id becomes reusable only after create, flush, and release all succeeded.
-    // A failed attempt keeps its pending record; the next request quarantines it.
-    if (primary === undefined && !live()) {
-        try {
-            state?.complete(sessionId)
-        } catch (error) {
-            primary = error
-        }
-    }
-    throwIfAborted(signal)
-    if (primary !== undefined) {
-        if (live()) throw fail('conflict', 'session is still active after bootstrap')
-        throw fail('store_unavailable', detail(primary))
-    }
-
-    // dispose() must have released both registries before resume may run.
-    if (live()) throw fail('conflict', 'session is still active after bootstrap')
-    // Flush is the durability barrier; re-read the stored header to prove it landed.
-    if (!await assertResumable(persistence, sessionId, cwd)) {
-        throw fail('store_unavailable', 'session was not materialized')
-    }
-    return { ok: true, sessionId, cwd, reused: false }
-}
-
-function writeAtomic(file, value) {
-    const temporary = file + '.' + randomUUID()
-    try {
-        writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
-        renameSync(temporary, file)
-    } finally {
-        rmSync(temporary, { force: true })
-    }
-}
-
-/** Preparation records live under DSH_HOME so a restarted child still knows about unfinished attempts. */
-function stateDirectory(mailbox) {
-    const home = process.env.DSH_HOME
-    return home === undefined || home === '' ? join(mailbox, 'state') : join(home, 'agentarts-session-bootstrap')
 }
 
 /**
@@ -364,12 +192,7 @@ export function apply(ctx) {
     const mailbox = process.env.DSH_AGENTARTS_BOOTSTRAP_DIR
     // Without the Adapter-provided mailbox this plugin is inert.
     if (!mailbox) return
-    const state = new BootstrapState(stateDirectory(mailbox))
-    try {
-        state.sweep()
-    } catch (error) {
-        ctx.logger.warn(`DSH session bootstrap state sweep failed: ${detail(error)}`)
-    }
+    const state = BootstrapState.forStore(ctx.sessionPersistence)
     const services = { agents: ctx.agents, sessions: ctx.sessions, persistence: ctx.sessionPersistence, state }
     const inflight = new Map()
     const responsePath = name => join(mailbox, name.replace(/\.request$/, '.response'))
@@ -385,7 +208,7 @@ export function apply(ctx) {
             if (typeof parsed?.nonce === 'string') nonce = parsed.nonce
             outcome = await bootstrapSession(services, parsed, signal)
         } catch (error) {
-            if (error?.code === 'ENOENT') return
+            if (nonce === undefined && error?.code === 'ENOENT') return
             const known = error instanceof BootstrapFailure
             if (!known) {
                 ctx.logger.warn(`DSH session bootstrap failed: ${error instanceof Error ? error.message : String(error)}`)

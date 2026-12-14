@@ -92,6 +92,17 @@ export class SessionBootstrapClient {
      * @param signal - cancels the wait; the plugin may still finish the create.
      */
     async ensure(sessionId: string, cwd: string, signal?: AbortSignal): Promise<SessionBootstrapResult> {
+        return this.request('ensure', sessionId, cwd, signal)
+    }
+
+    /** A v1 host must reject this request, never interpret it as permission to create. */
+    async check(sessionId: string, cwd: string, signal?: AbortSignal): Promise<void> {
+        await this.request('check', sessionId, cwd, signal)
+    }
+
+    private async request(
+        mode: 'ensure' | 'check', sessionId: string, cwd: string, signal?: AbortSignal,
+    ): Promise<SessionBootstrapResult> {
         // Read through a closure: awaits below may observe a later abort.
         const aborted = (): boolean => signal?.aborted === true
         if (aborted()) throw cancelled()
@@ -103,7 +114,8 @@ export class SessionBootstrapClient {
         const response = base + '.response'
         const nonce = randomUUID()
         try {
-            await writeFile(temporary, JSON.stringify({ v: 1, sessionId, cwd, nonce }), { flag: 'wx', mode: 0o600 })
+            const header = mode === 'check' ? { v: 2, mode } : { v: 1 }
+            await writeFile(temporary, JSON.stringify({ ...header, sessionId, cwd, nonce }), { flag: 'wx', mode: 0o600 })
             if (aborted()) throw cancelled()
             await rename(temporary, request)
             for (;;) {

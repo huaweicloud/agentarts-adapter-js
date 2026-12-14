@@ -234,6 +234,37 @@ describe('session resume', () => {
         }
     })
 
+    it.each(['explicit', 'stored'])('blocks %s resume of an unfinished DSH id before ACP', async source => {
+        const settings = config()
+        const runtime = new AcpRuntime(settings)
+        const checked = vi.spyOn(SessionBootstrapClient.prototype, 'check').mockRejectedValue(
+            Object.assign(new Error('unfinished'), { code: 'session_bootstrap_incomplete', statusCode: 503 }),
+        )
+        const resumed = vi.spyOn(AcpClient.prototype, 'resumeSession')
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
+        const store = {
+            get: vi.fn(async () => source === 'stored' ? { acpSessionId: 'unfinished', cwd: settings.workspaceCwd } : undefined),
+            bind: vi.fn(async () => {}),
+        }
+        try {
+            await expect(runtime.runTurn({
+                sessionId: 'key', prompt: 'hi',
+                ...(source === 'stored' ? { assignedSessionId: 'header' } : { acpSessionId: 'unfinished' }),
+            }, undefined, { sessionStore: store })).rejects.toMatchObject({
+                code: 'session_bootstrap_incomplete', statusCode: 503,
+            })
+            expect(checked).toHaveBeenCalledWith('unfinished', expect.any(String), undefined)
+            expect(ensured).not.toHaveBeenCalled()
+            expect(resumed).not.toHaveBeenCalled()
+            expect(store.bind).not.toHaveBeenCalled()
+        } finally {
+            checked.mockRestore()
+            resumed.mockRestore()
+            ensured.mockRestore()
+            await runtime.dispose()
+        }
+    })
+
     it('materializes the caller-assigned id before resuming it', async () => {
         const runtime = new AcpRuntime(config())
         const created = vi.spyOn(AcpClient.prototype, 'newSession')

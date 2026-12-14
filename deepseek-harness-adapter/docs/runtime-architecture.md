@@ -235,7 +235,8 @@ sequenceDiagram
 
 - **串行与配额**：`acquire()` 用「每会话等待者队列 + 移交令牌」保证同 `sessionId` 同时只有一个回合；排队超过 `queueTimeoutMs`（默认 60s）→ 503 `queue_timeout`，等待期间 `signal` abort → 499 `cancelled`；先到先服务，取消者不会插队。
 - **会话复用**：命中 `sessions` 且 `cwd` 一致即复用，事件里 `reused: true`；条目单独记录首次接入的 `assignedSessionId`（含“无头部”状态），复用按上游 id 比较，出现/消失或变化都返回 409 `session_conflict`；显式 `acpSessionId` 才与实际 DSH id 比较。已有 `stored` 绑定则沿用其原 id（升级前的随机 id 继续有效）。否则按 id 来源分流：`stored` 绑定与显式 `acpSessionId` 只走 `session/resume`；只有**首次分配**的 `assignedSessionId`（托管入口的 `x-hw-agentarts-session-id`）才允许预创建后再 resume；都没有的调用方仍走 `session/new`。请求的 MCP server 会与 Gateway 解析结果、部署级 `AGENTRUN_ACP_MCP_SERVERS` 按名字合并。
-- **会话预创建（bootstrap）**：`session/new` 由 DSH 内部 `randomUUID()` 生成 id，而 ACP 的 `NewSessionRequest` 没有 id 字段，只有 `session/resume` 接受外部 id。为满足「新会话的 DSH id = 上游 id」，`SessionBootstrapClient` 先在子进程私有邮箱目录写 `<uuid>.request`，由 `plugins/dsh-agentarts-session-bootstrap` 在 Host 侧执行 `agents.create({ sessionId, meta: { cwd }, signal })`（与 `session/new` 同一条创建路径）→ `sessions.flush(agent.session)` 物化 header → `await handle.dispose()` 摘除 Agent/Session 注册并释放写句柄，随后 runtime 才发 `session/resume`。邮箱撤单会 abort 创建。**准备状态**：创建前在 `DSH_HOME/agentarts-session-bootstrap/pending/` 落一条按 id 的记录，只有 create+flush+dispose 全部成功才原子转为 `completed/`；失败或取消保留 pending，下一次同 id 请求先把未完成的归档目录移入 `quarantine/`（保留不删除）再重建，避免把半初始化存档当历史恢复；无法移动时返回 503 `session_bootstrap_incomplete`。**显式 resume 与已有绑定不预创建**：archive 丢失继续返回 404。只有持久化层明确的 `SessionAlreadyExists`/`AlreadyOwned` 才按并发创建竞争重查，其他异常（包括启动监听器报错）一律保留为 503。插件回执错误映射为 400/404/409/503，客户端整体超时 5s。`flush` 是持久化屏障：JSONL 后端的 `close()` 对未物化会话直接丢弃。
+- **会话预创建**。ACP 的 `session/new` 由 DSH 生成随机 ID。上游首次分配 ID 时，Runtime 通过私有邮箱请求 Host 插件执行 `agents.create({ sessionId, meta: { cwd }, signal, setup })`、`sessions.flush(agent.session)` 和 `await handle.dispose()`，再调用官方 `session/resume`。插件在 `setup` 中记录本次创建的会话头，便于识别启动监听器失败后留下的日志。
+- **恢复检查**。插件在查询存档前按存储与 ID 独占处理，竞争者返回 409。创建前写入 `pending`，完成释放后复核存档和取消状态才移除标记。失败标记不按时间过期。只有首次分配入口可以在确认存档不存在或持写锁隔离了本次失败的 JSONL 日志后重建。其他情况保留存档并返回 503 `session_bootstrap_incomplete`。显式 ID 和已有绑定只检查实际 DSH ID，存档丢失时返回 404。邮箱握手超时为 5 秒。存储目录和异常退出处置见[插件说明](../plugins/dsh-agentarts-session-bootstrap/README.md)。
 - **恢复会话（resume）**：请求可经显式 `acpSessionId`、已有 `stored` 绑定或首次分配的 `assignedSessionId` 选中一个 id，均走 `session/resume`。ACP 的 `ResumeSessionResponse` **只有 `configOptions`、没有 sessionId**，因此运行时沿用选中的 id（它是 DSH 的持久化主键）。DSH 侧四道前置条件映射为：cwd 与持久化 header 不一致 → 409 `session_cwd_mismatch`；会话不存在或 origin 为 subagent → 404 `session_not_found`；会话仍处于活动状态 → 409 `session_conflict`；成功则继续用 `configOptions` 应用模型配置。`session/new` 若未返回 id，则按上游异常 502 `acp_error` 处理，不会落成 `undefined`。
 - **模型应用**：新建会话后按 `session/new` 返回的 `configOptions` 选中模型。`rc.3` 把 provider+model 编成一个不透明选择值，因此按 `[provider, model]` 路由匹配（provider 缺省依次尝试 `agentarts-model`、`deepseek-official`）；匹配不到直接 502 `model_unavailable`，不会静默跑错模型。`DSH_ACP_REASONING_EFFORT` 直传。
 - **会话退役（quarantine）**：`retireSession()` 先把入口标记 `quarantined` 再 `session/close`，成功后删除本地映射；关闭失败则保持隔离，后续 `runTurn` 直接 503 `session_unavailable`，避免复用状态可疑的会话。回合超时也会走退役。
@@ -527,6 +528,7 @@ export type * from './types.js'
 | `session_not_found` | 404 | `set_config` 传了未知会话；或 `acpSessionId` 不可恢复（不存在 / origin 为 subagent） |
 | `session_cwd_mismatch` | 409 | 同 `sessionId` 换 `cwd` |
 | `session_conflict` | 409 | 请求的 `acpSessionId` 已被别的会话占用 |
+| `session_bootstrap_incomplete` | 503 | 会话预创建未完成，无法安全恢复 |
 | `session_unavailable` | 503 | 会话正在退役/已被关闭（`quarantined`） |
 | `queue_timeout` | 503 | 同会话排队超过 `queueTimeoutMs` |
 | `output_limit` | 503 | 回合事件超出缓冲预算（4MB / 1024 条） |

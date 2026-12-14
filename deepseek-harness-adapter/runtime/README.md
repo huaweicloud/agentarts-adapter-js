@@ -36,12 +36,12 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
   absence, so a different or dropped header cannot reuse it. A pre-upgrade
   binding keeps its random DSH id across turns (only an explicit `acpSessionId`
   is compared with the actual DSH id).
-- An unfinished bootstrap keeps a pending record under
-  `DSH_HOME/agentarts-session-bootstrap`; the next request for that id moves the
-  incomplete archive into `quarantine` and creates a fresh session instead of
-  resuming a half-initialized one. `flush`/`dispose` failures and non-conflict
-  create errors stay 503, and only persistence-layer `SessionAlreadyExists`/
-  `AlreadyOwned` errors are treated as a concurrent-create race.
+- Explicit resumes and stored bindings check for unfinished attempts before
+  ACP resume. Only a first assignment can create or recover a session. The
+  [bootstrap plugin](../plugins/dsh-agentarts-session-bootstrap/README.md)
+  scopes pending records to the store. It quarantines a verified, unchanged
+  JSONL log under the DSH write lease. Unverified or remote archives stay
+  blocked with 503. Competing creators receive 409.
 - Managed deployment metadata (`agent_metadata`): persona, model name/endpoint/key
   and gateway endpoint; an env var always wins over the metadata.
 - Skills and session-store mounts: `skills-dir.patch.yml` and

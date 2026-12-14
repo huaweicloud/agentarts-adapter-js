@@ -57,6 +57,23 @@ describe('session bootstrap client', () => {
         }
     })
 
+    it('sends a versioned check-only request that cannot create a missing id on a v1 host', async () => {
+        const { client: created, mailbox } = client()
+        const requests: Array<Record<string, unknown>> = []
+        const stop = plugin(mailbox, request => {
+            requests.push(request)
+            return { ok: false, code: 'incomplete', nonce: request.nonce }
+        })
+        try {
+            await expect(created.check('unfinished', '/workspace')).rejects.toMatchObject({
+                code: 'session_bootstrap_incomplete', statusCode: 503,
+            })
+            expect(requests).toMatchObject([{ v: 2, mode: 'check', sessionId: 'unfinished', cwd: '/workspace' }])
+        } finally {
+            stop()
+        }
+    })
+
     it('reports an already materialized id as reused', async () => {
         const { client: created, mailbox } = client()
         const stop = plugin(mailbox, (request) => ({

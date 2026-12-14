@@ -6,8 +6,8 @@
     "description": "Materialize an externally assigned DSH session id so the ACP bridge can resume it",
     "main": "./index.mjs",
     "exports": { ".": "./index.mjs", "./package.json": "./package.json" },
-    "files": ["index.mjs", "cordis.patch.yml", "README.md"],
+    "files": ["index.mjs", "state.mjs", "cordis.patch.yml", "README.md"],
     "engines": { "dsh": "0.2.2-rc.3" },
     "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
-    "scripts": { "build": "node --check index.mjs" }
+    "scripts": { "build": "node --check index.mjs && node --check state.mjs" }
 }

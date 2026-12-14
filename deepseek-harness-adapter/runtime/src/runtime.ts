@@ -459,21 +459,17 @@ export class AcpRuntime {
         let acpSessionId: string
         let configOptions: unknown
         if (previousAcpId !== undefined) {
-            if (assignedId !== undefined) {
-                // `session/resume` only accepts an id that is durable, matches this cwd,
-                // and is not live in the DSH process. ACP's `session/new` mints its own
-                // id, so a transport-assigned id is materialized by the Host plugin on
-                // its first use; stored bindings and explicit resumes skip this and
-                // keep the resume gate's 404 when the archive is gone.
-                const bootstrap = this.bootstrap
-                if (bootstrap === undefined) {
-                    throw new RuntimeError('session bootstrap is unavailable', {
-                        code: 'session_bootstrap_unavailable', statusCode: 503,
-                    })
-                }
-                await bootstrap.ensure(assignedId, cwd, signal)
-                if (signal?.aborted) throw cancelledBeforeStart()
+            const bootstrap = this.bootstrap
+            if (bootstrap === undefined) {
+                throw new RuntimeError('session bootstrap is unavailable', {
+                    code: 'session_bootstrap_unavailable', statusCode: 503,
+                })
             }
+            // Only a first assignment may create or recover. An explicit resume or
+            // stored binding must also reject an unfinished attempt for the DSH id.
+            if (assignedId !== undefined) await bootstrap.ensure(assignedId, cwd, signal)
+            else await bootstrap.check(previousAcpId, cwd, signal)
+            if (signal?.aborted) throw cancelledBeforeStart()
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client
