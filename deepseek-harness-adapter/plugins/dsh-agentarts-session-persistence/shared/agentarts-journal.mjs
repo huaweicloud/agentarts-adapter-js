@@ -26,6 +26,7 @@ export class SessionJournal {
   // The store supplies Session and Messages operations. The codec supplies the
   // harness format and the native record mapping.
   constructor(store, codec) {
+    this.storageNamespace = store.storageNamespace;
     this.#store = store;
     this.#codec = codec;
   }
@@ -57,17 +58,28 @@ export class SessionJournal {
     const queue = new AppendQueue(this, id, head);
     try {
       // The pending-seed marker survives ambiguous network failures during creation.
-      if (batches.length) await queue.appendAll(batches, queue.next);
+      if (batches.length) await queue.appendAll(batches, queue.next, signal);
       head.next_seq = queue.next;
       head.revision = String(queue.next);
       if (!head.meta?.harness) Object.assign(head, await this.head(id));
     } catch (error) {
-      // A Session whose seed never landed stays initializing forever and blocks its id.
-      // Only this confirmed self-created Session is removed; a concurrent owner is never deleted.
-      await this.#store.deleteSession(id).catch(() => {});
+      await this.removeSeed(id, error);
       throw error;
     }
     return queue;
+  }
+
+  // DELETE is keyed by ID alone. Even a timeout can mean the delete committed
+  // and another writer has already rebuilt this ID. Never replay the request.
+  async removeSeed(id, failure) {
+    try {
+      await this.delete(id);
+    } catch (cleanup) {
+      if (cleanup?.kind === 'not_found' && cleanup.code === 'AgentArts.01020005') return;
+      throw new AggregateError(failure === undefined ? [cleanup] : [failure, cleanup],
+        `Session "${id}" seed cleanup unconfirmed (${cleanup?.message ?? cleanup}). Verify the current session before removing any incomplete seed or reusing the ID.`,
+        { cause: failure ?? cleanup });
+    }
   }
 
   async open(id, signal) {
@@ -286,6 +298,9 @@ class AppendQueue {
   appendAll(batches, start, signal) {
     const captured = JSON.parse(JSON.stringify(batches));
     return this.enqueue(async () => {
+      // Unlike an ordinary append, a cancelled seed retires the writer. Make
+      // the cancellation visible to concurrent flush/close as a queue failure.
+      signal?.throwIfAborted();
       let offset = start;
       let receipt;
       for (const batch of captured) {
@@ -294,7 +309,7 @@ class AppendQueue {
       }
       this.next = Math.max(this.next, offset);
       return receipt;
-    }, signal);
+    });
   }
   async flush() {
     await this.tail;

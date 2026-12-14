@@ -116,6 +116,9 @@ export class AgentArtsMemoryClient {
     this.#credentialProvider = credentialProvider;
   }
 
+  // Consumers can scope durable bootstrap records without reading credentials.
+  get storageNamespace() { return this.#origin + this.#spacePath; }
+
   createSession(session) {
     if (session.id !== undefined && session.id !== '') pathSegment(session.id);
     return this.#request('POST', '/sessions', session);

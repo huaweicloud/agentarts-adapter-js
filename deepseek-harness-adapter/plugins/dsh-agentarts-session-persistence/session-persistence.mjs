@@ -6,22 +6,8 @@ import { SessionPersistence, SessionPersistenceRevision, assertContiguous, asser
 import * as dshSession from '@deepseek-ai/dsh-session';
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import { harnessMetadata, SessionSeedPendingError } from './shared/agentarts-journal.mjs';
-import { SessionStoreError } from './shared/session-store-error.mjs';
 
 const { SessionLogOffset } = dshSession;
-
-// DELETE has no client-side retry, and it only removes the Session a failed
-// seed left behind, so re-attempting it cannot duplicate committed work.
-const CLEANUP_ATTEMPTS = 3;
-const CLEANUP_BACKOFF_MS = 50;
-
-// A retry may change a refusal into a removal; it must never repeat a completed
-// delete, which the store reports as missing.
-function retryableCleanup(error) {
-  if (error instanceof SessionStoreError) return error.kind === 'unavailable';
-  // Anything else reaching here is a transport failure, not a policy refusal.
-  return true;
-}
 
 function persistenceError(id, error) {
   if (error?.kind === 'missing_fork_prefix') return new HarnessError(error.message, error.code);
@@ -40,6 +26,7 @@ export class DshSessionPersistence extends SessionPersistence {
   constructor(ctx, journal) {
     super(ctx);
     this.journal = journal;
+    this.storageNamespace = journal.storageNamespace;
     this.handles = new Set();
     this.writers = new Map();
     this.disposing = false;
@@ -197,11 +184,7 @@ class DshSessionHandle {
       // mid-seed waits for every batch instead of the first one that landed.
       await this.writer.appendAll([...this.journal.batches(records(batch))], batch[0].seq, options.signal);
     } catch (error) {
-      // A seed that stops part-way can never satisfy initial_event_count: the
-      // Session would stay pending forever, invisible to readers and blocking
-      // its own id. Retire through the shared transition so the id is released
-      // only once that Session is actually gone.
-      await this.retire();
+      await this.retire(error);
       throw persistenceError(this.id, error);
     }
     this.deferredSeed = false;
@@ -213,52 +196,27 @@ class DshSessionHandle {
   }
   waitForDurability() { return this.retiring ?? this.flush(); }
 
-  // The one terminal transition for a handle: drain the write queue, remove the
-  // Session when its deferred seed never committed, and only then release the
-  // write ownership. close() and the seed-failure path share it, so a concurrent
-  // close can neither skip nor outrun the cleanup, and cannot hand the id to a
-  // retry while the remote Session still exists.
-  retire() {
+  // Retain exclusive ownership through cleanup, including when close races
+  // with a failed append. Both callers observe the same terminal result.
+  retire(failure) {
     if (!this.retiring) {
       this.closed = true;
-      this.retiring = this.finalize();
+      this.retiring = this.finalize(failure);
       // Retirement is also reached from fire-and-forget listeners; never leave
       // its rejection unobserved.
       this.retiring.catch(() => {});
     }
     return this.retiring;
   }
-  async finalize() {
-    let write;
-    try { await this.writer?.close(); }
-    catch (error) { write = error; }
-    // Decided after the drain: a seed that committed is never removed.
-    let cleanup;
-    if (this.deferredSeed) {
-      try { await this.removeSeed(); }
-      catch (error) { cleanup = error; }
-    }
-    this.release(this);
-    const failure = write === undefined ? undefined : persistenceError(this.id, write);
-    if (failure && cleanup) {
-      throw new AggregateError([failure, cleanup],
-        `Session "${this.id}" seed failed and could not be removed (${cleanup.message}); the id stays occupied until that Session is deleted`);
-    }
-    if (failure) throw failure;
-    if (cleanup) throw cleanup;
-  }
-  // Only the Session this failed seed left behind is deleted, so a retry cannot
-  // duplicate work. Transient failures are attempted a bounded number of times;
-  // a permanent refusal - for example a deployment without
-  // agentarts:memorySpace:deleteCoreSpaceSession - is reported, never swallowed.
-  async removeSeed() {
-    for (let attempt = 1; ; attempt++) {
-      try { await this.journal.delete(this.id); return; }
-      catch (error) {
-        if (error?.kind === 'not_found') return;
-        if (attempt >= CLEANUP_ATTEMPTS || !retryableCleanup(error)) throw error;
-        await new Promise(resolve => setTimeout(resolve, CLEANUP_BACKOFF_MS * attempt));
-      }
+  async finalize(failure) {
+    try {
+      try { await this.writer?.close(); }
+      catch (error) { failure ??= error; }
+      // Check after draining: a seed that committed must never be removed.
+      if (this.deferredSeed) await this.journal.removeSeed(this.id, failure);
+      if (failure !== undefined) throw persistenceError(this.id, failure);
+    } finally {
+      this.release(this);
     }
   }
   async close() { return this.retire(); }

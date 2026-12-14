@@ -197,21 +197,69 @@ test('a refused Session delete is reported instead of swallowed', async t => {
   assert.ok(rejection instanceof AggregateError, 'the caller learns both failures');
   assert.ok(rejection.errors[0] instanceof SessionStoreError && rejection.errors[0].kind === 'unavailable');
   assert.equal(rejection.errors[1], forbidden, 'the cleanup refusal keeps its own reason');
-  assert.match(rejection.message, /could not be removed/);
+  assert.match(rejection.message, /fixture-session.*cleanup unconfirmed/);
   assert.equal(store.deleteAttempts, 1, 'a policy refusal is not retried');
   assert.equal(store.sessions.has(id), true, 'the undeletable Session still holds the id');
 });
 
-test('a temporarily unavailable Session delete is retried', async t => {
-  const store = memoryStore({ failAt: 2, deleteFailures: [unavailable(), unavailable()] });
-  const persistence = await mountPersistence(t, store);
-  const handle = await persistence.create(header, { inheritedEventCount: inherited });
-
-  await assert.rejects(handle.append(seededEvents()),
-    error => error instanceof SessionStoreError && error.kind === 'unavailable');
-  assert.equal(store.deleteAttempts, 3, 'the bounded retry ends once the Session is gone');
-  assert.equal(store.sessions.has(id), false);
+test('a lost DELETE response cannot delete a replacement written by another instance', async t => {
+  const store = memoryStore({ failAt: 2 });
+  const original = await mountPersistence(t, store);
+  const replacement = await mountPersistence(t, store);
+  const remove = store.deleteSession;
+  const lost = new Error('response lost');
+  store.deleteSession = async key => {
+    await remove(key);
+    if (store.deleteAttempts === 1) {
+      const next = await replacement.create(header, { inheritedEventCount: inherited });
+      await next.append(seededEvents());
+      await next.close();
+      throw lost;
+    }
+  };
+  const handle = await original.create(header, { inheritedEventCount: inherited });
+  await assert.rejects(handle.append(seededEvents()), error =>
+    error instanceof AggregateError && error.errors[0].status === 503 && error.errors[1] === lost);
+  assert.equal(store.deleteAttempts, 1);
+  assert.equal((await replacement.stat(id)).eventCount, inherited + 1);
 });
+
+for (const status of [403, 503]) {
+  test(`parentSource retains both failures after a rejected DELETE (${status})`, async t => {
+    const refused = new SessionStoreError(status === 403 ? 'request_failed' : 'unavailable', 'DELETE failed', { status });
+    const store = memoryStore({ failAt: 2, deleteFailures: [refused] });
+    const persistence = await mountPersistence(t, store);
+    const parent = await persistence.create({ ...header, id: 'parent', isSeeded: false });
+    await parent.close();
+    await assert.rejects(persistence.create(header, {
+      inheritedEventCount: inherited,
+      parentSource: { sessionId: 'parent', endSeq: 0, events: seededEvents() },
+    }), error => error instanceof AggregateError && error.errors[0].status === 503 &&
+      error.errors[1] === refused && error.message.includes(id));
+    assert.equal(store.deleteAttempts, 1);
+    assert.equal(store.rows.get(id).length, 100);
+    assert.equal(await persistence.stat(id), undefined);
+  });
+}
+
+for (const refused of [undefined, new SessionStoreError('request_failed', 'HTTP 403', { status: 403 })]) {
+  test(`cancelling a queued seed preserves the reason when cleanup ${refused ? 'fails' : 'succeeds'}`, async t => {
+    const store = memoryStore({ deleteFailures: [refused] });
+    const persistence = await mountPersistence(t, store);
+    const handle = await persistence.create(header, { inheritedEventCount: inherited });
+    const controller = new AbortController();
+    const pending = handle.append(seededEvents(), { signal: controller.signal });
+    const closing = handle.close();
+    const reason = new Error('cancelled before first batch');
+    controller.abort(reason);
+    const expected = error => refused
+      ? error instanceof AggregateError && error.errors[0] === reason && error.errors[1] === refused
+      : error === reason;
+    await Promise.all([assert.rejects(pending, expected), assert.rejects(closing, expected)]);
+    assert.deepEqual(store.calls, []);
+    assert.equal(store.deleteAttempts, 1);
+  });
+}
 
 test('close waits for the cleanup and keeps the write ownership until it ends', async t => {
   const deleteGate = deferred();

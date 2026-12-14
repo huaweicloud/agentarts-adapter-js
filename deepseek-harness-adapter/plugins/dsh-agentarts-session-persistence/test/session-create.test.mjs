@@ -48,7 +48,19 @@ test('still reports the seed failure when cleanup itself fails', async () => {
   };
   const failure = unavailable();
   store.appendMessages = async () => { throw failure; };
-  await assert.rejects(journal(store).create(id, 'dsh/v1', header, { records: [record] }), error => error === failure);
+  await assert.rejects(journal(store).create(id, 'dsh/v1', header, { records: [record] }), error =>
+    error instanceof AggregateError && error.errors[0] === failure && error.errors[1].status === 503);
+});
+
+test('only a confirmed missing Session counts as a successful cleanup', async () => {
+  const failure = unavailable();
+  for (const code of ['AgentArts.01020005', 'other-404']) {
+    const missing = new SessionStoreError('not_found', 'missing', { status: 404, code });
+    const cleanup = journal({ async deleteSession() { throw missing; } }).removeSeed(id, failure);
+    if (code === 'AgentArts.01020005') await cleanup;
+    else await assert.rejects(cleanup, error =>
+      error instanceof AggregateError && error.errors[0] === failure && error.errors[1] === missing);
+  }
 });
 
 test('a successful create is untouched by the cleanup path', async () => {

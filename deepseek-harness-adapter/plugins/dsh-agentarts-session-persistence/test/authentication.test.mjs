@@ -105,6 +105,7 @@ test('plugin defaults to Bearer and signs IAM requests with the metadata token',
   assert.throws(() => Config({ authType: 'invalid' }));
   memory.intercept({ ...endpoint, headers: { authorization: 'Bearer fixture-api-key' } }).reply(200, { items: [] }, json);
   await apply(context, Config({ endpoint: 'memory.example', apiKey: 'fixture-api-key' }));
+  assert.equal(journal.storageNamespace, origin + '/v1/core/spaces/fixture-space');
   assert.equal((await journal.listSessions().next()).done, true);
   mock.assertNoPendingInterceptors();
 
