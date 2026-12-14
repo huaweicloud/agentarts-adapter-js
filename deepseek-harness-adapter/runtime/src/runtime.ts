@@ -411,9 +411,34 @@ export class AcpRuntime {
                 throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
             }
         }
+        // A live entry owns its DSH id: another request must not silently reuse it
+        // under a different assigned id. A persisted binding, by contrast, keeps
+        // its original id (pre-upgrade bound sessions resume as-is).
+        if (existing !== undefined) {
+            if (request.acpSessionId !== undefined && request.acpSessionId !== existing.acpSessionId) {
+                throw new RuntimeError('session binding differs from the requested DSH session', {
+                    code: 'session_conflict', statusCode: 409,
+                })
+            }
+            if (request.assignedSessionId !== undefined && request.assignedSessionId !== existing.acpSessionId) {
+                throw new RuntimeError('session binding differs from the assigned DSH session', {
+                    code: 'session_conflict', statusCode: 409,
+                })
+            }
+        }
+        if (request.acpSessionId !== undefined && request.assignedSessionId !== undefined
+            && request.acpSessionId !== request.assignedSessionId) {
+            throw new RuntimeError('conflicting DSH session identifiers', {
+                code: 'session_conflict', statusCode: 409,
+            })
+        }
         if (existing) return { entry: existing, reused: true }
 
-        const previousAcpId = stored?.acpSessionId ?? request.acpSessionId
+        // A stored binding or an explicit resume must never be materialized: losing
+        // the archive has to stay visible as 404, not become a new empty session.
+        const resumeId = stored?.acpSessionId ?? request.acpSessionId
+        const assignedId = resumeId === undefined ? request.assignedSessionId : undefined
+        const previousAcpId = resumeId ?? assignedId
         if (previousAcpId && this.byAcp.has(previousAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
@@ -432,18 +457,21 @@ export class AcpRuntime {
         let acpSessionId: string
         let configOptions: unknown
         if (previousAcpId !== undefined) {
-            // `session/resume` only accepts an id that is durable, matches this cwd,
-            // and is not live in the DSH process. ACP's `session/new` mints its own
-            // id, so an externally assigned id is materialized by the Host plugin
-            // first; without it the resume gate answers 404/409.
-            const bootstrap = this.bootstrap
-            if (bootstrap === undefined) {
-                throw new RuntimeError('session bootstrap is unavailable', {
-                    code: 'session_bootstrap_unavailable', statusCode: 503,
-                })
+            if (assignedId !== undefined) {
+                // `session/resume` only accepts an id that is durable, matches this cwd,
+                // and is not live in the DSH process. ACP's `session/new` mints its own
+                // id, so a transport-assigned id is materialized by the Host plugin on
+                // its first use; stored bindings and explicit resumes skip this and
+                // keep the resume gate's 404 when the archive is gone.
+                const bootstrap = this.bootstrap
+                if (bootstrap === undefined) {
+                    throw new RuntimeError('session bootstrap is unavailable', {
+                        code: 'session_bootstrap_unavailable', statusCode: 503,
+                    })
+                }
+                await bootstrap.ensure(assignedId, cwd, signal)
+                if (signal?.aborted) throw cancelledBeforeStart()
             }
-            await bootstrap.ensure(previousAcpId, cwd, signal)
-            if (signal?.aborted) throw cancelledBeforeStart()
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client

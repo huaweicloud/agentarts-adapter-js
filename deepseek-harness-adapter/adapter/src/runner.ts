@@ -6,7 +6,7 @@ export interface HarnessRequest {
     eventId?: string
     attempt?: number
     /** DSH session id assigned by `x-hw-agentarts-session-id`; omitted leaves ACP to mint one. */
-    acpSessionId?: string
+    assignedSessionId?: string
     options?: Record<string, unknown>
 }
 

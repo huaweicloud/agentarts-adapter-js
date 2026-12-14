@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { bootstrapSession } from '../index.mjs'
 
 /** In-memory stand-in for the Agent registry, SessionStore, and persistence seam. */
-function setup({ materialized = [], live = [], flush = 'ok', disposeFails = false } = {}) {
+function setup({ materialized = [], live = [], flush = 'ok', disposeFails = false, createError } = {}) {
     const stored = new Map(materialized.map(header => [header.id, header]))
     const active = new Map(live.map(id => [id, {
         header: { version: 4, id, createdAt: 1, cwd: '/workspace', isSeeded: false },
@@ -14,8 +14,10 @@ function setup({ materialized = [], live = [], flush = 'ok', disposeFails = fals
             const session = active.get(id)
             return session === undefined ? undefined : { session }
         },
-        async create({ sessionId, meta }) {
+        async create({ sessionId, meta, signal }) {
             calls.push('create')
+            if (signal?.aborted) throw Object.assign(new Error('creation aborted'), { name: 'AbortError' })
+            if (createError !== undefined) throw createError
             if (active.has(sessionId)) throw new Error('agent is already registered')
             const session = {
                 header: { version: 4, id: sessionId, createdAt: 1, cwd: meta.cwd, isSeeded: false },
@@ -40,6 +42,7 @@ function setup({ materialized = [], live = [], flush = 'ok', disposeFails = fals
             if (flush === 'throw') throw new Error('flush failed')
             if (flush === 'skip') return false
             stored.set(session.header.id, session.header)
+            if (flush === 'throw-after-store') throw new Error('flush failed after the header became readable')
             return true
         },
     }
@@ -134,6 +137,90 @@ describe('bootstrapSession', () => {
             persistence: { stat: async () => undefined },
         }
         await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'store_unavailable' })
+    })
+
+    it('does not treat a readable header as proof that the flush succeeded', async () => {
+        const state = setup({ flush: 'throw-after-store' })
+        await expect(bootstrapSession(state.services, request())).rejects.toMatchObject({ code: 'store_unavailable' })
+        expect(state.calls).toEqual(['create', 'flush', 'dispose'])
+    })
+
+    it('does not treat a readable header as proof that a non-conflict create error is a race', async () => {
+        const header = { id: 'upstream-1', cwd: '/workspace' }
+        let seen = 0
+        const services = {
+            agents: {
+                get: () => undefined,
+                create: async () => { throw new Error('storage offline') },
+            },
+            sessions: { get: () => undefined },
+            // Missing on the pre-check, readable only after the failed create.
+            persistence: { stat: async () => (++seen > 1 ? { header } : undefined) },
+        }
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'store_unavailable' })
+    })
+
+    it('propagates a definitive header conflict found during the create race', async () => {
+        let seen = 0
+        const services = {
+            agents: {
+                get: () => undefined,
+                create: async () => {
+                    throw Object.assign(new Error('session already exists'), { name: 'SessionAlreadyExistsError' })
+                },
+            },
+            sessions: { get: () => undefined },
+            persistence: {
+                stat: async () => (++seen > 1 ? { header: { id: 'upstream-1', cwd: '/other' } } : undefined),
+            },
+        }
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'cwd_mismatch' })
+    })
+
+    it('stops a withdrawn request before it materializes and allows a retry', async () => {
+        const stored = new Map()
+        const controller = new AbortController()
+        let calls = 0
+        const services = {
+            agents: {
+                get: () => undefined,
+                create({ sessionId, meta, signal }) {
+                    calls += 1
+                    if (calls === 1) {
+                        return new Promise((_resolve, reject) => {
+                            const stop = () => reject(Object.assign(new Error('creation aborted'), { name: 'AbortError' }))
+                            if (signal?.aborted) stop()
+                            else signal?.addEventListener('abort', stop, { once: true })
+                        })
+                    }
+                    const session = {
+                        header: { version: 4, id: sessionId, createdAt: 1, cwd: meta.cwd, isSeeded: false },
+                    }
+                    return { agent: { session }, async dispose() {} }
+                },
+            },
+            sessions: {
+                get: () => undefined,
+                async flush(session) {
+                    stored.set(session.header.id, session.header)
+                    return true
+                },
+            },
+            persistence: {
+                async stat(id) {
+                    const header = stored.get(id)
+                    return header === undefined ? undefined : { header }
+                },
+            },
+        }
+        const first = bootstrapSession(services, request({ cwd: '/first' }), controller.signal)
+        await new Promise(done => setTimeout(done, 10))
+        controller.abort()
+        await expect(first).rejects.toMatchObject({ code: 'cancelled' })
+        expect(stored.size).toBe(0)
+        // A later run for the same id with another cwd must not collide with an aborted creation.
+        await expect(bootstrapSession(services, request({ cwd: '/second' }))).resolves
+            .toMatchObject({ ok: true, cwd: '/second', reused: false })
     })
 
     it.each([

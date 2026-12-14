@@ -83,12 +83,21 @@ export interface TurnRequest {
     prompt: string
     cwd?: string
     /**
-     * DSH session id (the persistence key, as returned by `session/list`).
-     * When set, the runtime runs `session/resume` instead of `session/new`;
-     * the resume response carries no id, so this value is kept as-is.
-     * The cwd must match the persisted session, otherwise the turn fails 409.
+     * DSH session id to resume (the persistence key, as returned by
+     * `session/list`). When set, the runtime runs `session/resume` instead of
+     * `session/new`; the resume response carries no id, so this value is kept
+     * as-is. The cwd must match the persisted session, otherwise the turn fails
+     * 409, and a missing session fails 404: this is an explicit resume and is
+     * never materialized.
      */
     acpSessionId?: string
+    /**
+     * DSH session id assigned by the transport header for a new session. Unlike
+     * {@link acpSessionId}, a missing session may be materialized once before
+     * `session/resume`; an existing session is resumed as-is. Ignored when a
+     * persisted binding or {@link acpSessionId} already selects the id.
+     */
+    assignedSessionId?: string
     mcpServers?: AcpMcpServer[]
     gateway?: GatewayConfig
     systemPrompt?: string

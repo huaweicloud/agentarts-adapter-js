@@ -61,6 +61,15 @@ describe('decodeRequest', () => {
         expect(decodeRequest({ prompt: 'x', eventId: '' }).eventId).toBeUndefined()
     })
 
+    it('keeps the header id separate from the payload session id', () => {
+        expect(decodeRequest({ prompt: 'x', sessionId: 'body-1' }, 'header-1')).toMatchObject({
+            sessionId: 'body-1',
+            assignedSessionId: 'header-1',
+        })
+        expect(decodeRequest({ prompt: 'x' }, 'header-1').assignedSessionId).toBe('header-1')
+        expect(decodeRequest({ prompt: 'x' }).assignedSessionId).toBeUndefined()
+    })
+
     it('rejects a payload without a prompt', () => {
         expect(() => decodeRequest({ prompt: '' })).toThrowError(/prompt is required/)
         try {

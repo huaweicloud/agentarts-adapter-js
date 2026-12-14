@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AcpClient } from '../src/acp-client.js'
 import { AcpRuntime } from '../src/runtime.js'
+import { SessionBootstrapClient } from '../src/session-bootstrap.js'
 import { loadConfig } from '../src/config.js'
 import { TurnControlClient } from '../src/turn-control.js'
 import type { RuntimeConfig } from '../src/types.js'
@@ -164,6 +165,7 @@ describe('session resume', () => {
         const settings = config()
         const runtime = new AcpRuntime(settings)
         const created = vi.spyOn(AcpClient.prototype, 'newSession')
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
         const store = {
             get: vi.fn(async () => ({ acpSessionId: 'missing-persisted-session', cwd: settings.workspaceCwd })),
             bind: vi.fn(async () => {}),
@@ -172,9 +174,12 @@ describe('session resume', () => {
             await expect(runtime.runTurn({ sessionId: 'managed-session', prompt: 'hi' }, undefined, { sessionStore: store }))
                 .rejects.toMatchObject({ code: 'session_not_found' })
             expect(created).not.toHaveBeenCalled()
+            // A stored binding is an explicit resume: a missing archive must stay visible.
+            expect(ensured).not.toHaveBeenCalled()
             expect(store.bind).not.toHaveBeenCalled()
         } finally {
             created.mockRestore()
+            ensured.mockRestore()
             await runtime.dispose()
         }
     })
@@ -200,6 +205,7 @@ describe('session resume', () => {
     it('reattaches the requested persisted session without creating a new one', async () => {
         const runtime = new AcpRuntime(config())
         const created = vi.spyOn(AcpClient.prototype, 'newSession')
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
         try {
             const turn = await runtime.runTurn({
                 sessionId: 'app-resume',
@@ -218,9 +224,12 @@ describe('session resume', () => {
             // Text deltas only route when byAcp was keyed by the resumed id.
             expect(events.some((event) => event.type === 'text_delta')).toBe(true)
             expect(created).not.toHaveBeenCalled()
+            // An explicit resume keeps the official gate: no materialization.
+            expect(ensured).not.toHaveBeenCalled()
             expect(runtime.sessionsCount).toBe(1)
         } finally {
             created.mockRestore()
+            ensured.mockRestore()
             await runtime.dispose()
         }
     })
@@ -228,6 +237,7 @@ describe('session resume', () => {
     it('materializes the caller-assigned id before resuming it', async () => {
         const runtime = new AcpRuntime(config())
         const created = vi.spyOn(AcpClient.prototype, 'newSession')
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
         const resumed = vi.spyOn(AcpClient.prototype, 'resumeSession')
         const store = {
             get: vi.fn(async () => undefined),
@@ -236,17 +246,64 @@ describe('session resume', () => {
         try {
             const turn = await runtime.runTurn({
                 sessionId: 'managed-key',
-                acpSessionId: 'upstream-session',
+                assignedSessionId: 'upstream-session',
                 prompt: 'hi',
             }, undefined, { sessionStore: store })
             expect(await turn.result).toMatchObject({ ok: true, acpSessionId: 'upstream-session' })
             expect(created).not.toHaveBeenCalled()
+            expect(ensured).toHaveBeenCalledWith('upstream-session', expect.any(String), undefined)
             expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'upstream-session' }))
             expect(store.bind).toHaveBeenCalledWith('managed-key', expect.objectContaining({
                 acpSessionId: 'upstream-session',
             }))
         } finally {
             created.mockRestore()
+            ensured.mockRestore()
+            resumed.mockRestore()
+            await runtime.dispose()
+        }
+    })
+
+    it('rejects a second assigned id for the same adapter session key', async () => {
+        const runtime = new AcpRuntime(config())
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
+        try {
+            const first = await runtime.runTurn({ sessionId: 'same-key', assignedSessionId: 'assigned-a', prompt: 'hi' })
+            await first.result
+            await expect(runtime.runTurn({
+                sessionId: 'same-key',
+                assignedSessionId: 'assigned-b',
+                prompt: 'hi',
+            })).rejects.toMatchObject({ code: 'session_conflict', statusCode: 409 })
+            // The conflict is detected before another materialization or resume.
+            expect(ensured).toHaveBeenCalledTimes(1)
+        } finally {
+            ensured.mockRestore()
+            await runtime.dispose()
+        }
+    })
+
+    it('keeps the original id for a pre-upgrade persisted binding', async () => {
+        const settings = config()
+        const runtime = new AcpRuntime(settings)
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
+        const resumed = vi.spyOn(AcpClient.prototype, 'resumeSession')
+        const store = {
+            get: vi.fn(async () => ({ acpSessionId: 'legacy-id', cwd: settings.workspaceCwd })),
+            bind: vi.fn(async () => {}),
+        }
+        try {
+            const turn = await runtime.runTurn({
+                sessionId: 'managed-key',
+                assignedSessionId: 'header-id',
+                prompt: 'hi',
+            }, undefined, { sessionStore: store })
+            // A binding created before the header-id change keeps its random DSH id.
+            expect(await turn.result).toMatchObject({ ok: true, acpSessionId: 'legacy-id' })
+            expect(ensured).not.toHaveBeenCalled()
+            expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'legacy-id' }))
+        } finally {
+            ensured.mockRestore()
             resumed.mockRestore()
             await runtime.dispose()
         }
@@ -254,6 +311,7 @@ describe('session resume', () => {
 
     it('maps the DSH resume failures onto the runtime error contract', async () => {
         const runtime = new AcpRuntime(config())
+        const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
         try {
             await expect(
                 runtime.runTurn({ sessionId: 'a', acpSessionId: 'wrong-cwd-1', prompt: 'hi' }),
@@ -264,8 +322,11 @@ describe('session resume', () => {
             await expect(
                 runtime.runTurn({ sessionId: 'c', acpSessionId: 'busy-1', prompt: 'hi' }),
             ).rejects.toMatchObject({ code: 'session_conflict', statusCode: 409 })
+            // Explicit resumes of missing archives are never materialized.
+            expect(ensured).not.toHaveBeenCalled()
             expect(runtime.sessionsCount).toBe(0)
         } finally {
+            ensured.mockRestore()
             await runtime.dispose()
         }
     })

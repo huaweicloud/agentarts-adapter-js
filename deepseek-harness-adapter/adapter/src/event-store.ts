@@ -18,7 +18,9 @@ export class EventStoreRunner implements HarnessRunner {
         const key = protocolFingerprint(request.eventId)
         const options = { ...request.options }
         for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
-        const fingerprint = protocolFingerprint([request.prompt, options])
+        // The assigned DSH id is part of the input identity: an eventId retried
+        // under another header must conflict instead of replaying the first turn.
+        const fingerprint = protocolFingerprint([request.prompt, options, request.assignedSessionId ?? null])
         const attempt = request.attempt ?? 1
         const claimed = await this.storage.update<RecordValue>(scope, key, previous => {
             if (!previous || (previous.fingerprint === fingerprint && attempt > previous.attempt && retryable(previous.result))) {

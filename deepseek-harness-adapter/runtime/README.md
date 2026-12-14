@@ -22,12 +22,16 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
   persisted DSH session; the resume response carries no id, so the request value
   is kept. Resume failures map to 409 (cwd mismatch / still active) or 404 (not
   resumable).
-- Assigned session ids: `acpSessionId` no longer has to exist yet. Before
-  `session/resume`, the runtime writes a mailbox request that the Host plugin
-  `plugins/dsh-agentarts-session-bootstrap` materializes through
+- Assigned session ids: `assignedSessionId` is the transport header id for a new
+  session. Before `session/resume`, the runtime writes a mailbox request that the
+  Host plugin `plugins/dsh-agentarts-session-bootstrap` materializes through
   `agents.create` → `sessions.flush` → `dispose`; the ACP child loads it through
   `--patch`. The Managed Chat transport assigns `x-hw-agentarts-session-id` as
   that id.
+- Explicit resume (`acpSessionId`, or a stored session binding) never
+  materializes: a missing archive stays 404 so callers can tell history was
+  lost. An assigned id that conflicts with the live entry or the stored binding
+  is rejected with 409.
 - Managed deployment metadata (`agent_metadata`): persona, model name/endpoint/key
   and gateway endpoint; an env var always wins over the metadata.
 - Skills and session-store mounts: `skills-dir.patch.yml` and

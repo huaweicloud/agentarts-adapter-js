@@ -61,7 +61,7 @@ export class DshRunner implements HarnessRunner {
         try {
             const merged: Record<string, unknown> = { ...request.options, ...request }
             // The upgrade/HTTP header owns the DSH id even when the payload carries one.
-            if (request.acpSessionId !== undefined) merged.acpSessionId = request.acpSessionId
+            if (request.assignedSessionId !== undefined) merged.assignedSessionId = request.assignedSessionId
             input = normalizePayload(merged)
         } catch (cause) {
             throw new RuntimeError(cause instanceof Error ? cause.message : 'Invalid turn request',
@@ -85,7 +85,7 @@ export class DshRunner implements HarnessRunner {
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
-        return this.runtime.runTurn({ sessionId: key, acpSessionId: request.sessionId, prompt: request.query, cwd },
+        return this.runtime.runTurn({ sessionId: key, assignedSessionId: request.sessionId, prompt: request.query, cwd },
             signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,

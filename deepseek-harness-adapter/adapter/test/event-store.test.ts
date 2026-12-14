@@ -31,6 +31,9 @@ it('claims concurrent retries once and restores the result from disk after reope
     const replay = await reopened.runTurn({ ...request, stream: false, attempt: 3 })
     expect((await replay.result).output).toBe('saved')
     await expect(reopened.runTurn({ ...request, prompt: 'different' })).rejects.toMatchObject({ code: 'event_conflict' })
+    // The header-assigned DSH id is part of the input identity.
+    await expect(reopened.runTurn({ ...request, assignedSessionId: 'other-header' }))
+        .rejects.toMatchObject({ code: 'event_conflict' })
     expect(calls).toBe(1)
 })
 

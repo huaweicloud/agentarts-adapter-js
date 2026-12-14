@@ -97,72 +97,98 @@ async function assertResumable(persistence, sessionId, cwd) {
     return true
 }
 
-async function waitForMaterialized(persistence, sessionId, cwd) {
+async function waitForMaterialized(persistence, sessionId, cwd, signal) {
     const deadline = Date.now() + RACE_WAIT_MS
     for (;;) {
-        try {
-            if (await assertResumable(persistence, sessionId, cwd)) return true
-        } catch (error) {
-            // A conflicting header is a definitive answer, not a race to keep waiting on.
-            if (error instanceof BootstrapFailure) return false
-            throw error
-        }
+        throwIfAborted(signal)
+        // A definitive header conflict (cwd/subagent) propagates; only absence keeps waiting.
+        if (await assertResumable(persistence, sessionId, cwd)) return true
         if (Date.now() >= deadline) return false
         await new Promise(done => setTimeout(done, RACE_POLL_MS))
     }
 }
 
+function throwIfAborted(signal) {
+    if (signal?.aborted) throw fail('cancelled', 'session bootstrap was cancelled')
+}
+
+function detail(error) {
+    return error instanceof Error ? error.message : String(error)
+}
+
+/** Errors that prove another creator holds or already produced the same id. */
+const CREATE_CONFLICTS = new Set(['SessionAlreadyExistsError', 'SessionAlreadyOwnedError'])
+function isCreateConflict(error) {
+    if (CREATE_CONFLICTS.has(error?.name)) return true
+    return /already (?:registered|exists|owned|active|attached)/i.test(String(error?.message ?? ''))
+}
+
 /**
  * Materialize one externally assigned session id through the Agent factory.
- * @param services - live `agents`, `sessions`, and `sessionPersistence` services.
+ * @param services - live `agents`, `sessions`, and `persistence` services.
  * @param request - `{ v, sessionId, cwd }` from the Adapter mailbox.
+ * @param signal - mailbox withdrawal; forwarded to Agent creation and checked at every phase.
  * @returns `{ ok: true, sessionId, cwd, reused }` once the id is resumable.
  * @throws {BootstrapFailure} with a stable `code` the Adapter maps to HTTP.
  */
-export async function bootstrapSession({ agents, sessions, persistence }, request) {
+export async function bootstrapSession({ agents, sessions, persistence }, request, signal) {
     const { sessionId, cwd } = validRequest(request)
+    const live = () => sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined
+    throwIfAborted(signal)
 
     // A live session in this process cannot be resumed; the ACP bridge would reject it too.
-    if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
-        throw fail('conflict', 'session is already active')
-    }
+    if (live()) throw fail('conflict', 'session is already active')
     if (await assertResumable(persistence, sessionId, cwd)) {
         return { ok: true, sessionId, cwd, reused: true }
     }
 
+    // Re-check right before creating: the durability probe above may have taken time.
+    throwIfAborted(signal)
     let handle
+    try {
+        handle = await agents.create({
+            sessionId,
+            meta: { cwd },
+            ...(signal === undefined ? {} : { signal }),
+        })
+    } catch (error) {
+        // A withdrawn request must not fall through to the concurrent-create branch.
+        throwIfAborted(signal)
+        if (!isCreateConflict(error)) throw fail('store_unavailable', detail(error))
+        // Only a known create conflict may mean another creator already materialized it.
+        if (await waitForMaterialized(persistence, sessionId, cwd, signal) && !live()) {
+            return { ok: true, sessionId, cwd, reused: true }
+        }
+        if (live()) throw fail('conflict', 'session is still active after bootstrap')
+        throw fail('store_unavailable', detail(error))
+    }
+
+    // Creation succeeded. Flush and disposal failures are storage failures; a readable
+    // header is not evidence that the barrier or the release succeeded.
     let primary
     try {
-        handle = await agents.create({ sessionId, meta: { cwd } })
+        throwIfAborted(signal)
         // `session/new` relies on the same barrier: the attached log writer is what
         // materializes the session, and flush reports whether a listener took part.
         const durable = await sessions.flush(handle.agent.session)
         if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
+        throwIfAborted(signal)
     } catch (error) {
         primary = error
     }
     try {
-        await handle?.dispose()
+        await handle.dispose()
     } catch (error) {
         primary ??= error
     }
+    throwIfAborted(signal)
     if (primary !== undefined) {
-        // Another process may have materialized the same id during the create race.
-        if (await waitForMaterialized(persistence, sessionId, cwd)
-            && sessions.get(sessionId) === undefined
-            && agents.get(sessionId) === undefined) {
-            return { ok: true, sessionId, cwd, reused: true }
-        }
-        if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
-            throw fail('conflict', 'session is still active after bootstrap')
-        }
-        throw fail('store_unavailable', primary instanceof Error ? primary.message : String(primary))
+        if (live()) throw fail('conflict', 'session is still active after bootstrap')
+        throw fail('store_unavailable', detail(primary))
     }
 
     // dispose() must have released both registries before resume may run.
-    if (sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined) {
-        throw fail('conflict', 'session is still active after bootstrap')
-    }
+    if (live()) throw fail('conflict', 'session is still active after bootstrap')
     // Flush is the durability barrier; re-read the stored header to prove it landed.
     if (!await assertResumable(persistence, sessionId, cwd)) {
         throw fail('store_unavailable', 'session was not materialized')
@@ -201,7 +227,7 @@ export function apply(ctx) {
             if (contents.length > MAX_REQUEST_BYTES) throw fail('invalid_request', 'Session bootstrap request is too large')
             const parsed = JSON.parse(contents)
             if (typeof parsed?.nonce === 'string') nonce = parsed.nonce
-            outcome = await bootstrapSession(services, parsed)
+            outcome = await bootstrapSession(services, parsed, signal)
         } catch (error) {
             if (error?.code === 'ENOENT') return
             const known = error instanceof BootstrapFailure

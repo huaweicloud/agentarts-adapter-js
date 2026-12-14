@@ -203,6 +203,48 @@ it('binds Managed Chat to the physical workspace and preserves a selected subdir
     }
 })
 
+it('rejects the same payload session replayed with a different header id', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-ws-header-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({
+            DSH_ACP_COMMAND: process.execPath,
+            DSH_ACP_ARGS: `"${fakeAcp}"`,
+            DSH_AGENT_CWD: dir,
+            AGENTRUN_DIR: dir,
+        })
+        service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0 })
+        await once(service.main, 'listening')
+        const port = (service.main.address() as { port: number }).port
+        const connect = (header: string) => new WebSocketClient(`ws://127.0.0.1:${port}/ws`, {
+            headers: { 'x-hw-agentarts-session-id': header },
+        })
+        const round = async (socket: WebSocketClient) => {
+            socket.send(JSON.stringify({ sessionId: 'body-session', prompt: 'hello' }))
+            for await (const [data] of on(socket, 'message', { signal: AbortSignal.timeout(5000) })) {
+                const frame = JSON.parse(String(data))
+                if (frame.type === 'error' || frame.type === 'final') return frame
+            }
+            throw new Error('no terminal frame')
+        }
+
+        const first = connect('header-a')
+        await once(first, 'open')
+        expect(await round(first)).toMatchObject({ type: 'final', text: 'Hello' })
+        first.close()
+
+        // Same payload session id, different header id: the live entry must not be reused.
+        const second = connect('header-b')
+        await once(second, 'open')
+        expect(await round(second)).toMatchObject({ type: 'error', code: 'session_conflict' })
+        second.close()
+    } finally {
+        await service?.stop()
+        await rm(dir, { recursive: true, force: true })
+    }
+})
+
 it.each(['HTTP', 'WebSocket'])('bootstraps deployment credentials from the first %s turn', async transport => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-dsh-'))
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
