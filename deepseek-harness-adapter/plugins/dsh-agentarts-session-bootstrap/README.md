@@ -56,9 +56,11 @@ records survive process exit and have no TTL.
 
 For JSONL, state lives in `<session root>/.agentarts-session-bootstrap/`.
 If startup fails after the factory identifies the session, the host records
-the matching log path, creation time and revision. A retry takes the DSH write
-lease, checks the identity again, and atomically moves only the matching v4
-log into `quarantine/`. The session directory and lock file stay in place.
+the matching log path, creation time and revision. The same record is written
+as soon as the session exists, so an attempt that dies between the creation
+and the flush still leaves a provable owner behind. A retry takes the DSH
+write lease, checks the identity again, and atomically moves only the matching
+v4 log into `quarantine/`. The session directory and lock file stay in place.
 A missing log permits a fresh attempt. Unverified or changed logs stay intact.
 
 For AgentArts Memory, persist and share `AGENTRUN_DIR` across all hosts using
@@ -81,3 +83,7 @@ an older unscoped marker exists in `DSH_HOME/agentarts-session-bootstrap/pending
 back up and reconcile the archive with the original attempt first. Only clear
 a pending record after verifying the session completed or its incomplete data
 was safely rolled back. Never delete a remote session solely by matching ID.
+
+Every `session_bootstrap_incomplete` response says how the blocked ID is
+released: deleting that session lets the next request clear the pending
+record, because the archive is then confirmed gone.

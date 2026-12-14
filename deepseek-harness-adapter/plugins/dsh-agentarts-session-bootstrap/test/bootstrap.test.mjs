@@ -464,6 +464,83 @@ describe('bootstrapSession', () => {
         expect(other.calls).toEqual([])
     })
 
+    it('binds the archive to the attempt while it still owns the id', async () => {
+        const root = tempDir()
+        const state = BootstrapState.forStore({ config: { root: join(root, 'sessions') } }, {})
+        let release
+        const gate = new Promise(resolve => { release = resolve })
+        const log = join(root, 'sessions', 'workspace', 'upstream-1', 'session.v4.jsonl.zstd')
+        const header = { version: 4, id: 'upstream-1', createdAt: 7, cwd: '/workspace', isSeeded: false }
+        let present = false
+        const services = {
+            agents: {
+                get: () => undefined,
+                async create() {
+                    mkdirSync(join(root, 'sessions', 'workspace', 'upstream-1'), { recursive: true })
+                    writeFileSync(log, 'partial')
+                    present = true
+                    return { agent: { session: { header } }, async dispose() {} }
+                },
+            },
+            sessions: {
+                get: () => undefined,
+                async flush() { await gate; return true },
+            },
+            persistence: {
+                async stat() {
+                    if (!present) return undefined
+                    return { header, location: { kind: 'jsonl', path: log }, revision: '1' }
+                },
+            },
+            state,
+        }
+        const running = bootstrapSession(services, request())
+        try {
+            // While the attempt still owns the id, its record names the archive:
+            // a crash from here on still leaves a provable owner behind.
+            let pending
+            for (let attempt = 0; attempt < 40 && pending?.archive === undefined; attempt++) {
+                pending = state.pending('upstream-1')
+                if (pending?.archive === undefined) await new Promise(done => setTimeout(done, 5))
+            }
+            expect(pending?.archive).toMatchObject({ file: log })
+        } finally {
+            release()
+        }
+        await expect(running).resolves.toMatchObject({ ok: true })
+    })
+
+    it('explains how an id that stays blocked is released', async () => {
+        const root = tempDir()
+        const state = BootstrapState.forStore({ config: { root: join(root, 'sessions') } }, {})
+        const log = join(root, 'sessions', 'workspace', 'upstream-1', 'session.v4.jsonl.zstd')
+        const header = { version: 4, id: 'upstream-1', createdAt: 7, cwd: '/workspace', isSeeded: false }
+        mkdirSync(join(root, 'sessions', 'workspace', 'upstream-1'), { recursive: true })
+        writeFileSync(log, 'partial')
+        const services = {
+            agents: {
+                get: () => undefined,
+                async create() { throw new Error('must not create') },
+            },
+            sessions: { get: () => undefined, async flush() { return true } },
+            persistence: {
+                async stat() { return { header, location: { kind: 'jsonl', path: log }, revision: '1' } },
+                async open() { throw new Error('busy') },
+            },
+            state,
+        }
+        // A pending record without proof of ownership blocks the id.
+        state.begin('upstream-1', '/workspace', 'attempt-1')
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({
+            code: 'incomplete',
+            message: expect.stringContaining('delete that session'),
+        })
+        await expect(bootstrapSession(services, request({ v: 2, mode: 'check' }))).rejects.toMatchObject({
+            code: 'incomplete',
+            message: expect.stringContaining('delete that session'),
+        })
+    })
+
     it.each([
         ['unsupported version', { v: 2 }],
         ['missing session id', { sessionId: '' }],

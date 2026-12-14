@@ -117,14 +117,16 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     if (checkOnly) {
         // An explicit id or an old binding can neither create nor repair an archive.
         if (stored === undefined) throw fail('not_resumable', 'session does not exist')
-        if (pending) throw fail('incomplete', 'session bootstrap did not complete')
+        if (pending) throw fail('incomplete', 'session bootstrap did not complete; delete that session to release the id')
         return reused
     }
     if (pending) {
         try {
             await state.recover(persistence, pending, stored)
         } catch (error) {
-            throw fail('incomplete', `unfinished session could not be recovered: ${detail(error)}`)
+            // The id stays occupied: the operator has to remove that session.
+            throw fail('incomplete', `unfinished session could not be recovered: ${detail(error)}; ` +
+                'delete that session to release the id')
         }
     } else if (stored !== undefined) {
         await assertResumable(stored, sessionId, cwd)
@@ -145,9 +147,15 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
         })
         try {
             header = handle.agent.session.header
+            // Bind the archive to this attempt as soon as the session exists: a
+            // crash before the attempt finishes must still leave a record that
+            // proves which file belongs to it.
+            await rememberArchive(persistence, state, sessionId, attempt, header)
             throwIfAborted(signal)
             const durable = await sessions.flush(handle.agent.session)
             if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
+            // The flush may have written the archive: refresh what this attempt owns.
+            await rememberArchive(persistence, state, sessionId, attempt, header)
         } finally {
             await handle.dispose()
         }
@@ -171,16 +179,28 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
             throw fail('conflict', 'session is owned by another creator')
         }
         if (state?.root && header && !live()) {
-            try {
-                state.remember(sessionId, attempt, header, await persistence.stat(sessionId))
-            } catch {
-                // Without proof of ownership the original pending marker blocks reuse.
-            }
+            await rememberArchive(persistence, state, sessionId, attempt, header)
         }
         throwIfAborted(signal)
         if (live()) throw fail('conflict', 'session is still active after bootstrap')
         if (error instanceof BootstrapFailure) throw error
         throw fail('store_unavailable', detail(error))
+    }
+}
+
+/**
+ * Bind the archive this attempt owns to its preparation record.
+ *
+ * The identity is read while the attempt still owns the id, so a later
+ * request can prove that an archive belongs to it. Without proof of ownership
+ * the pending marker keeps blocking the id.
+ */
+async function rememberArchive(persistence, state, sessionId, attempt, header) {
+    if (!state?.root || !header) return
+    try {
+        await state.remember(sessionId, attempt, header, await persistence.stat(sessionId))
+    } catch {
+        // Without proof of ownership the pending marker blocks reuse.
     }
 }
 

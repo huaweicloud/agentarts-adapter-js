@@ -37,7 +37,7 @@ function readMarker(file) {
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const SQLITE_BUSY = 5
-const incomplete = () => fail('incomplete', 'session bootstrap requires recovery')
+const incomplete = () => fail('incomplete', 'session bootstrap requires recovery; delete that session to release the id')
 
 /** State follows the store, independently of the lifetime of the child mailbox. */
 export class BootstrapState {
