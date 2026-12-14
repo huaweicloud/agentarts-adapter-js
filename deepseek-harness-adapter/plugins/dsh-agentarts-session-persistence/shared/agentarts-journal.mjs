@@ -57,7 +57,7 @@ export class SessionJournal {
     const queue = new AppendQueue(this, id, head);
     try {
       // The pending-seed marker survives ambiguous network failures during creation.
-      for (const batch of batches) await queue.append(batch);
+      if (batches.length) await queue.appendAll(batches, queue.next);
       head.next_seq = queue.next;
       head.revision = String(queue.next);
       if (!head.meta?.harness) Object.assign(head, await this.head(id));
@@ -277,6 +277,22 @@ class AppendQueue {
       const start = expected ?? this.next ?? (await this.#journal.head(this.id)).next_seq;
       const receipt = await this.#journal.appendMessages(this.id, captured, start, batchId);
       this.next = Math.max(this.next, receipt.events.at(-1).seq + 1);
+      return receipt;
+    }, signal);
+  }
+  // One queue entry for a batch-split write: enqueuing the batches one at a time
+  // would let flush() wait for a tail that does not contain the later batches yet,
+  // so a partially written seed could be reported as durable.
+  appendAll(batches, start, signal) {
+    const captured = JSON.parse(JSON.stringify(batches));
+    return this.enqueue(async () => {
+      let offset = start;
+      let receipt;
+      for (const batch of captured) {
+        receipt = await this.#journal.appendMessages(this.id, batch, offset, randomUUID());
+        offset = receipt.events.at(-1).seq + 1;
+      }
+      this.next = Math.max(this.next, offset);
       return receipt;
     }, signal);
   }

@@ -142,6 +142,7 @@ class DshSessionHandle {
     this.writer = writer;
     this.deferredSeed = deferredSeed;
     this.closed = false;
+    this.discarding = undefined;
     this.lastCount = head.next_seq;
   }
   check(operation, write = false) {
@@ -168,22 +169,27 @@ class DshSessionHandle {
     const batch = validateStoredEvents(this.header, [...materializeAppendBatch(events)]);
     if (!batch.length) return;
     assertContiguous(this.id, batch, batch[0].seq);
-    try {
-      if (this.deferredSeed) {
-        const marker = batch[this.inheritedEventCount];
-        if (batch[0].seq !== 0 || marker?.type !== 'session/end-seed' || marker.data.inherited !== true) {
-          throw new Error('Missing initial inherited Session history');
-        }
-        const segments = [...this.journal.batches(records(batch))];
-        let offset = 0;
-        for (const segment of segments) {
-          await this.writer.append(segment, offset, undefined, offset === 0 ? options.signal : undefined);
-          offset += segment.length;
-        }
-        this.deferredSeed = false;
-      } else await this.writer.append(records(batch), batch[0].seq, undefined, options.signal);
+    if (!this.deferredSeed) {
+      try { await this.writer.append(records(batch), batch[0].seq, undefined, options.signal); }
+      catch (error) { throw persistenceError(this.id, error); }
+      return;
     }
-    catch (error) { throw persistenceError(this.id, error); }
+    const marker = batch[this.inheritedEventCount];
+    if (batch[0].seq !== 0 || marker?.type !== 'session/end-seed' || marker.data.inherited !== true) {
+      throw new Error('Missing initial inherited Session history');
+    }
+    try {
+      // The whole inherited history is one durable operation, so a flush taken
+      // mid-seed waits for every batch instead of the first one that landed.
+      await this.writer.appendAll([...this.journal.batches(records(batch))], batch[0].seq, options.signal);
+    } catch (error) {
+      // A seed that stops part-way can never satisfy initial_event_count: the
+      // Session would stay pending forever, invisible to readers and blocking
+      // its own id. Drop this handle's own Session so the id can be created again.
+      await this.discard();
+      throw persistenceError(this.id, error);
+    }
+    this.deferredSeed = false;
   }
   async flush(options = {}) {
     this.check('flush', true);
@@ -191,6 +197,21 @@ class DshSessionHandle {
     try { await this.writer.flush(); } catch (error) { throw persistenceError(this.id, error); }
   }
   waitForDurability() { return this.closing ?? this.flush(); }
+
+  // Remove a Session this handle opened for writing whose seed never committed.
+  // The handle keeps its ownership until the append queue drains and the Session
+  // is gone, so a retry of the same id cannot race the cleanup.
+  async discard() {
+    if (!this.writer) return;
+    if (this.discarding) return this.discarding;
+    this.discarding = (async () => {
+      this.closed = true;
+      try { await this.writer?.close(); } catch {}
+      await this.journal.delete(this.id).catch(() => {});
+      this.release(this);
+    })();
+    return this.discarding;
+  }
 
   async close() {
     if (this.closing) return this.closing;
