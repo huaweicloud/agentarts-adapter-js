@@ -225,6 +225,33 @@ describe('session resume', () => {
         }
     })
 
+    it('materializes the caller-assigned id before resuming it', async () => {
+        const runtime = new AcpRuntime(config())
+        const created = vi.spyOn(AcpClient.prototype, 'newSession')
+        const resumed = vi.spyOn(AcpClient.prototype, 'resumeSession')
+        const store = {
+            get: vi.fn(async () => undefined),
+            bind: vi.fn(async () => {}),
+        }
+        try {
+            const turn = await runtime.runTurn({
+                sessionId: 'managed-key',
+                acpSessionId: 'upstream-session',
+                prompt: 'hi',
+            }, undefined, { sessionStore: store })
+            expect(await turn.result).toMatchObject({ ok: true, acpSessionId: 'upstream-session' })
+            expect(created).not.toHaveBeenCalled()
+            expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'upstream-session' }))
+            expect(store.bind).toHaveBeenCalledWith('managed-key', expect.objectContaining({
+                acpSessionId: 'upstream-session',
+            }))
+        } finally {
+            created.mockRestore()
+            resumed.mockRestore()
+            await runtime.dispose()
+        }
+    })
+
     it('maps the DSH resume failures onto the runtime error contract', async () => {
         const runtime = new AcpRuntime(config())
         try {

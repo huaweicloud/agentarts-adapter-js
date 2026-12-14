@@ -234,7 +234,8 @@ sequenceDiagram
 | `queues` | 调用方 `sessionId` | 等待者 `Set`（FIFO） | 同会话串行闸门（不同会话并行） |
 
 - **串行与配额**：`acquire()` 用「每会话等待者队列 + 移交令牌」保证同 `sessionId` 同时只有一个回合；排队超过 `queueTimeoutMs`（默认 60s）→ 503 `queue_timeout`，等待期间 `signal` abort → 499 `cancelled`；先到先服务，取消者不会插队。
-- **会话复用**：命中 `sessions` 且 `cwd` 一致即复用，事件里 `reused: true`；否则 `session/new`（或 `session/resume`，当请求带 `acpSessionId`）。请求的 MCP server 会与 Gateway 解析结果、部署级 `AGENTRUN_ACP_MCP_SERVERS` 按名字合并。
+- **会话复用**：命中 `sessions` 且 `cwd` 一致即复用，事件里 `reused: true`；否则按调用方是否给出 `acpSessionId` 分流：托管入口将 `x-hw-agentarts-session-id` 原值作为 `acpSessionId`，先经**会话预创建（bootstrap）**物化，再 `session/resume`；未给出 `acpSessionId` 的调用方仍走 `session/new`（得到 DSH 随机 id）。请求的 MCP server 会与 Gateway 解析结果、部署级 `AGENTRUN_ACP_MCP_SERVERS` 按名字合并。
+- **会话预创建（bootstrap）**：`session/new` 由 DSH 内部 `randomUUID()` 生成 id，而 ACP 的 `NewSessionRequest` 没有 id 字段，只有 `session/resume` 接受外部 id。为满足「DSH 会话 id = 上游 id」，`SessionBootstrapClient` 先在子进程私有邮箱目录写 `<uuid>.request`，由 `plugins/dsh-agentarts-session-bootstrap` 在 Host 侧 `sessions.prepare` → `sessionPersistence.create` → `flush` → `close`，物化一个只有 header 的空会话并释放写锁；随后 runtime 才发 `session/resume`。插件回执错误映射为 400/404/409/503，客户端整体超时 5s。空会话落盘必须靠 `flush`：JSONL 后端的 `close()` 对未物化会话直接丢弃。
 - **恢复会话（resume）**：请求带 `acpSessionId` 时走 `session/resume`。ACP 的 `ResumeSessionResponse` **只有 `configOptions`、没有 sessionId**，因此运行时沿用请求里传入的 id（它是 DSH 的持久化主键）。DSH 侧四道前置条件映射为：cwd 与持久化 header 不一致 → 409 `session_cwd_mismatch`；会话不存在或 origin 为 subagent → 404 `session_not_found`；会话仍处于活动状态 → 409 `session_conflict`；成功则继续用 `configOptions` 应用模型配置。`session/new` 若未返回 id，则按上游异常 502 `acp_error` 处理，不会落成 `undefined`。
 - **模型应用**：新建会话后按 `session/new` 返回的 `configOptions` 选中模型。`rc.3` 把 provider+model 编成一个不透明选择值，因此按 `[provider, model]` 路由匹配（provider 缺省依次尝试 `agentarts-model`、`deepseek-official`）；匹配不到直接 502 `model_unavailable`，不会静默跑错模型。`DSH_ACP_REASONING_EFFORT` 直传。
 - **会话退役（quarantine）**：`retireSession()` 先把入口标记 `quarantined` 再 `session/close`，成功后删除本地映射；关闭失败则保持隔离，后续 `runTurn` 直接 503 `session_unavailable`，避免复用状态可疑的会话。回合超时也会走退役。
@@ -412,7 +413,7 @@ export type * from './types.js'
 | 方向 | 方法 | 用途 |
 | --- | --- | --- |
 | client → agent | `initialize` | `protocolVersion: 1`，声明无 fs/terminal 能力 |
-| client → agent | `session/new` / `session/resume` | 建/恢复会话，带 `cwd` + `mcpServers`；`resume` 的响应仅含 `configOptions`（id 沿用请求值），并要求 cwd 与持久化会话一致、会话未激活 |
+| client → agent | `session/new` / `session/resume` | 建/恢复会话，带 `cwd` + `mcpServers`；`resume` 的响应仅含 `configOptions`（id 沿用请求值），并要求 id 已物化、cwd 与持久化会话一致、会话未激活；托管入口在 `resume` 前先经 bootstrap 邮箱物化上游 id |
 | client → agent | `session/list` | 管理动作 `list` |
 | client → agent | `session/set_config_option` | model / reasoning_effort / 任意 configId |
 | client → agent | `session/prompt` | 回合主体，`prompt:[{type:'text'}]`，无请求超时 |

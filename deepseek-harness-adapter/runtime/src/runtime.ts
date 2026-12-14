@@ -14,6 +14,7 @@ import {
 } from './gateway.js'
 import { InteractivePermissions, PermissionBroker, permissionOutcome, type PermissionOption } from './permission.js'
 import { SystemPromptStore, normalizeSystemPromptMode } from './prompt.js'
+import { SESSION_BOOTSTRAP_PATCH, SessionBootstrapClient } from './session-bootstrap.js'
 import { TURN_CONTROL_PATCH, TurnControlClient } from './turn-control.js'
 import type {
     AcpMcpServer,
@@ -87,6 +88,7 @@ export class AcpRuntime {
     private client: AcpClient | null = null
     private clientPromise: Promise<AcpClient> | null = null
     private controls?: TurnControlClient
+    private bootstrap?: SessionBootstrapClient
     private readonly sessions = new Map<string, SessionEntry>()
     private readonly byAcp = new Map<string, SessionEntry>()
     private readonly queues = new Map<string, Set<() => void>>()
@@ -276,7 +278,11 @@ export class AcpRuntime {
         const client = this.client
         this.client = null
         this.clientPromise = null
+        // Stop the child (and its mailbox poller) before removing its mailbox.
         if (client !== null) await client.dispose()
+        const bootstrap = this.bootstrap
+        this.bootstrap = undefined
+        await bootstrap?.dispose()
         this.promptStore.dispose()
         rmSync(this.runnerDir, { recursive: true, force: true })
     }
@@ -328,13 +334,20 @@ export class AcpRuntime {
         const controls = this.enableTurnControl
             ? new TurnControlClient(this.runnerDir, this.config.acpEnv.AGENTRUN_DIR ?? '.') : undefined
         this.controls = controls
+        const bootstrap = new SessionBootstrapClient(this.runnerDir)
+        this.bootstrap = bootstrap
         const client = new AcpClient({
             command: this.config.acpCommand,
-            args: controls ? [...this.config.acpArgs, '--patch', TURN_CONTROL_PATCH] : this.config.acpArgs,
+            args: [
+                ...this.config.acpArgs,
+                ...(controls ? ['--patch', TURN_CONTROL_PATCH] : []),
+                '--patch', SESSION_BOOTSTRAP_PATCH,
+            ],
             cwd: this.runnerDir,
             env: {
                 ...this.config.acpEnv,
                 ...controls?.env,
+                ...bootstrap.env,
                 DSH_ACP_TOKEN_STREAM: this.config.tokenStream ? '1' : '0',
                 DSH_SYSTEM_PROMPT_DIR: this.promptStore.dir,
             },
@@ -352,6 +365,10 @@ export class AcpRuntime {
             this.initialized = false
             this.client = null
             this.clientPromise = null
+            if (this.bootstrap === bootstrap) {
+                this.bootstrap = undefined
+                void bootstrap.dispose().catch(() => undefined)
+            }
             this.sessions.clear()
             this.byAcp.clear()
         })
@@ -376,11 +393,6 @@ export class AcpRuntime {
 
     private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
         const store = options?.sessionStore
-        if (store && request.acpSessionId !== undefined) {
-            throw new RuntimeError('ACP session is assigned by the runtime', {
-                code: 'invalid_request', statusCode: 400,
-            })
-        }
         const existing = this.sessions.get(request.sessionId)
         if (existing?.quarantined) throw new RuntimeError('session cleanup required', {
             code: 'session_unavailable', statusCode: 503,
@@ -420,6 +432,18 @@ export class AcpRuntime {
         let acpSessionId: string
         let configOptions: unknown
         if (previousAcpId !== undefined) {
+            // `session/resume` only accepts an id that is durable, matches this cwd,
+            // and is not live in the DSH process. ACP's `session/new` mints its own
+            // id, so an externally assigned id is materialized by the Host plugin
+            // first; without it the resume gate answers 404/409.
+            const bootstrap = this.bootstrap
+            if (bootstrap === undefined) {
+                throw new RuntimeError('session bootstrap is unavailable', {
+                    code: 'session_bootstrap_unavailable', statusCode: 503,
+                })
+            }
+            await bootstrap.ensure(previousAcpId, cwd, signal)
+            if (signal?.aborted) throw cancelledBeforeStart()
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client
