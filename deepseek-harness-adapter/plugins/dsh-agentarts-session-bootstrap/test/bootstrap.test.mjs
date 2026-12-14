@@ -1,3 +1,6 @@
+import { fork } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -384,6 +387,50 @@ describe('bootstrapSession', () => {
         await expect(bootstrapSession({ ...services, state }, request())).rejects.toMatchObject({ code: 'incomplete' })
         expect(state.pending('upstream-1')).toEqual(marker)
         expect(calls).toEqual(['create', 'flush', 'dispose'])
+    })
+
+    it('can resume after upgrading a store with an abandoned exclusive file', async () => {
+        const root = tempDir()
+        const state = new BootstrapState(root)
+        const check = request({ v: 2, mode: 'check', cwd: root })
+        const key = createHash('sha256').update(check.sessionId).digest('hex')
+        writeFileSync(join(root, 'locks', key), JSON.stringify({ pid: 42, attempt: 'old' }))
+        const { services, calls } = setup({ materialized: [{ id: check.sessionId, cwd: root }] })
+        await expect(bootstrapSession({ ...services, state }, check)).resolves.toMatchObject({ reused: true })
+        expect(calls).toEqual([])
+    })
+
+    it.each(['check', 'create'])('releases a killed %s owner without losing pending state', async phase => {
+        const root = tempDir()
+        const state = new BootstrapState(root)
+        const { services, calls } = setup({ materialized: [{ id: 'upstream-1', cwd: root }] })
+        const check = request({ v: 2, mode: 'check', cwd: root })
+        const child = fork(new URL('./lock-holder.mjs', import.meta.url), [root, phase], { execArgv: [] })
+        const exited = once(child, 'exit')
+        const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000)
+        try {
+            const ready = await Promise.race([once(child, 'message'), exited])
+            expect(ready[0]).toBe(phase)
+            await expect(bootstrapSession({ ...services, state }, check)).rejects.toMatchObject({ code: 'conflict' })
+            await expect(state.exclusive('unrelated', async () => true)).resolves.toBe(true)
+        } finally {
+            clearTimeout(timeout)
+            child.kill('SIGKILL')
+            await exited
+        }
+
+        const restarted = { ...services, state: new BootstrapState(root) }
+        if (phase === 'check') {
+            expect(state.pending(check.sessionId)).toBeUndefined()
+            await expect(bootstrapSession(restarted, check)).resolves.toMatchObject({ reused: true })
+        } else {
+            const pending = state.pending(check.sessionId)
+            expect(pending).toBeDefined()
+            await expect(bootstrapSession(restarted, check)).rejects.toMatchObject({ code: 'incomplete' })
+            await expect(bootstrapSession(restarted, request({ cwd: root }))).rejects.toMatchObject({ code: 'incomplete' })
+            expect(state.pending(check.sessionId)).toEqual(pending)
+        }
+        expect(calls).toEqual([])
     })
 
     it('keeps pending across restarts and age without DSH_HOME, even for a pathless store', async () => {

@@ -42,11 +42,17 @@ Only a newly assigned ID may create or recover a session. An explicit
 ID. A v1 host rejects that request before any creation. Missing archives return
 404. An unfinished archive returns 503 (`session_bootstrap_incomplete`).
 
-The host claims the ID with an exclusive file in `locks/` before its first
-storage lookup. A competing request receives 409. The host writes
-`pending/<sha256(sessionId)>.json` before creation. It removes the record only
-after a successful create, flush, disposal, header check and final cancellation
-check, or after confirming that recovery is safe. Pending records have no TTL.
+Before the first storage lookup the host takes a per-ID write lock using
+Node's built-in `node:sqlite` and `BEGIN IMMEDIATE`. A competing request for
+the same ID receives 409. Closing the connection or terminating the process
+releases the lock. The file `locks/<sha256(sessionId)>.sqlite` stays in place
+for reuse and contains no session data. All hosts sharing a store must use
+a filesystem that supports SQLite file locking across those hosts.
+
+Before creation the host writes `pending/<sha256(sessionId)>.json`. It removes
+the record after successful creation, flush, disposal, header verification and
+a final cancellation check, or after confirming that recovery is safe. Pending
+records survive process exit and have no TTL.
 
 For JSONL, state lives in `<session root>/.agentarts-session-bootstrap/`.
 If startup fails after the factory identifies the session, the host records
@@ -64,9 +70,13 @@ pending record and returns 503 until the backend confirms the archive is gone.
 
 ## Operator recovery
 
-Stop writers for the ID before intervening. A process killed during a request
-may leave a lock. Verify the owner is gone on every host before removing that
-lock. Keep the pending record. If a log has changed, ownership is unclear, or
+When upgrading from the exclusive-file implementation, stop all old hosts
+sharing the store before starting the new version. Old extensionless lock
+files are ignored. Never unlink SQLite lock files while hosts are running.
+A crashed check-only request needs no manual unlock.
+
+Stop writers for the ID before intervening. Keep the pending record.
+If a log has changed, ownership is unclear, or
 an older unscoped marker exists in `DSH_HOME/agentarts-session-bootstrap/pending/`,
 back up and reconcile the archive with the original attempt first. Only clear
 a pending record after verifying the session completed or its incomplete data

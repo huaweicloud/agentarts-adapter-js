@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 export class BootstrapFailure extends Error {
     constructor(code, message) {
@@ -35,6 +36,7 @@ function readMarker(file) {
 }
 
 const hash = value => createHash('sha256').update(value).digest('hex')
+const SQLITE_BUSY = 5
 const incomplete = () => fail('incomplete', 'session bootstrap requires recovery')
 
 /** State follows the store, independently of the lifetime of the child mailbox. */
@@ -77,18 +79,21 @@ export class BootstrapState {
 
     /** Claim before the first stat, including for check-only requests and retries. */
     async exclusive(id, run) {
-        const lock = join(this.directory, 'locks', hash(id))
-        const attempt = randomUUID()
+        // Use only SQLite's OS-backed writer lock. No session data is stored
+        // here. Keep the file in place so all contenders lock the same inode.
+        const lock = new DatabaseSync(join(this.directory, 'locks', hash(id) + '.sqlite'), { timeout: 0 })
         try {
-            writeFileSync(lock, JSON.stringify({ attempt, pid: process.pid }), { flag: 'wx', mode: 0o600 })
-        } catch (error) {
-            if (error?.code === 'EEXIST') throw fail('conflict', 'session bootstrap is busy')
-            throw error
-        }
-        try {
-            return await run(attempt)
+            try {
+                lock.exec('BEGIN IMMEDIATE')
+            } catch (error) {
+                if (error.errcode === SQLITE_BUSY) throw fail('conflict', 'session bootstrap is busy')
+                throw error
+            }
+            return await run(randomUUID())
         } finally {
-            if (readMarker(lock)?.attempt === attempt) rmSync(lock)
+            // Closing rolls back the empty transaction. If the host dies, the
+            // OS releases the lock and the next host still checks pending.
+            lock.close()
         }
     }
 
