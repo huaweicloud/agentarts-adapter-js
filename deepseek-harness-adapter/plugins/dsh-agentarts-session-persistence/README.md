@@ -45,7 +45,7 @@ IAM 模式只从 [AgentArts 运行时 metadata 服务](https://support.huaweiclo
 
 在 IAM 中创建自定义身份策略，将策略附加到 AgentArts 运行时选用的**用户运行时委托**。把策略的 `Resource` 限定为目标记忆库的 URN `agentarts:<region>:<account-id>:memorySpace:<space_id>`。[运行时委托](https://support.huaweicloud.com/highcode-agentarts/agentarts_10_226.html) · [记忆库身份策略参考](https://support.huaweicloud.com/api-agentarts/Permission5_0.html) · [创建自定义身份策略](https://support.huaweicloud.com/usermanual-iam5/iam_01_0917.html)
 
-下表列出插件使用的数据面授权项。按需单独授予删除会话权限。[添加消息](https://support.huaweicloud.com/api-agentarts/AddCoreSpaceMessages.html) · [查询消息列表](https://support.huaweicloud.com/api-agentarts/ListCoreSpaceMessages.html) · [查询消息详情](https://support.huaweicloud.com/api-agentarts/ShowCoreSpaceMessage.html) · [删除会话](https://support.huaweicloud.com/api-agentarts/DeleteCoreSpaceSession.html)
+下表列出插件使用的数据面授权项。插件只在首次 seed 未能提交时删除本次自建的半成品会话（否则该会话一直处于未初始化状态，`stat`/`list` 查不到却会永久占用 ID），因此 `deleteCoreSpaceSession` 是清理路径所需的权限：未授予时插件保留原始写入错误并显式报告清理失败，该 ID 需人工删除后释放。删除对暂时性错误（429/5xx）做有限重试。[添加消息](https://support.huaweicloud.com/api-agentarts/AddCoreSpaceMessages.html) · [查询消息列表](https://support.huaweicloud.com/api-agentarts/ListCoreSpaceMessages.html) · [查询消息详情](https://support.huaweicloud.com/api-agentarts/ShowCoreSpaceMessage.html) · [删除会话](https://support.huaweicloud.com/api-agentarts/DeleteCoreSpaceSession.html)
 
 | 操作 | IAM `Action` |
 | --- | --- |
