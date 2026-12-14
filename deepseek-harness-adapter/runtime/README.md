@@ -32,6 +32,16 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
   materializes: a missing archive stays 404 so callers can tell history was
   lost. An assigned id that conflicts with the live entry or the stored binding
   is rejected with 409.
+- A live entry remembers the upstream id it was opened with, including its
+  absence, so a different or dropped header cannot reuse it. A pre-upgrade
+  binding keeps its random DSH id across turns (only an explicit `acpSessionId`
+  is compared with the actual DSH id).
+- An unfinished bootstrap keeps a pending record under
+  `DSH_HOME/agentarts-session-bootstrap`; the next request for that id moves the
+  incomplete archive into `quarantine` and creates a fresh session instead of
+  resuming a half-initialized one. `flush`/`dispose` failures and non-conflict
+  create errors stay 503, and only persistence-layer `SessionAlreadyExists`/
+  `AlreadyOwned` errors are treated as a concurrent-create race.
 - Managed deployment metadata (`agent_metadata`): persona, model name/endpoint/key
   and gateway endpoint; an env var always wins over the metadata.
 - Skills and session-store mounts: `skills-dir.patch.yml` and

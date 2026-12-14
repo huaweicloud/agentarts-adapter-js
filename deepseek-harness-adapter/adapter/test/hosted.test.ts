@@ -217,8 +217,8 @@ it('rejects the same payload session replayed with a different header id', async
         service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0 })
         await once(service.main, 'listening')
         const port = (service.main.address() as { port: number }).port
-        const connect = (header: string) => new WebSocketClient(`ws://127.0.0.1:${port}/ws`, {
-            headers: { 'x-hw-agentarts-session-id': header },
+        const connect = (header?: string) => new WebSocketClient(`ws://127.0.0.1:${port}/ws`, {
+            ...(header === undefined ? {} : { headers: { 'x-hw-agentarts-session-id': header } }),
         })
         const round = async (socket: WebSocketClient) => {
             socket.send(JSON.stringify({ sessionId: 'body-session', prompt: 'hello' }))
@@ -239,6 +239,12 @@ it('rejects the same payload session replayed with a different header id', async
         await once(second, 'open')
         expect(await round(second)).toMatchObject({ type: 'error', code: 'session_conflict' })
         second.close()
+
+        // Dropping the header is the same conflict: the entry was opened with one.
+        const third = connect()
+        await once(third, 'open')
+        expect(await round(third)).toMatchObject({ type: 'error', code: 'session_conflict' })
+        third.close()
     } finally {
         await service?.stop()
         await rm(dir, { recursive: true, force: true })

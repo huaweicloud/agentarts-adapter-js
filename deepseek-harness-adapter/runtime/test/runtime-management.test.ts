@@ -283,7 +283,19 @@ describe('session resume', () => {
         }
     })
 
-    it('keeps the original id for a pre-upgrade persisted binding', async () => {
+    it('rejects reuse when a first header id disappears from the next request', async () => {
+        const runtime = new AcpRuntime(config())
+        try {
+            const first = await runtime.runTurn({ sessionId: 'same-key', assignedSessionId: 'header-a', prompt: 'hi' })
+            await first.result
+            await expect(runtime.runTurn({ sessionId: 'same-key', prompt: 'hi' }))
+                .rejects.toMatchObject({ code: 'session_conflict', statusCode: 409 })
+        } finally {
+            await runtime.dispose()
+        }
+    })
+
+    it('keeps the original id for a pre-upgrade persisted binding across turns', async () => {
         const settings = config()
         const runtime = new AcpRuntime(settings)
         const ensured = vi.spyOn(SessionBootstrapClient.prototype, 'ensure')
@@ -293,15 +305,22 @@ describe('session resume', () => {
             bind: vi.fn(async () => {}),
         }
         try {
-            const turn = await runtime.runTurn({
+            const request = {
                 sessionId: 'managed-key',
                 assignedSessionId: 'header-id',
                 prompt: 'hi',
-            }, undefined, { sessionStore: store })
+            }
+            const turn = await runtime.runTurn(request, undefined, { sessionStore: store })
             // A binding created before the header-id change keeps its random DSH id.
             expect(await turn.result).toMatchObject({ ok: true, acpSessionId: 'legacy-id' })
             expect(ensured).not.toHaveBeenCalled()
             expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'legacy-id' }))
+
+            // The live entry retains the upstream header id, so the second turn is reused
+            // instead of being rejected for differing from the legacy DSH id.
+            const next = await runtime.runTurn({ ...request, prompt: 'again' }, undefined, { sessionStore: store })
+            expect(await next.result).toMatchObject({ ok: true, acpSessionId: 'legacy-id' })
+            expect(resumed).toHaveBeenCalledTimes(1)
         } finally {
             ensured.mockRestore()
             resumed.mockRestore()

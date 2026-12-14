@@ -411,17 +411,19 @@ export class AcpRuntime {
                 throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
             }
         }
-        // A live entry owns its DSH id: another request must not silently reuse it
-        // under a different assigned id. A persisted binding, by contrast, keeps
-        // its original id (pre-upgrade bound sessions resume as-is).
+        // A live entry owns its upstream id: another request must not silently
+        // reuse it under a different (or omitted) assigned id. The actual DSH id
+        // is compared only for an explicit resume, because a pre-upgrade binding
+        // legitimately uses a random DSH id for the same upstream session.
         if (existing !== undefined) {
-            if (request.acpSessionId !== undefined && request.acpSessionId !== existing.acpSessionId) {
-                throw new RuntimeError('session binding differs from the requested DSH session', {
-                    code: 'session_conflict', statusCode: 409,
-                })
-            }
-            if (request.assignedSessionId !== undefined && request.assignedSessionId !== existing.acpSessionId) {
-                throw new RuntimeError('session binding differs from the assigned DSH session', {
+            if (request.acpSessionId !== undefined) {
+                if (request.acpSessionId !== existing.acpSessionId) {
+                    throw new RuntimeError('session binding differs from the requested DSH session', {
+                        code: 'session_conflict', statusCode: 409,
+                    })
+                }
+            } else if (request.assignedSessionId !== existing.assignedSessionId) {
+                throw new RuntimeError('session binding differs from the assigned session', {
                     code: 'session_conflict', statusCode: 409,
                 })
             }
@@ -503,6 +505,7 @@ export class AcpRuntime {
         const entry: SessionEntry = {
             key: request.sessionId,
             acpSessionId,
+            ...(request.assignedSessionId === undefined ? {} : { assignedSessionId: request.assignedSessionId }),
             cwd,
             mcpServers,
             createdAt: Date.now(),

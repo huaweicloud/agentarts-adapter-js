@@ -32,14 +32,35 @@ and passes `cordis.patch.yml` through `dsh acp --patch`.
 | `<uuid>.response` | plugin → Adapter | `{ "ok": true, "sessionId", "cwd", "reused": boolean }` or `{ "ok": false, "code", "message" }` |
 
 `code` values: `invalid_request`, `not_resumable`, `cwd_mismatch`, `conflict`,
-`store_unavailable`. Requests and responses are published through a temporary
-file plus rename; stale entries are removed after five minutes.
+`store_unavailable`, `incomplete`. Requests and responses are published through
+a temporary file plus rename; stale entries are removed after five minutes.
+
+## Preparation state
+
+A `stat` hit only proves that some archive exists, not that this bootstrap
+finished. Before creating, the plugin writes a pending record under
+`DSH_HOME/agentarts-session-bootstrap/pending/` (keyed by the hashed session id).
+Only after `create` + `flush` + `dispose` all succeed is it atomically renamed to
+`completed/`.
+
+If an attempt fails or is cancelled, the pending record stays. The next request
+for the same id does not resume that archive: the plugin moves the session
+directory left by the unfinished attempt into `quarantine/` (preserved, never
+deleted) and creates a fresh session there. If the directory cannot be moved,
+the request fails with `incomplete` instead of resuming a half-initialized
+session.
+
+Only the persistence layer's explicit `SessionAlreadyExistsError` /
+`SessionAlreadyOwnedError` are treated as a concurrent-create race. Arbitrary
+errors — including startup listeners that flush and then throw — remain storage
+failures.
 
 ## Configuration
 
 | Environment | Meaning |
 | --- | --- |
 | `DSH_AGENTARTS_BOOTSTRAP_DIR` | mailbox directory; without it the plugin is inert |
+| `DSH_HOME` | hosts the preparation-state directory; the mailbox is used when unset |
 
 No other configuration exists: the Adapter always assigns the
 `x-hw-agentarts-session-id` value as the DSH session id.

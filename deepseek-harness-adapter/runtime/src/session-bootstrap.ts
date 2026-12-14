@@ -33,6 +33,7 @@ const FAILURES: Record<string, { message: string; code: string; statusCode: numb
     conflict: { message: 'session is already active', code: 'session_conflict', statusCode: 409 },
     invalid_request: { message: 'invalid session bootstrap request', code: 'invalid_request', statusCode: 400 },
     store_unavailable: { message: 'session storage unavailable', code: 'session_bootstrap_unavailable', statusCode: 503 },
+    incomplete: { message: 'session bootstrap did not complete', code: 'session_bootstrap_incomplete', statusCode: 503 },
 }
 
 function cancelled(): RuntimeError {

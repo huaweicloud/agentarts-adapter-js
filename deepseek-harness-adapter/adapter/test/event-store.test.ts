@@ -2,12 +2,41 @@ import { afterEach, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileProtocolStorage } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { FileProtocolStorage, protocolFingerprint } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { EventStoreRunner } from '../src/event-store.js'
 import type { HarnessRunner, HarnessResult } from '../src/runner.js'
 
 const dirs: string[] = []
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })
+
+it('replays a headerless event written with the previous two-element fingerprint', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'agentarts-event-'))
+    dirs.push(dir)
+    const storage = new FileProtocolStorage(dir)
+    const request = { sessionId: 's', eventId: 'legacy', prompt: 'hello' }
+    const options = { ...request.options }
+    for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
+    const saved: HarnessResult = { ok: true, sessionId: 's', output: 'legacy replay', stopReason: 'end_turn', error: null }
+    // The previous release stored [prompt, options] without a third element.
+    await storage.update(
+        protocolFingerprint(['invocations', 's']),
+        protocolFingerprint('legacy'),
+        () => ({
+            owner: 'previous-release',
+            fingerprint: protocolFingerprint(['hello', options]),
+            attempt: 1,
+            result: saved,
+        }),
+    )
+    let calls = 0
+    const inner: HarnessRunner = {
+        ready: true, async start() {}, async dispose() {},
+        async runTurn() { calls++; throw new Error('the previous result must be replayed') },
+    }
+    const replay = await new EventStoreRunner(inner, storage).runTurn(request)
+    expect(await replay.result).toEqual(saved)
+    expect(calls).toBe(0)
+})
 
 it('claims concurrent retries once and restores the result from disk after reopening', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agentarts-event-'))

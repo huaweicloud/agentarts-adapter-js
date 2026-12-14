@@ -110,6 +110,13 @@ export interface SessionEntry {
     key: string
     /** DSH session id; used for ACP calls, event routing and prompt-file naming. */
     acpSessionId: string
+    /**
+     * Upstream id assigned by the transport when this entry was first opened.
+     * Kept separately from {@link acpSessionId}: a pre-upgrade binding may use a
+     * random DSH id for the same upstream session. Reuse compares this value,
+     * including an assigned id appearing or disappearing.
+     */
+    assignedSessionId?: string
     cwd: string
     mcpServers: AcpMcpServer[]
     createdAt: number

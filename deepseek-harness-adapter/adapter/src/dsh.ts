@@ -60,8 +60,10 @@ export class DshRunner implements HarnessRunner {
         let input
         try {
             const merged: Record<string, unknown> = { ...request.options, ...request }
-            // The upgrade/HTTP header owns the DSH id even when the payload carries one.
-            if (request.assignedSessionId !== undefined) merged.assignedSessionId = request.assignedSessionId
+            // The transport header is the only source of the assigned DSH id: a payload
+            // field must never assign one when the header is absent.
+            if (request.assignedSessionId === undefined) delete merged.assignedSessionId
+            else merged.assignedSessionId = request.assignedSessionId
             input = normalizePayload(merged)
         } catch (cause) {
             throw new RuntimeError(cause instanceof Error ? cause.message : 'Invalid turn request',

@@ -233,6 +233,30 @@ describe('DshRunner', () => {
         })
     }
 
+    it('keeps a payload-assigned session id out of the runtime when the header is absent', async () => {
+        const dsh = new DshRunner(config())
+        const runTurn = vi.spyOn(dsh.runtime, 'runTurn').mockResolvedValue({
+            events: (async function* () {})(),
+            result: Promise.resolve(result({ output: 'ok' })),
+            cancel: () => undefined,
+        } as never)
+        try {
+            await dsh.runTurn({ sessionId: 's', prompt: 'hi', options: { assignedSessionId: 'body-only' } })
+            await dsh.runTurn({
+                sessionId: 's',
+                prompt: 'hi',
+                assignedSessionId: 'header-id',
+                options: { assignedSessionId: 'body-only' },
+            })
+            const inputs = runTurn.mock.calls.map(([input]) => input as Record<string, unknown>)
+            expect(inputs[0]?.assignedSessionId).toBeUndefined()
+            expect(inputs[1]?.assignedSessionId).toBe('header-id')
+        } finally {
+            runTurn.mockRestore()
+            await dsh.dispose()
+        }
+    })
+
     it('projects runtime events and rejects invalid payloads', async () => {
         const dsh = new DshRunner(config())
         const start = vi.spyOn(dsh.runtime, 'start').mockResolvedValue()

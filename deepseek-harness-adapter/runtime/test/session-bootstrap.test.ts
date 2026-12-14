@@ -75,6 +75,7 @@ describe('session bootstrap client', () => {
         ['conflict', 'session_conflict', 409],
         ['invalid_request', 'invalid_request', 400],
         ['store_unavailable', 'session_bootstrap_unavailable', 503],
+        ['incomplete', 'session_bootstrap_incomplete', 503],
     ])('maps plugin failure %s onto the runtime contract', async (code, expected, status) => {
         const { client: created, mailbox } = client()
         const stop = plugin(mailbox, (request) => ({

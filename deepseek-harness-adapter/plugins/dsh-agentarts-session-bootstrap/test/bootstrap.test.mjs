@@ -1,6 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { bootstrapSession } from '../index.mjs'
+import { BootstrapState, bootstrapSession } from '../index.mjs'
+
+const dirs = []
+afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDir() {
+    const dir = mkdtempSync(join(tmpdir(), 'bootstrap-state-'))
+    dirs.push(dir)
+    return dir
+}
 
 /** In-memory stand-in for the Agent registry, SessionStore, and persistence seam. */
 function setup({ materialized = [], live = [], flush = 'ok', disposeFails = false, createError } = {}) {
@@ -118,13 +132,27 @@ describe('bootstrapSession', () => {
                 get: () => undefined,
                 create: async () => {
                     visible = true
-                    throw Object.assign(new Error('session is already active'), { name: 'AgentAlreadyRegistered' })
+                    throw Object.assign(new Error('session is already owned'), { name: 'SessionAlreadyOwnedError' })
                 },
             },
             sessions: { get: () => undefined },
             persistence: { stat: async () => visible ? { header } : undefined },
         }
         await expect(bootstrapSession(services, request())).resolves.toMatchObject({ reused: true })
+    })
+
+    it('does not treat a startup listener failure as a create race', async () => {
+        const header = { id: 'upstream-1', cwd: '/workspace' }
+        let seen = 0
+        const services = {
+            agents: {
+                get: () => undefined,
+                create: async () => { throw new Error('plugin already registered') },
+            },
+            sessions: { get: () => undefined },
+            persistence: { stat: async () => (++seen > 1 ? { header } : undefined) },
+        }
+        await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'store_unavailable' })
     })
 
     it('reports storage failure when the create race leaves nothing observable', async () => {
@@ -177,8 +205,82 @@ describe('bootstrapSession', () => {
         await expect(bootstrapSession(services, request())).rejects.toMatchObject({ code: 'cwd_mismatch' })
     })
 
+    it('quarantines an unfinished bootstrap archive before retrying', async () => {
+        const root = tempDir()
+        const state = new BootstrapState(join(root, 'state'))
+        const firstCwd = join(root, 'first')
+        const secondCwd = join(root, 'second')
+        const firstLog = join(root, 'sessions', 'first', 'upstream-1', 'session.v4.jsonl.zstd')
+        const archives = new Map()
+        let flushes = 0
+        const services = {
+            agents: {
+                get: () => undefined,
+                async create({ sessionId, meta }) {
+                    const session = {
+                        header: { version: 4, id: sessionId, createdAt: 1, cwd: meta.cwd, isSeeded: false },
+                    }
+                    return { agent: { session }, async dispose() {} }
+                },
+            },
+            sessions: {
+                get: () => undefined,
+                async flush(session) {
+                    flushes += 1
+                    const id = session.header.id
+                    if (flushes === 1) {
+                        // A startup listener appended/flushed, then failed: the archive
+                        // exists but this bootstrap never completed.
+                        mkdirSync(join(root, 'sessions', 'first', id), { recursive: true })
+                        writeFileSync(firstLog, 'partial')
+                        archives.set(id, {
+                            header: session.header,
+                            location: { kind: 'jsonl', path: firstLog },
+                        })
+                        throw new Error('startup listener failed')
+                    }
+                    const log = join(root, 'sessions', 'second', id, 'session.v4.jsonl.zstd')
+                    mkdirSync(join(root, 'sessions', 'second', id), { recursive: true })
+                    writeFileSync(log, 'complete')
+                    archives.set(id, {
+                        header: session.header,
+                        location: { kind: 'jsonl', path: log },
+                    })
+                    return true
+                },
+            },
+            persistence: {
+                async stat(id) {
+                    const entry = archives.get(id)
+                    if (entry === undefined) return undefined
+                    if (!existsSync(entry.location.path)) {
+                        archives.delete(id)
+                        return undefined
+                    }
+                    return entry
+                },
+            },
+            state,
+        }
+
+        await expect(bootstrapSession(services, request({ cwd: firstCwd })))
+            .rejects.toMatchObject({ code: 'store_unavailable' })
+        expect(state.pending('upstream-1')).toBeDefined()
+        expect(existsSync(firstLog)).toBe(true)
+
+        // The retry must not resume the unfinished archive; it is moved aside and recreated.
+        await expect(bootstrapSession(services, request({ cwd: secondCwd }))).resolves
+            .toMatchObject({ ok: true, cwd: secondCwd, reused: false })
+        expect(existsSync(firstLog)).toBe(false)
+        expect(readdirSync(join(root, 'state', 'quarantine'))).toHaveLength(1)
+        expect(state.completed('upstream-1')).toBeDefined()
+        expect(state.pending('upstream-1')).toBeUndefined()
+        expect(flushes).toBe(2)
+    })
+
     it('stops a withdrawn request before it materializes and allows a retry', async () => {
         const stored = new Map()
+        const state = new BootstrapState(join(tempDir(), 'state'))
         const controller = new AbortController()
         let calls = 0
         const services = {
@@ -212,15 +314,20 @@ describe('bootstrapSession', () => {
                     return header === undefined ? undefined : { header }
                 },
             },
+            state,
         }
         const first = bootstrapSession(services, request({ cwd: '/first' }), controller.signal)
         await new Promise(done => setTimeout(done, 10))
         controller.abort()
         await expect(first).rejects.toMatchObject({ code: 'cancelled' })
         expect(stored.size).toBe(0)
+        // The withdrawn attempt left a pending record; the retry clears it and proceeds.
+        expect(state.pending('upstream-1')).toBeDefined()
         // A later run for the same id with another cwd must not collide with an aborted creation.
         await expect(bootstrapSession(services, request({ cwd: '/second' }))).resolves
             .toMatchObject({ ok: true, cwd: '/second', reused: false })
+        expect(state.pending('upstream-1')).toBeUndefined()
+        expect(state.completed('upstream-1')).toBeDefined()
     })
 
     it.each([

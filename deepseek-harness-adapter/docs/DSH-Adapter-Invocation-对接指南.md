@@ -15,7 +15,9 @@
 
 本地直连使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer。经网关调用时，按网关的入站认证配置构造请求。只接收网关已鉴权请求的单一身份部署可按 [协议鉴权模式](../adapter/README.md#协议鉴权模式) 配置 `trusted_gateway`。
 
-新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。新建会话使用该值作为 DSH 会话 id（首次使用时会由会话预创建插件物化）；升级前已经绑定的既有会话续聊时仍沿用原来的 DSH id。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
+新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。新建会话使用该值作为 DSH 会话 id（首次使用时会由会话预创建插件物化）；升级前已经绑定的既有会话续聊时仍沿用原来的 DSH id。同一个适配层会话键不能中途更换或去掉该请求头，否则返回 409。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
+
+若首轮预创建失败或取消，用同一个 ID 重试时插件会先把未完成的存档移入 quarantine 再重建，不会直接恢复半初始化的会话。
 
 核验会话是否持久化时，请先关闭/释放该会话，再按相同 `project_dir` 调用 `session/list`：DSH 会过滤掉仍处于活动状态的会话，首轮刚结束时列表里看不到它是正常现象。
 
