@@ -117,7 +117,7 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     if (checkOnly) {
         // An explicit id or an old binding can neither create nor repair an archive.
         if (stored === undefined) throw fail('not_resumable', 'session does not exist')
-        if (pending) throw fail('incomplete', 'session bootstrap did not complete; delete that session to release the id')
+        if (pending) throw fail('incomplete', 'the preparation never completed; delete that session to release the id')
         return reused
     }
     if (pending) {

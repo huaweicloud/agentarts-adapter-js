@@ -180,7 +180,12 @@ export class SessionBootstrapClient {
                     code: 'session_bootstrap_failed', statusCode: 502,
                 })
             }
-            throw new RuntimeError(failure.message, { code: failure.code, statusCode: failure.statusCode })
+            // An unfinished preparation needs its reason: the id stays occupied
+            // until that session is removed, and the operator has to know why.
+            const message = failure.code === 'session_bootstrap_incomplete'
+                ? `${failure.message}: ${detail}`
+                : failure.message
+            throw new RuntimeError(message, { code: failure.code, statusCode: failure.statusCode })
         }
         if (result.sessionId !== sessionId) {
             throw unavailable('session bootstrap answered another session id')

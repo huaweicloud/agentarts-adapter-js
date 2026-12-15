@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -37,7 +37,7 @@ function readMarker(file) {
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const SQLITE_BUSY = 5
-const incomplete = () => fail('incomplete', 'session bootstrap requires recovery; delete that session to release the id')
+const incomplete = () => fail('incomplete', 'the preparation requires recovery; delete that session to release the id')
 
 /** State follows the store, independently of the lifetime of the child mailbox. */
 export class BootstrapState {
@@ -109,13 +109,21 @@ export class BootstrapState {
         rmSync(this.pendingPath(id))
     }
 
-    /** Bind recovery to the factory's own session and the exact failed log. */
+    /**
+     * Bind recovery to the factory's own session and the exact failed log.
+     *
+     * The creation time of the factory's session anchors the ownership and is
+     * written as soon as the session exists - before the log does. An attempt
+     * that dies between the flush and this record still leaves proof that the
+     * stored session is the one it created.
+     */
     remember(id, attempt, header, snapshot) {
         const pending = this.pending(id)
         if (pending?.attempt !== attempt || header?.id !== id || header.cwd !== pending.cwd ||
-            !Number.isFinite(header.createdAt) || header.createdAt !== snapshot?.header?.createdAt) return
-        const archive = this.identify(pending, snapshot)
-        if (archive) writeAtomic(this.pendingPath(id), { ...pending, archive })
+            !Number.isFinite(header.createdAt)) return
+        const anchor = { ...pending, createdAt: header.createdAt }
+        const archive = this.identify(anchor, snapshot)
+        writeAtomic(this.pendingPath(id), archive ? { ...anchor, archive } : anchor)
     }
 
     identify(pending, snapshot) {
@@ -123,7 +131,9 @@ export class BootstrapState {
         const { header, location, revision } = snapshot
         if (!this.root || location?.kind !== 'jsonl' || !location.path || !revision ||
             header.id !== pending.sessionId || header.cwd !== pending.cwd || header.origin === 'subagent') return
-        const file = realpathSync(location.path)
+        // The log may not exist yet: the attempt that died before the flush
+        // still has to be able to name the file it would have written.
+        const file = this.resolveFile(location.path)
         // Only the current JSONL log at <root>/<project>/<session>/<log>.
         // Never move a project, other generations, or the writer's session.lock.
         if (dirname(dirname(dirname(file))) !== this.root || file !== resolve(location.path) ||
@@ -131,22 +141,48 @@ export class BootstrapState {
         return { file, revision, createdAt: header.createdAt }
     }
 
+    resolveFile(path) {
+        try { return realpathSync(path) } catch { return resolve(path) }
+    }
+
+    /**
+     * The stored session is the one this attempt created.
+     *
+     * A recorded log must still be the same file, revision and creation time.
+     * Without a recorded log the creation time anchors the ownership: the
+     * stored session with that creation time is the one this attempt created,
+     * and no other writer could have touched it - the id was never resumable.
+     */
+    owns(pending, snapshot, archive) {
+        const header = snapshot?.header
+        if (header?.id !== pending.sessionId || header?.cwd !== pending.cwd) return false
+        if (pending.archive !== undefined) {
+            return archive !== undefined && archive.file === pending.archive.file &&
+                archive.revision === pending.archive.revision && archive.createdAt === pending.archive.createdAt
+        }
+        return pending.createdAt !== undefined && header.createdAt === pending.createdAt
+    }
+
     async recover(persistence, pending, snapshot) {
-        const { sessionId: id, attempt, archive } = pending
+        const { sessionId: id, attempt } = pending
         if (snapshot !== undefined) {
-            const matches = current => {
-                const actual = this.identify(pending, current)
-                return actual && archive && actual.file === archive.file &&
-                    actual.revision === archive.revision && actual.createdAt === archive.createdAt
-            }
-            if (!matches(snapshot)) throw incomplete()
+            const archive = this.identify(pending, snapshot)
+            // A store without a local log cannot isolate the failed session:
+            // keep the record until the backend confirms it is gone.
+            if (!archive) throw incomplete()
+            if (!this.owns(pending, snapshot, archive)) throw incomplete()
             // A new writer may have opened or replaced this file since stat.
             // The DSH write lease covers the second check and the atomic rename.
             const lease = await persistence.open(id, 'write')
             try {
                 const current = await persistence.stat(id)
-                if (this.pending(id)?.attempt !== attempt || !matches(current)) throw incomplete()
-                renameSync(archive.file, join(this.directory, 'quarantine', hash(id) + '-' + randomUUID()))
+                const target = this.identify(pending, current)
+                if (this.pending(id)?.attempt !== attempt || !this.owns(pending, current, target)) throw incomplete()
+                // The log the store points at now is the one to move: an attempt
+                // that died after the flush never recorded it.
+                if (existsSync(target.file)) {
+                    renameSync(target.file, join(this.directory, 'quarantine', hash(id) + '-' + randomUUID()))
+                }
             } finally {
                 await lease.close()
             }

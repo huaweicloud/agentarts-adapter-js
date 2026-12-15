@@ -55,13 +55,16 @@ a final cancellation check, or after confirming that recovery is safe. Pending
 records survive process exit and have no TTL.
 
 For JSONL, state lives in `<session root>/.agentarts-session-bootstrap/`.
-If startup fails after the factory identifies the session, the host records
-the matching log path, creation time and revision. The same record is written
-as soon as the session exists, so an attempt that dies between the creation
-and the flush still leaves a provable owner behind. A retry takes the DSH
-write lease, checks the identity again, and atomically moves only the matching
-v4 log into `quarantine/`. The session directory and lock file stay in place.
-A missing log permits a fresh attempt. Unverified or changed logs stay intact.
+The record names the creation time of the session the factory returned, which
+anchors the ownership: the stored session with that creation time is the one
+this attempt created, and no other writer could have touched it because the id
+was never resumable. The anchor is written as soon as the session exists, so
+an attempt that dies between the flush and the next record still leaves proof
+of ownership. The matching log path and revision are recorded as well when the
+store reports them. A retry takes the DSH write lease, checks the identity
+again, and atomically moves only the matching v4 log into `quarantine/`. The
+session directory and lock file stay in place. A missing log permits a fresh
+attempt. Unverified or changed logs stay intact.
 
 For AgentArts Memory, persist and share `AGENTRUN_DIR` across all hosts using
 the same store. State lives in `agentarts-session-bootstrap/<namespace hash>/`
@@ -86,4 +89,5 @@ was safely rolled back. Never delete a remote session solely by matching ID.
 
 Every `session_bootstrap_incomplete` response says how the blocked ID is
 released: deleting that session lets the next request clear the pending
-record, because the archive is then confirmed gone.
+record, because the archive is then confirmed gone. The Runtime keeps that
+reason in its error message, so the caller sees it next to the 503.
