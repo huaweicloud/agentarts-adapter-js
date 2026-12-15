@@ -33,7 +33,10 @@ const FAILURES: Record<string, { message: string; code: string; statusCode: numb
     conflict: { message: 'session is already active', code: 'session_conflict', statusCode: 409 },
     invalid_request: { message: 'invalid session bootstrap request', code: 'invalid_request', statusCode: 400 },
     store_unavailable: { message: 'session storage unavailable', code: 'session_bootstrap_unavailable', statusCode: 503 },
-    incomplete: { message: 'session bootstrap did not complete', code: 'session_bootstrap_incomplete', statusCode: 503 },
+    incomplete: {
+        message: 'Session bootstrap did not complete. Ask an operator to verify the pending record and archive ownership before recovery.',
+        code: 'session_bootstrap_incomplete', statusCode: 503,
+    },
 }
 
 function cancelled(): RuntimeError {
@@ -180,12 +183,9 @@ export class SessionBootstrapClient {
                     code: 'session_bootstrap_failed', statusCode: 502,
                 })
             }
-            // An unfinished preparation needs its reason: the id stays occupied
-            // until that session is removed, and the operator has to know why.
-            const message = failure.code === 'session_bootstrap_incomplete'
-                ? `${failure.message}: ${detail}`
-                : failure.message
-            throw new RuntimeError(message, { code: failure.code, statusCode: failure.statusCode })
+            // The mailbox can contain private paths and backend errors. Only
+            // return the operator guidance defined by the runtime contract.
+            throw new RuntimeError(failure.message, { code: failure.code, statusCode: failure.statusCode })
         }
         if (result.sessionId !== sessionId) {
             throw unavailable('session bootstrap answered another session id')

@@ -9,12 +9,16 @@ function pause() {
     return new Promise(() => {})
 }
 
-await bootstrapSession({
-    state: new BootstrapState(directory),
-    agents: { get: () => undefined, create: pause },
-    sessions: { get: () => undefined },
-    persistence: { stat: async () => phase === 'check' ? pause() : undefined },
-}, {
+const services = phase === 'startup' || phase === 'flush'
+    ? await (await import('./jsonl-host.mjs')).jsonlHost(directory, phase, pause)
+    : {
+        state: new BootstrapState(directory),
+        agents: { get: () => undefined, create: pause },
+        sessions: { get: () => undefined },
+        persistence: { stat: async () => phase === 'check' ? pause() : undefined },
+    }
+
+await bootstrapSession(services, {
     ...(phase === 'check' ? { v: 2, mode: 'check' } : { v: 1 }),
     sessionId: 'upstream-1',
     cwd: directory,

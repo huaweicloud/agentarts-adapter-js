@@ -55,16 +55,19 @@ a final cancellation check, or after confirming that recovery is safe. Pending
 records survive process exit and have no TTL.
 
 For JSONL, state lives in `<session root>/.agentarts-session-bootstrap/`.
-The record names the creation time of the session the factory returned, which
-anchors the ownership: the stored session with that creation time is the one
-this attempt created, and no other writer could have touched it because the id
-was never resumable. The anchor is written as soon as the session exists, so
-an attempt that dies between the flush and the next record still leaves proof
-of ownership. The matching log path and revision are recorded as well when the
-store reports them. A retry takes the DSH write lease, checks the identity
-again, and atomically moves only the matching v4 log into `quarantine/`. The
-session directory and lock file stay in place. A missing log permits a fresh
-attempt. Unverified or changed logs stay intact.
+The factory's `setup` callback saves the session ID, working directory and
+creation time before startup listeners can flush. While the writer is still
+held, the plugin also records the path and revision when available.
+
+A retry checks the log before and after acquiring the DSH write lease. The
+path, revision and creation time must agree across both reads and with any
+recorded log. If the process died during the first flush before it could save
+a revision, the plugin also reads the log under the lease. It accepts an empty
+log or just the native rc.3 startup settings (`permission/preset`, `sandbox/mode`
+and `approval/policy`). Conversation history and unrecognized events block
+automatic recovery. Only a verified v4 log can be moved into `quarantine/`.
+The session directory and lock file stay in place. A confirmed absent archive
+permits a fresh attempt.
 
 For AgentArts Memory, persist and share `AGENTRUN_DIR` across all hosts using
 the same store. State lives in `agentarts-session-bootstrap/<namespace hash>/`
@@ -87,7 +90,6 @@ back up and reconcile the archive with the original attempt first. Only clear
 a pending record after verifying the session completed or its incomplete data
 was safely rolled back. Never delete a remote session solely by matching ID.
 
-Every `session_bootstrap_incomplete` response says how the blocked ID is
-released: deleting that session lets the next request clear the pending
-record, because the archive is then confirmed gone. The Runtime keeps that
-reason in its error message, so the caller sees it next to the 503.
+The Runtime returns a fixed recovery message with `session_bootstrap_incomplete`
+(503). It directs callers to verify the pending record and archive ownership.
+Private filesystem paths and backend errors stay out of this message.

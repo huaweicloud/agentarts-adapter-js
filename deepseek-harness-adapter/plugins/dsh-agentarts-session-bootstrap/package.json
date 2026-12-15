@@ -9,5 +9,9 @@
     "files": ["index.mjs", "state.mjs", "cordis.patch.yml", "README.md"],
     "engines": { "dsh": "0.2.2-rc.3" },
     "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+    "devDependencies": {
+        "@deepseek-ai/cordis": "~4.1.0",
+        "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.2-rc.3"
+    },
     "scripts": { "build": "node --check index.mjs && node --check state.mjs" }
 }

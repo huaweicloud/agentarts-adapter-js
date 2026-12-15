@@ -121,19 +121,19 @@ describe('session bootstrap client', () => {
         }
     })
 
-    it('keeps the operator hint of an unfinished preparation', async () => {
+    it('gives safe recovery guidance without forwarding mailbox details', async () => {
         const { client: created, mailbox } = client()
         const stop = plugin(mailbox, (request) => ({
             ok: false,
             code: 'incomplete',
-            message: 'the preparation never completed; delete that session to release the id',
+            message: 'EACCES /private/session.v4.jsonl; delete that session to release the id',
             nonce: request.nonce,
         }))
         try {
             const failure = await created.ensure('upstream-blocked', '/workspace').catch(error => error)
             expect(failure).toMatchObject({ code: 'session_bootstrap_incomplete', statusCode: 503 })
-            // The caller has to learn how the blocked id is released.
-            expect(failure.message).toContain('delete that session')
+            expect(failure.message).toContain('verify the pending record and archive ownership')
+            expect(failure.message).not.toMatch(/delete|EACCES|private/)
         } finally {
             stop()
         }

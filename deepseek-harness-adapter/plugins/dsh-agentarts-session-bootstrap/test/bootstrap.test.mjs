@@ -8,6 +8,21 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { BootstrapState, bootstrapSession } from '../index.mjs'
 
+async function killDuring(root, phase, inspect) {
+    const child = fork(new URL('./lock-holder.mjs', import.meta.url), [root, phase], { execArgv: [] })
+    const exited = once(child, 'exit')
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000)
+    try {
+        const ready = await Promise.race([once(child, 'message'), exited])
+        expect(ready[0]).toBe(phase)
+        await inspect()
+    } finally {
+        clearTimeout(timeout)
+        child.kill('SIGKILL')
+        await exited
+    }
+}
+
 const dirs = []
 afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -405,19 +420,10 @@ describe('bootstrapSession', () => {
         const state = new BootstrapState(root)
         const { services, calls } = setup({ materialized: [{ id: 'upstream-1', cwd: root }] })
         const check = request({ v: 2, mode: 'check', cwd: root })
-        const child = fork(new URL('./lock-holder.mjs', import.meta.url), [root, phase], { execArgv: [] })
-        const exited = once(child, 'exit')
-        const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000)
-        try {
-            const ready = await Promise.race([once(child, 'message'), exited])
-            expect(ready[0]).toBe(phase)
+        await killDuring(root, phase, async () => {
             await expect(bootstrapSession({ ...services, state }, check)).rejects.toMatchObject({ code: 'conflict' })
             await expect(state.exclusive('unrelated', async () => true)).resolves.toBe(true)
-        } finally {
-            clearTimeout(timeout)
-            child.kill('SIGKILL')
-            await exited
-        }
+        })
 
         const restarted = { ...services, state: new BootstrapState(root) }
         if (phase === 'check') {
@@ -510,54 +516,72 @@ describe('bootstrapSession', () => {
         await expect(running).resolves.toMatchObject({ ok: true })
     })
 
-    it('recovers the archive of an attempt that died after the flush wrote it', async () => {
+    it.each(['startup', 'flush'])('recovers JSONL when killed after publication during %s', async phase => {
+        const { jsonlHost } = await import('./jsonl-host.mjs')
         const root = tempDir()
-        const state = BootstrapState.forStore({ config: { root: join(root, 'sessions') } }, {})
-        const log = join(root, 'sessions', 'workspace', 'upstream-1', 'session.v4.jsonl.zstd')
-        const header = { version: 4, id: 'upstream-1', createdAt: 11, cwd: '/workspace', isSeeded: false }
-        mkdirSync(join(root, 'sessions', 'workspace', 'upstream-1'), { recursive: true })
-        writeFileSync(log, 'written by the flush')
-        const archives = new Map([['upstream-1', { header, location: { kind: 'jsonl', path: log }, revision: 'written' }]])
-        const services = {
-            agents: {
-                get: () => undefined,
-                async create() {
-                    // The recovery runs first; the retry creates the session again.
-                    const session = { header: { ...header, createdAt: 12 } }
-                    return { agent: { session }, async dispose() {} }
-                },
-            },
-            sessions: {
-                get: () => undefined,
-                async flush(session) {
-                    archives.set('upstream-1', {
-                        header: session.header,
-                        location: { kind: 'jsonl', path: log },
-                        revision: 'retry',
-                    })
-                    return true
-                },
-            },
-            persistence: {
-                async stat(id) { return archives.get(id) },
-                async open(id, access) {
-                    expect(access).toBe('write')
-                    return { async close() {} }
-                },
-            },
-            state,
+        const body = request({ cwd: root })
+        const host = await jsonlHost(root)
+        try {
+            let file
+            await killDuring(root, phase, async () => {
+                const published = await host.persistence.stat(body.sessionId)
+                file = published.location.path
+                expect(existsSync(file)).toBe(true)
+                expect(host.state.pending(body.sessionId)?.archive).toBeUndefined()
+            })
+            const pending = host.state.pending(body.sessionId)
+            expect(pending.createdAt).toBe((await host.persistence.stat(body.sessionId)).header.createdAt)
+            await expect(bootstrapSession(host, { ...body, v: 2, mode: 'check' })).rejects.toMatchObject({ code: 'incomplete' })
+            expect(existsSync(file)).toBe(true)
+            await expect(bootstrapSession(host, body)).resolves.toMatchObject({ ok: true, reused: false })
+            expect(host.state.pending(body.sessionId)).toBeUndefined()
+            expect(readdirSync(join(host.state.directory, 'quarantine'))).toHaveLength(1)
+            expect((await host.persistence.stat(body.sessionId)).header.createdAt).not.toBe(pending.createdAt)
+        } finally {
+            await host.close()
         }
-        // The attempt died after the flush wrote the log: the record knows the
-        // session it created, but never saw the log itself.
-        state.begin('upstream-1', '/workspace', 'attempt-1')
-        state.remember('upstream-1', 'attempt-1', header, undefined)
-        expect(state.pending('upstream-1')?.archive).toBeUndefined()
-        expect(state.pending('upstream-1')?.createdAt).toBe(11)
-
-        await expect(bootstrapSession(services, request())).resolves.toMatchObject({ ok: true, reused: false })
-        expect(readdirSync(join(state.directory, 'quarantine'))).toHaveLength(1)
-        expect(state.pending('upstream-1')).toBeUndefined()
     })
+
+    it.each(['foreign creation', 'new revision', 'new path', 'resumed'])(
+        'preserves a log when the creation time alone cannot prove ownership (%s)', async scenario => {
+            const root = tempDir()
+            const state = BootstrapState.forStore({ config: { root } }, {})
+            const { sessionId: id, cwd } = request()
+            const folder = join(root, 'project', id)
+            mkdirSync(folder, { recursive: true })
+            const file = join(folder, 'session.v4.jsonl')
+            writeFileSync(file, 'preserve this log')
+            const header = { version: 4, id, cwd, createdAt: 11, isSeeded: false }
+            const snapshot = { header, location: { kind: 'jsonl', path: file }, revision: 'original' }
+            state.begin(id, cwd, 'owner')
+            if (scenario === 'foreign creation') snapshot.header = { ...header, createdAt: 99 }
+            state.remember(id, 'owner', header, scenario === 'foreign creation' ? snapshot : undefined)
+            const current = { ...snapshot }
+            if (scenario === 'new revision') current.revision = 'modified'
+            if (scenario === 'new path') {
+                current.location = { kind: 'jsonl', path: file + '.zstd' }
+                writeFileSync(current.location.path, 'replacement')
+            }
+            const { services } = setup()
+            let locked = false
+            const persistence = {
+                async stat() { return locked ? current : snapshot },
+                async open() {
+                    locked = true
+                    return {
+                        async read() { return { events: scenario === 'resumed' ? [{ type: 'turn/start' }] : [] } },
+                        async close() { locked = false },
+                    }
+                },
+            }
+            await expect(bootstrapSession({ ...services, state, persistence }, request()))
+                .rejects.toMatchObject({ code: 'incomplete' })
+            expect(locked).toBe(false)
+            expect(existsSync(current.location.path)).toBe(true)
+            expect(state.pending(id)).toBeDefined()
+            expect(readdirSync(join(state.directory, 'quarantine'))).toEqual([])
+        },
+    )
 
     it('does not move a log that belongs to another session', async () => {
         const root = tempDir()
@@ -590,7 +614,7 @@ describe('bootstrapSession', () => {
         expect(state.pending('upstream-1')).toBeDefined()
     })
 
-    it('explains how an id that stays blocked is released', async () => {
+    it('advises verifying ownership when an id stays blocked', async () => {
         const root = tempDir()
         const state = BootstrapState.forStore({ config: { root: join(root, 'sessions') } }, {})
         const log = join(root, 'sessions', 'workspace', 'upstream-1', 'session.v4.jsonl.zstd')
@@ -613,11 +637,11 @@ describe('bootstrapSession', () => {
         state.begin('upstream-1', '/workspace', 'attempt-1')
         await expect(bootstrapSession(services, request())).rejects.toMatchObject({
             code: 'incomplete',
-            message: expect.stringContaining('delete that session'),
+            message: expect.stringContaining('verify the pending record and archive ownership'),
         })
         await expect(bootstrapSession(services, request({ v: 2, mode: 'check' }))).rejects.toMatchObject({
             code: 'incomplete',
-            message: expect.stringContaining('delete that session'),
+            message: expect.stringContaining('verify the pending record and archive ownership'),
         })
     })
 

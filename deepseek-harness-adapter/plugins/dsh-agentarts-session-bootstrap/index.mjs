@@ -35,7 +35,7 @@
 import { readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { BootstrapFailure, BootstrapState, fail, writeAtomic } from './state.mjs'
+import { BootstrapFailure, BootstrapState, fail, incomplete, writeAtomic } from './state.mjs'
 
 export { BootstrapState }
 
@@ -117,16 +117,15 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     if (checkOnly) {
         // An explicit id or an old binding can neither create nor repair an archive.
         if (stored === undefined) throw fail('not_resumable', 'session does not exist')
-        if (pending) throw fail('incomplete', 'the preparation never completed; delete that session to release the id')
+        if (pending) throw incomplete()
         return reused
     }
     if (pending) {
         try {
             await state.recover(persistence, pending, stored)
-        } catch (error) {
-            // The id stays occupied: the operator has to remove that session.
-            throw fail('incomplete', `unfinished session could not be recovered: ${detail(error)}; ` +
-                'delete that session to release the id')
+        } catch {
+            // Storage errors may include local paths or backend details.
+            throw incomplete()
         }
     } else if (stored !== undefined) {
         await assertResumable(stored, sessionId, cwd)
@@ -136,27 +135,28 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     throwIfAborted(signal)
     state?.begin(sessionId, cwd, attempt)
     let header
+    const rememberCreation = session => {
+        header = session.header
+        if (state?.root) state.remember(sessionId, attempt, header)
+    }
     try {
         const handle = await agents.create({
             sessionId,
             meta: { cwd },
-            // setup runs before agent/created listeners. Even if one flushes and
-            // throws before create returns, we can identify the factory's header.
-            setup: (_ctx, agent) => { header = agent.session.header },
+            // A startup listener can flush and terminate the host before create returns.
+            setup: (_ctx, agent) => rememberCreation(agent.session),
             ...(signal === undefined ? {} : { signal }),
         })
         try {
-            header = handle.agent.session.header
-            // Bind the archive to this attempt as soon as the session exists: a
-            // crash before the attempt finishes must still leave a record that
-            // proves which file belongs to it.
+            if (!header) rememberCreation(handle.agent.session)
             await rememberArchive(persistence, state, sessionId, attempt, header)
             throwIfAborted(signal)
             const durable = await sessions.flush(handle.agent.session)
             if (durable === false) throw new Error('session persistence did not participate in the durability barrier')
-            // The flush may have written the archive: refresh what this attempt owns.
-            await rememberArchive(persistence, state, sessionId, attempt, header)
         } finally {
+            // A rejected flush can have published its log. Observe it before
+            // releasing the writer, never adopt a revision after disposal.
+            await rememberArchive(persistence, state, sessionId, attempt, header)
             await handle.dispose()
         }
         throwIfAborted(signal)
@@ -164,7 +164,7 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
         const snapshot = await persistence.stat(sessionId)
         if (!snapshot) throw fail('store_unavailable', 'session was not materialized')
         if (snapshot.header.id !== sessionId || snapshot.header.createdAt !== header.createdAt) {
-            throw fail('incomplete', 'session changed during bootstrap')
+            throw incomplete()
         }
         await assertResumable(snapshot, sessionId, cwd)
         throwIfAborted(signal)
@@ -178,9 +178,6 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
             throwIfAborted(signal)
             throw fail('conflict', 'session is owned by another creator')
         }
-        if (state?.root && header && !live()) {
-            await rememberArchive(persistence, state, sessionId, attempt, header)
-        }
         throwIfAborted(signal)
         if (live()) throw fail('conflict', 'session is still active after bootstrap')
         if (error instanceof BootstrapFailure) throw error
@@ -188,17 +185,11 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     }
 }
 
-/**
- * Bind the archive this attempt owns to its preparation record.
- *
- * The identity is read while the attempt still owns the id, so a later
- * request can prove that an archive belongs to it. Without proof of ownership
- * the pending marker keeps blocking the id.
- */
+/** Record a revision when the backend has already published a log. */
 async function rememberArchive(persistence, state, sessionId, attempt, header) {
     if (!state?.root || !header) return
     try {
-        await state.remember(sessionId, attempt, header, await persistence.stat(sessionId))
+        state.remember(sessionId, attempt, header, await persistence.stat(sessionId))
     } catch {
         // Without proof of ownership the pending marker blocks reuse.
     }
