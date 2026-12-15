@@ -5,7 +5,7 @@ export interface HarnessRequest {
     stream?: boolean
     eventId?: string
     attempt?: number
-    /** DSH session id assigned by `x-hw-agentarts-session-id`; omitted leaves ACP to mint one. */
+    /** Platform ID or a stable protocol-scoped fallback. Omit to let ACP mint an ID. */
     assignedSessionId?: string
     options?: Record<string, unknown>
 }

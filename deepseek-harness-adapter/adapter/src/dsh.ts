@@ -1,10 +1,10 @@
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
-import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { isAbsolute, relative, sep } from 'node:path'
+import { AgentArtsRuntimeContext, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { HostedDshConfig } from './acp-config.js'
 import { waitForCredentialSetup } from './credential.js'
-import { ManagedChatSessions, managedChatSessionKey } from './managed-chat-sessions.js'
+import { managedChatSessionKey } from './managed-chat-sessions.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -36,7 +36,6 @@ export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private credentialSetup?: Promise<void>
-    private managedSessions?: ManagedChatSessions
     private readonly shutdown = new AbortController()
 
     constructor({ prepareCredentials, ...config }: HostedDshConfig) {
@@ -60,8 +59,7 @@ export class DshRunner implements HarnessRunner {
         let input
         try {
             const merged: Record<string, unknown> = { ...request.options, ...request }
-            // The transport header is the only source of the assigned DSH id: a payload
-            // field must never assign one when the header is absent.
+            // Only transports assign DSH IDs. Never accept one from payload options.
             if (request.assignedSessionId === undefined) delete merged.assignedSessionId
             else merged.assignedSessionId = request.assignedSessionId
             input = normalizePayload(merged)
@@ -88,21 +86,11 @@ export class DshRunner implements HarnessRunner {
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
         return this.runtime.runTurn({ sessionId: key, assignedSessionId: request.sessionId, prompt: request.query, cwd },
-            signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+            signal, { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills })
             .catch(error => { throw toRuntimeError(error) })
-    }
-
-    getManagedSession(principal: ExecutionPrincipal, sessionId: string) {
-        return this.getManagedSessions().get(managedChatSessionKey(principal, sessionId))
-    }
-
-    private getManagedSessions() {
-        return this.managedSessions ??= new ManagedChatSessions(new FileProtocolStorage(
-            join(this.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat'),
-        ))
     }
 
     private async ensureCredentials(signal?: AbortSignal): Promise<void> {

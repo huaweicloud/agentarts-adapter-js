@@ -105,10 +105,13 @@ sequenceDiagram
     R->>R: acquire(sessionId) 同 session 串行
     alt 已有 session（复用）
         R->>R: 复用内存 SessionEntry
-    else 新 session
-        R->>C: session/new({cwd, mcpServers})
-        C->>D: NDJSON session/new
-        D-->>C: {acpSessionId, configOptions}
+    else 首轮或冷启动
+        R->>D: 会话预创建插件查询平台 ID，缺少存档时创建
+        D-->>R: {sessionId, cwd, reused}
+        R->>R: 校验项目目录在工作区内
+        R->>C: session/resume({sessionId, cwd, mcpServers})
+        C->>D: NDJSON session/resume
+        D-->>C: {configOptions}
         Note over R,C: mcpServers = 部署级 mcp_config（全部 gateway）<br/>+ per-request mcpServers
         R->>C: session/set_config_option('model', ["agentarts-model","deepseek-chat"])
     end

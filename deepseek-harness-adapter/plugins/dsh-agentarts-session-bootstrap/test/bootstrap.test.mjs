@@ -112,6 +112,20 @@ describe('bootstrapSession', () => {
         await expect(bootstrapSession(state.services, request())).rejects.toMatchObject({ code: 'not_resumable' })
     })
 
+    it('restores the project from the DSH header only when no override was requested', async () => {
+        const state = setup({ materialized: [{ id: 'upstream-1', cwd: '/workspace/project' }] })
+        const restore = request({ v: 2, mode: 'ensureWithStoredCwd' })
+        await expect(bootstrapSession(state.services, restore)).resolves.toMatchObject({
+            cwd: '/workspace/project', reused: true,
+        })
+        expect(state.calls).toEqual([])
+        await expect(bootstrapSession(state.services, request())).rejects.toMatchObject({ code: 'cwd_mismatch' })
+        await expect(bootstrapSession(state.services, { ...restore, sessionId: 'fresh' })).resolves.toMatchObject({
+            cwd: '/workspace', reused: false,
+        })
+        expect(state.calls).toEqual(['create', 'flush', 'dispose'])
+    })
+
     it('refuses a cwd that differs from the persisted header', async () => {
         const state = setup({ materialized: [{ id: 'upstream-1', cwd: '/other' }] })
         await expect(bootstrapSession(state.services, request())).rejects.toMatchObject({ code: 'cwd_mismatch' })

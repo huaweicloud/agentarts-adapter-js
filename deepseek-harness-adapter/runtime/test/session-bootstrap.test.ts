@@ -49,7 +49,7 @@ describe('session bootstrap client', () => {
             return { ok: true, sessionId: request.sessionId, cwd: request.cwd, reused: false, nonce: request.nonce }
         })
         try {
-            await expect(created.ensure('upstream-1', '/workspace')).resolves.toEqual({ reused: false })
+            await expect(created.ensure('upstream-1', '/workspace')).resolves.toEqual({ reused: false, cwd: '/workspace' })
             expect(requests).toMatchObject([{ v: 1, sessionId: 'upstream-1', cwd: '/workspace' }])
             expect(requests[0]?.nonce).toEqual(expect.any(String))
         } finally {
@@ -74,13 +74,42 @@ describe('session bootstrap client', () => {
         }
     })
 
+    it('requests the persisted project only when the transport omits it', async () => {
+        const { client: created, mailbox } = client()
+        const requests: Array<Record<string, unknown>> = []
+        const stop = plugin(mailbox, request => {
+            requests.push(request)
+            return { ok: true, sessionId: request.sessionId, cwd: '/workspace/project', reused: true, nonce: request.nonce }
+        })
+        try {
+            await expect(created.ensure('existing', '/workspace', undefined, true)).resolves
+                .toEqual({ reused: true, cwd: '/workspace/project' })
+            expect(requests).toMatchObject([{ v: 2, mode: 'ensureWithStoredCwd', sessionId: 'existing', cwd: '/workspace' }])
+        } finally {
+            stop()
+        }
+    })
+
+    it('rejects a relative project returned by storage', async () => {
+        const { client: created, mailbox } = client()
+        const stop = plugin(mailbox, request => ({
+            ok: true, nonce: request.nonce, sessionId: request.sessionId, cwd: '../outside', reused: true,
+        }))
+        try {
+            await expect(created.ensure('existing', '/workspace', undefined, true)).rejects
+                .toMatchObject({ code: 'session_bootstrap_unavailable' })
+        } finally {
+            stop()
+        }
+    })
+
     it('reports an already materialized id as reused', async () => {
         const { client: created, mailbox } = client()
         const stop = plugin(mailbox, (request) => ({
             ok: true, sessionId: request.sessionId, cwd: request.cwd, reused: true, nonce: request.nonce,
         }))
         try {
-            await expect(created.ensure('upstream-reused', '/workspace')).resolves.toEqual({ reused: true })
+            await expect(created.ensure('upstream-reused', '/workspace')).resolves.toEqual({ reused: true, cwd: '/workspace' })
         } finally {
             stop()
         }

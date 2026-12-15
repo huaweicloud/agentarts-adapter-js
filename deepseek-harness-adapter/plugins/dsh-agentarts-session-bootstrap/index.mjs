@@ -21,7 +21,7 @@
  *                                                registries
  *
  * Disposal is awaited before the reply because `session/resume` rejects an id
- * that is still live in this process. Explicit resumes and historical bindings
+ * that is still live in this process. Explicit resumes
  * use a check-only request that never calls the factory.
  *
  * Requests and responses are files in the child-private directory named by
@@ -54,7 +54,8 @@ function validRequest(value) {
         throw fail('invalid_request', 'Invalid session bootstrap request')
     }
     const checkOnly = value.v === 2 && value.mode === 'check'
-    if (!checkOnly && (value.v !== 1 || value.mode !== undefined)) {
+    const useStoredCwd = value.v === 2 && value.mode === 'ensureWithStoredCwd'
+    if (!checkOnly && !useStoredCwd && (value.v !== 1 || value.mode !== undefined)) {
         throw fail('invalid_request', 'Unsupported session bootstrap request')
     }
     const { sessionId, cwd } = value
@@ -64,7 +65,7 @@ function validRequest(value) {
     if (typeof cwd !== 'string' || cwd === '' || !isAbsolute(cwd)) {
         throw fail('invalid_request', 'cwd must be an absolute path')
     }
-    return { sessionId, cwd, checkOnly }
+    return { sessionId, cwd, checkOnly, useStoredCwd }
 }
 
 /** Compare an existing header cwd with the requested one exactly as resume does. */
@@ -107,7 +108,7 @@ export async function bootstrapSession(services, request, signal) {
     return services.state ? services.state.exclusive(input.sessionId, run) : run()
 }
 
-async function prepare({ agents, sessions, persistence, state }, { sessionId, cwd, checkOnly }, signal, attempt) {
+async function prepare({ agents, sessions, persistence, state }, { sessionId, cwd, checkOnly, useStoredCwd }, signal, attempt) {
     const live = () => sessions.get(sessionId) !== undefined || agents.get(sessionId) !== undefined
     const reused = { ok: true, sessionId, cwd, reused: true }
     if (live()) throw fail('conflict', 'session is already active')
@@ -115,7 +116,7 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
     const stored = await persistence.stat(sessionId)
     throwIfAborted(signal)
     if (checkOnly) {
-        // An explicit id or an old binding can neither create nor repair an archive.
+        // An explicit resume can neither create nor repair an archive.
         if (stored === undefined) throw fail('not_resumable', 'session does not exist')
         if (pending) throw incomplete()
         return reused
@@ -128,8 +129,10 @@ async function prepare({ agents, sessions, persistence, state }, { sessionId, cw
             throw incomplete()
         }
     } else if (stored !== undefined) {
-        await assertResumable(stored, sessionId, cwd)
-        return reused
+        const directory = useStoredCwd ? stored.header.cwd : cwd
+        if (typeof directory !== 'string' || !isAbsolute(directory)) throw fail('not_resumable', 'invalid session cwd')
+        await assertResumable(stored, sessionId, directory)
+        return { ...reused, cwd: directory }
     }
 
     throwIfAborted(signal)

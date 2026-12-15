@@ -28,7 +28,7 @@ and passes `cordis.patch.yml` through `dsh acp --patch`.
 | File | Direction | Fields |
 | --- | --- | --- |
 | `ready` | plugin → Adapter | present once the mailbox is watched |
-| `<uuid>.request` | Adapter → plugin | `sessionId`, absolute `cwd`, optional `nonce`, and either `"v": 1` to prepare or `"v": 2, "mode": "check"` to check only |
+| `<uuid>.request` | Adapter → plugin | `sessionId`, absolute `cwd`, optional `nonce`, and a versioned mode as described below |
 | `<uuid>.response` | plugin → Adapter | `{ "ok": true, "sessionId", "cwd", "reused": boolean }` or `{ "ok": false, "code", "message" }` |
 
 `code` values: `invalid_request`, `not_resumable`, `cwd_mismatch`, `conflict`,
@@ -37,10 +37,13 @@ a temporary file plus rename; stale entries are removed after five minutes.
 
 ## Preparation state
 
-Only a newly assigned ID may create or recover a session. An explicit
-`acpSessionId` or stored binding sends a check-only request for the actual DSH
-ID. A v1 host rejects that request before any creation. Missing archives return
-404. An unfinished archive returns 503 (`session_bootstrap_incomplete`).
+- `v: 1` prepares an assigned ID and requires the requested directory.
+- `v: 2, mode: "ensureWithStoredCwd"` prepares an assigned ID when Managed
+  Chat omitted the project. A new archive uses the requested workspace.
+  An existing archive returns its stored directory for workspace validation.
+- `v: 2, mode: "check"` checks an explicit `acpSessionId` without creating or
+  repairing anything. A missing archive returns 404. An unfinished archive
+  returns 503 (`session_bootstrap_incomplete`).
 
 Before the first storage lookup the host takes a per-ID write lock using
 Node's built-in `node:sqlite` and `BEGIN IMMEDIATE`. A competing request for

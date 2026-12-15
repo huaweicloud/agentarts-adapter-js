@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { on, once } from 'node:events'
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,8 +10,8 @@ import WebSocketClient from 'ws'
 import { startHostedHarness } from '../src/app.js'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
-import { ManagedChatSessions, managedChatSessionKey } from '../src/managed-chat-sessions.js'
-import { createManagedChatAuthenticator } from '../src/protocol-options.js'
+import { managedChatSessionKey } from '../src/managed-chat-sessions.js'
+import { createManagedChatAuthenticator, createProtocolOptions } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 it('hosts a non-DSH runner and shuts it down once with an idle websocket', async () => {
@@ -177,7 +178,8 @@ it('binds Managed Chat to the physical workspace and preserves a selected subdir
         const canonical = await realpath(workspace)
         // The Managed Chat header owns the DSH session id.
         expect(first).toMatchObject({ ok: true, cwd: canonical, acpSessionId: 'root' })
-        expect(await dsh.getManagedSession(principal, 'root')).toMatchObject({ cwd: canonical })
+        const storage = new FileProtocolStorage(join(dir, '.agentarts-managed-chat'))
+        expect(await storage.get('managed-chat-sessions', managedChatSessionKey(principal, 'root'))).toBeUndefined()
 
         const continued = await dsh.runManagedTurn({ ...request, requestId: 'second', cwd: alias }, signal)
         expect(await continued.result).toMatchObject({ ok: true, cwd: canonical, acpSessionId: first.acpSessionId })
@@ -192,16 +194,99 @@ it('binds Managed Chat to the physical workspace and preserves a selected subdir
             ok: true, cwd: await realpath(project), acpSessionId: inProject.acpSessionId,
         })
 
-        const sessions = new ManagedChatSessions(new FileProtocolStorage(join(dir, '.agentarts-managed-chat')))
-        const previous = { ...request, sessionId: 'saved-alias', cwd: canonical }
-        await sessions.bind(managedChatSessionKey(principal, previous.sessionId), { acpSessionId: 'saved-acp', cwd: alias })
-        const resumed = await dsh.runManagedTurn(previous, signal)
-        expect(await resumed.result).toMatchObject({ ok: true, cwd: canonical, acpSessionId: 'saved-acp' })
+        // Stale pre-upgrade files must never redirect a platform-assigned ID.
+        const key = managedChatSessionKey(principal, 'platform-id')
+        await storage.update('managed-chat-sessions', key, () => ({ acpSessionId: 'saved-acp', cwd: project }))
+        const fresh = await dsh.runManagedTurn({ ...request, sessionId: 'platform-id' }, signal)
+        expect(await fresh.result).toMatchObject({ ok: true, cwd: canonical, acpSessionId: 'platform-id' })
     } finally {
         await runner?.dispose()
         await rm(dir, { recursive: true, force: true })
     }
 })
+
+it('derives a stable headerless DSH id scoped by protocol, tenant, subject and conversation', async () => {
+    const requests: Array<{ sessionId: string; assignedSessionId?: string }> = []
+    const runner: HarnessRunner = {
+        ready: true,
+        async start() {},
+        async dispose() {},
+        async runTurn(request) {
+            requests.push(request)
+            return { events: (async function* () {})(), cancel() {},
+                result: Promise.resolve({ ok: true, sessionId: request.sessionId, output: 'ok', stopReason: 'end_turn', error: null }) }
+        },
+    }
+    const run = async (protocol: 'a2a' | 'agui', tenantId: string, subject: string, id: string) => {
+        const options = createProtocolOptions(runner, {})
+        await options.executeTurn(protocol, { tenantId, subject }, id, 'hi', new AbortController().signal, () => {})
+        return requests.at(-1)?.assignedSessionId
+    }
+    const first = await run('a2a', 'tenant', 'alice', 'same')
+    // Pin the persisted key format. A change here would strand existing conversations.
+    expect(first).toBe(createHash('sha256').update('["a2a","tenant","alice","same"]').digest('hex'))
+    expect(await run('a2a', 'tenant', 'alice', 'same')).toBe(first)
+    expect(new Set([first,
+        await run('agui', 'tenant', 'alice', 'same'),
+        await run('a2a', 'tenant', 'bob', 'same'),
+        await run('a2a', 'other', 'alice', 'same'),
+        await run('a2a', 'tenant', 'alice', 'other'),
+    ]).size).toBe(5)
+})
+
+it('delivers platform and headerless identifiers to DSH for concurrent A2A and AG-UI requests', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', undefined)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
+        const dsh = new DshRunner(config)
+        const run = vi.spyOn(dsh.runtime, 'runTurn')
+        service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0, maxConcurrency: 2 })
+        await once(service.main, 'listening')
+        const base = 'http://127.0.0.1:' + (service.main.address() as { port: number }).port
+        const send = async (route: string, body: object, header?: string) => {
+            const response = await fetch(base + route, {
+                method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+                headers: { 'content-type': 'application/json', 'a2a-version': '1.0',
+                    ...(header ? { 'x-hw-agentarts-session-id': header } : {}) },
+            })
+            const text = await response.text()
+            expect(response.status, text).toBe(200)
+            return text
+        }
+        const a2a = (id: string, header?: string) => send('/a2a', { jsonrpc: '2.0', id: 1, method: 'SendMessage',
+            params: { message: { contextId: id, messageId: 'm-' + id, role: 'ROLE_USER', parts: [{ text: 'a2a-' + id }] },
+                configuration: { returnImmediately: false } } }, header)
+        const agui = (id: string, header?: string) => send('/ag-ui', { threadId: id, runId: 'r-' + id,
+            messages: [{ id: 'u', role: 'user', content: 'agui-' + id }] }, header)
+        const [task, stream] = await Promise.all([a2a('context', 'platform-a2a'), agui('thread', 'platform-agui')])
+        expect(task).toContain('Hello')
+        expect(stream).toContain('RUN_FINISHED')
+        const [noHeaderTask, noHeaderStream] = await Promise.all([a2a('same'), agui('same')])
+        expect(noHeaderTask).toContain('Hello')
+        expect(noHeaderStream).toContain('RUN_FINISHED')
+        const calls = run.mock.calls.map(([input]) => input)
+        expect(calls).toEqual(expect.arrayContaining([
+            expect.objectContaining({ prompt: 'a2a-context', assignedSessionId: 'platform-a2a' }),
+            expect.objectContaining({ prompt: 'agui-thread', assignedSessionId: 'platform-agui' }),
+        ]))
+        const results = await Promise.all(run.mock.results.map(async result => (await result.value).result))
+        const ids = results.map(result => result.acpSessionId)
+        expect(ids).toEqual(expect.arrayContaining(['platform-a2a', 'platform-agui']))
+        expect(ids.filter(id => /^[a-f0-9]{64}$/.test(id))).toHaveLength(2)
+        expect(new Set(ids).size).toBe(4)
+    } finally {
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+}, 20000)
 
 it('rejects the same payload session replayed with a different header id', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-ws-header-'))

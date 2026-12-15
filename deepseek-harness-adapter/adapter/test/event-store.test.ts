@@ -14,8 +14,6 @@ it('replays a headerless event written with the previous two-element fingerprint
     dirs.push(dir)
     const storage = new FileProtocolStorage(dir)
     const request = { sessionId: 's', eventId: 'legacy', prompt: 'hello' }
-    const options = { ...request.options }
-    for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
     const saved: HarnessResult = { ok: true, sessionId: 's', output: 'legacy replay', stopReason: 'end_turn', error: null }
     // The previous release stored [prompt, options] without a third element.
     await storage.update(
@@ -23,7 +21,7 @@ it('replays a headerless event written with the previous two-element fingerprint
         protocolFingerprint('legacy'),
         () => ({
             owner: 'previous-release',
-            fingerprint: protocolFingerprint(['hello', options]),
+            fingerprint: protocolFingerprint(['hello', {}]),
             attempt: 1,
             result: saved,
         }),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { access, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -23,6 +23,7 @@ export interface SessionBootstrapOptions {
 }
 
 export interface SessionBootstrapResult {
+    cwd: string
     /** True when the id was already durable and only had to be observed. */
     reused: boolean
 }
@@ -91,11 +92,12 @@ export class SessionBootstrapClient {
     /**
      * Materialize (or observe) one session id.
      * @param sessionId - the DSH session id, also used by `session/resume`.
-     * @param cwd - the exact working directory the resume request will send.
+     * @param cwd - directory for creation, also required on resume unless useStoredCwd is set.
      * @param signal - cancels the wait; the plugin may still finish the create.
+     * @param useStoredCwd - use the DSH header for a continuation with no project override.
      */
-    async ensure(sessionId: string, cwd: string, signal?: AbortSignal): Promise<SessionBootstrapResult> {
-        return this.request('ensure', sessionId, cwd, signal)
+    async ensure(sessionId: string, cwd: string, signal?: AbortSignal, useStoredCwd = false): Promise<SessionBootstrapResult> {
+        return this.request(useStoredCwd ? 'ensureWithStoredCwd' : 'ensure', sessionId, cwd, signal)
     }
 
     /** A v1 host must reject this request, never interpret it as permission to create. */
@@ -104,7 +106,7 @@ export class SessionBootstrapClient {
     }
 
     private async request(
-        mode: 'ensure' | 'check', sessionId: string, cwd: string, signal?: AbortSignal,
+        mode: 'ensure' | 'ensureWithStoredCwd' | 'check', sessionId: string, cwd: string, signal?: AbortSignal,
     ): Promise<SessionBootstrapResult> {
         // Read through a closure: awaits below may observe a later abort.
         const aborted = (): boolean => signal?.aborted === true
@@ -117,7 +119,7 @@ export class SessionBootstrapClient {
         const response = base + '.response'
         const nonce = randomUUID()
         try {
-            const header = mode === 'check' ? { v: 2, mode } : { v: 1 }
+            const header = mode === 'ensure' ? { v: 1 } : { v: 2, mode }
             await writeFile(temporary, JSON.stringify({ ...header, sessionId, cwd, nonce }), { flag: 'wx', mode: 0o600 })
             if (aborted()) throw cancelled()
             await rename(temporary, request)
@@ -190,9 +192,9 @@ export class SessionBootstrapClient {
         if (result.sessionId !== sessionId) {
             throw unavailable('session bootstrap answered another session id')
         }
-        if (typeof result.cwd !== 'string' || result.cwd === '') {
+        if (typeof result.cwd !== 'string' || !isAbsolute(result.cwd) || typeof result.reused !== 'boolean') {
             throw unavailable('invalid session bootstrap response')
         }
-        return { reused: result.reused === true }
+        return { cwd: result.cwd, reused: result.reused }
     }
 }

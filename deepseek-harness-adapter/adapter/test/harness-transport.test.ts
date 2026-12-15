@@ -248,7 +248,7 @@ describe('DshRunner', () => {
                 assignedSessionId: 'header-id',
                 options: { assignedSessionId: 'body-only' },
             })
-            const inputs = runTurn.mock.calls.map(([input]) => input as Record<string, unknown>)
+            const inputs = runTurn.mock.calls.map(([input]) => input)
             expect(inputs[0]?.assignedSessionId).toBeUndefined()
             expect(inputs[1]?.assignedSessionId).toBe('header-id')
         } finally {

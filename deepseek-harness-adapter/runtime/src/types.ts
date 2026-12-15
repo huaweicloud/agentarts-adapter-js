@@ -92,10 +92,10 @@ export interface TurnRequest {
      */
     acpSessionId?: string
     /**
-     * DSH session id assigned by the transport header for a new session. Unlike
+     * DSH session id assigned by the transport for a new session. Unlike
      * {@link acpSessionId}, a missing session may be materialized once before
-     * `session/resume`; an existing session is resumed as-is. Ignored when a
-     * persisted binding or {@link acpSessionId} already selects the id.
+     * `session/resume`; an existing session is resumed as-is. Ignored when
+     * {@link acpSessionId} explicitly selects the same id for resume.
      */
     assignedSessionId?: string
     mcpServers?: AcpMcpServer[]
@@ -110,12 +110,7 @@ export interface SessionEntry {
     key: string
     /** DSH session id; used for ACP calls, event routing and prompt-file naming. */
     acpSessionId: string
-    /**
-     * Upstream id assigned by the transport when this entry was first opened.
-     * Kept separately from {@link acpSessionId}: a pre-upgrade binding may use a
-     * random DSH id for the same upstream session. Reuse compares this value,
-     * including an assigned id appearing or disappearing.
-     */
+    /** Remember whether the transport assigned this id, including an absent header. */
     assignedSessionId?: string
     cwd: string
     mcpServers: AcpMcpServer[]
@@ -202,19 +197,10 @@ export interface TurnOptions {
     turnControl?: boolean
     skills?: readonly string[]
     requestId?: string
-    sessionStore?: SessionStore
-    /** Apply the transport's workspace rules to requested and bound directories. */
+    /** Apply the transport's workspace rules to requested and persisted directories. */
     resolveCwd?: (cwd: string) => Promise<string>
     /** Suppress retractable text previews while still emitting committed ACP chunks. */
     committedTextOnly?: boolean
-}
-
-export type SessionBinding = Pick<SessionEntry, 'acpSessionId' | 'cwd'>
-
-/** Keys are internal, scoped session keys derived by the calling transport. */
-export interface SessionStore {
-    get(sessionId: string): Promise<SessionBinding | undefined>
-    bind(sessionId: string, binding: SessionBinding): Promise<void>
 }
 
 export interface TurnHandle {

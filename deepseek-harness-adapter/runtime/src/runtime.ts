@@ -22,7 +22,6 @@ import type {
     RuntimeConfig,
     RuntimeEvent,
     SessionEntry,
-    SessionStore,
     TextChannel,
     TurnHandle,
     TurnInterruptIntent,
@@ -392,41 +391,20 @@ export class AcpRuntime {
     }
 
     private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
-        const store = options?.sessionStore
         const existing = this.sessions.get(request.sessionId)
         if (existing?.quarantined) throw new RuntimeError('session cleanup required', {
             code: 'session_unavailable', statusCode: 503,
         })
-        const stored = store && !existing ? await waitForSetup(store.get(request.sessionId), signal) : undefined
-        const binding = existing ?? stored
-        const requestedCwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
         const resolveCwd = options?.resolveCwd
-        const cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
-        if (binding && binding.cwd !== cwd) {
-            let boundCwd = binding.cwd
-            if (resolveCwd) {
-                boundCwd = boundCwd === requestedCwd ? cwd : await waitForSetup(resolveCwd(boundCwd), signal)
-            }
-            if (boundCwd !== cwd) {
-                throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
-            }
+        const requestedCwd = path.resolve(request.cwd ?? (resolveCwd ? existing?.cwd : undefined) ?? this.config.workspaceCwd)
+        let cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
+        if (existing && existing.cwd !== cwd) {
+            throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
         }
-        // A live entry owns its upstream id: another request must not silently
-        // reuse it under a different (or omitted) assigned id. The actual DSH id
-        // is compared only for an explicit resume, because a pre-upgrade binding
-        // legitimately uses a random DSH id for the same upstream session.
-        if (existing !== undefined) {
-            if (request.acpSessionId !== undefined) {
-                if (request.acpSessionId !== existing.acpSessionId) {
-                    throw new RuntimeError('session binding differs from the requested DSH session', {
-                        code: 'session_conflict', statusCode: 409,
-                    })
-                }
-            } else if (request.assignedSessionId !== existing.assignedSessionId) {
-                throw new RuntimeError('session binding differs from the assigned session', {
-                    code: 'session_conflict', statusCode: 409,
-                })
-            }
+        if (existing && (request.acpSessionId !== undefined
+            ? request.acpSessionId !== existing.acpSessionId
+            : request.assignedSessionId !== existing.assignedSessionId)) {
+            throw new RuntimeError('session identifier changed', { code: 'session_conflict', statusCode: 409 })
         }
         if (request.acpSessionId !== undefined && request.assignedSessionId !== undefined
             && request.acpSessionId !== request.assignedSessionId) {
@@ -436,11 +414,8 @@ export class AcpRuntime {
         }
         if (existing) return { entry: existing, reused: true }
 
-        // A stored binding or an explicit resume must never be materialized: losing
-        // the archive has to stay visible as 404, not become a new empty session.
-        const resumeId = stored?.acpSessionId ?? request.acpSessionId
-        const assignedId = resumeId === undefined ? request.assignedSessionId : undefined
-        const previousAcpId = resumeId ?? assignedId
+        // Explicit resume must never create a missing archive.
+        const previousAcpId = request.acpSessionId ?? request.assignedSessionId
         if (previousAcpId && this.byAcp.has(previousAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
@@ -456,6 +431,7 @@ export class AcpRuntime {
         }
 
         if (signal?.aborted) throw cancelledBeforeStart()
+        let reused = false
         let acpSessionId: string
         let configOptions: unknown
         if (previousAcpId !== undefined) {
@@ -465,10 +441,17 @@ export class AcpRuntime {
                     code: 'session_bootstrap_unavailable', statusCode: 503,
                 })
             }
-            // Only a first assignment may create or recover. An explicit resume or
-            // stored binding must also reject an unfinished attempt for the DSH id.
-            if (assignedId !== undefined) await bootstrap.ensure(assignedId, cwd, signal)
-            else await bootstrap.check(previousAcpId, cwd, signal)
+            if (request.acpSessionId !== undefined) {
+                await bootstrap.check(previousAcpId, cwd, signal)
+            } else {
+                const useStoredCwd = resolveCwd !== undefined && request.cwd === undefined
+                const prepared = await bootstrap.ensure(previousAcpId, cwd, signal, useStoredCwd)
+                reused = prepared.reused
+                // Treat a directory read from storage like a caller-supplied project.
+                if (useStoredCwd && reused && prepared.cwd !== cwd) {
+                    cwd = await waitForSetup(resolveCwd(prepared.cwd), signal)
+                }
+            }
             if (signal?.aborted) throw cancelledBeforeStart()
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
@@ -511,8 +494,6 @@ export class AcpRuntime {
             if (signal?.aborted) throw cancelledBeforeStart()
             await this.applyModelConfig(client, entry, configOptions)
             if (signal?.aborted) throw cancelledBeforeStart()
-            if (store && !stored) await store.bind(entry.key, { acpSessionId, cwd })
-            if (signal?.aborted) throw cancelledBeforeStart()
         } catch (error) {
             await client.closeSession(entry.acpSessionId).catch(() => {})
             throw error
@@ -520,7 +501,7 @@ export class AcpRuntime {
         this.sessions.set(entry.key, entry)
         this.byAcp.set(entry.acpSessionId, entry)
         this.prune()
-        return { entry, reused: stored !== undefined }
+        return { entry, reused }
     }
 
     private async applyModelConfig(

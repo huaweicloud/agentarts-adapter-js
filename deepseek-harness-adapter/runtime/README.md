@@ -22,22 +22,16 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
   persisted DSH session; the resume response carries no id, so the request value
   is kept. Resume failures map to 409 (cwd mismatch / still active) or 404 (not
   resumable).
-- Assigned session ids: `assignedSessionId` is the transport header id for a new
-  session. Before `session/resume`, the runtime writes a mailbox request that the
-  Host plugin `plugins/dsh-agentarts-session-bootstrap` materializes through
-  `agents.create` → `sessions.flush` → `dispose`; the ACP child loads it through
-  `--patch`. The Managed Chat transport assigns `x-hw-agentarts-session-id` as
-  that id.
-- Explicit resume (`acpSessionId`, or a stored session binding) never
-  materializes: a missing archive stays 404 so callers can tell history was
-  lost. An assigned id that conflicts with the live entry or the stored binding
-  is rejected with 409.
-- A live entry remembers the upstream id it was opened with, including its
-  absence, so a different or dropped header cannot reuse it. A pre-upgrade
-  binding keeps its random DSH id across turns (only an explicit `acpSessionId`
-  is compared with the actual DSH id).
-- Explicit resumes and stored bindings check for unfinished attempts before
-  ACP resume. Only a first assignment can create or recover a session. The
+- The transport supplies `assignedSessionId` from the platform header or a
+  deterministic A2A / AG-UI conversation key. The runtime uses it directly
+  as the DSH persistence key. It does not read or write a local ID mapping.
+  The Host plugin prepares a missing archive through `agents.create`,
+  `sessions.flush` and `dispose` before the runtime calls `session/resume`.
+  On a Managed Chat continuation without a project override, the runtime
+  validates the persisted directory against the workspace before resume.
+- Explicit resume with `acpSessionId` only checks an archive. A missing
+  archive returns 404. A live entry rejects a changed assignment with 409.
+  Only an assigned ID can create or recover an archive. The
   [bootstrap plugin](../plugins/dsh-agentarts-session-bootstrap/README.md)
   scopes pending records to the store. It quarantines a verified, unchanged
   JSONL log under the DSH write lease. Unverified or remote archives stay
