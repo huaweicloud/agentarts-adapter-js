@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
+import { CredentialProviderChain } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
 import { SignJWT } from 'jose'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
@@ -49,14 +50,14 @@ afterEach(async () => {
     }
 })
 
-function request(route: string, { body, session = 'chat-test', headers = {} }:
-    { body?: object; session?: string; headers?: Record<string, string> } = {}) {
+function request(route: string, { body, session = 'chat-test', headers = {}, signal = AbortSignal.timeout(8000) }:
+    { body?: object; session?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
     return fetch(`${base}/${route}`, {
         method: body ? 'POST' : 'GET',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
             ...headers },
         body: body && JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
+        signal,
     })
 }
 
@@ -200,6 +201,29 @@ it('uses the forwarded gateway assertion only for the signed resource request', 
     const replay = await request('playground', { body, headers })
     expect(replay.status).toBe(403)
     await replay.text()
+})
+
+it('releases the Playground session on disconnect while OBS credentials are still pending', async () => {
+    const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/skill.zip'
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
+    const headers = { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(body) }
+    const credentials = Promise.withResolvers<never>()
+    const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials').mockReturnValue(credentials.promise)
+    const start = vi.spyOn(runner, 'runPlayground')
+    const controller = new AbortController()
+    try {
+        const pending = request('playground', { body, headers, signal: controller.signal })
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce(), { timeout: 3000 })
+        controller.abort()
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(start.mock.settledResults[0]?.type).toBe('rejected'))
+
+        const retry = await frames(await request('playground', { body: { query: 'hello' } }))
+        expect(retry.at(-1)?.event).toBe('chat.final')
+    } finally {
+        credentials.reject(new Error('late credential failure'))
+        lookup.mockRestore()
+    }
 })
 
 it('reports an authorized skill download failure before starting SSE without leaking the signed URL', async () => {

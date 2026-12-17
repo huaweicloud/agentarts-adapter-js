@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
@@ -136,6 +136,39 @@ test('Playground signs an unsigned OBS object with temporary container credentia
   })
   assert.equal(readFileSync(join(mountDir, 'test-skill', 'SKILL.md'), 'utf8'), markdown)
 })
+
+for (const reason of ['cancel', 'timeout']) {
+  test(`Playground stops waiting for OBS credentials on ${reason} and removes staging`, async (t) => {
+    const mountDir = join(tempDir(t), 'skills')
+    const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/skill.zip'
+    const controller = new AbortController()
+    const deadline = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+    const lookup = Promise.withResolvers()
+    const credentialFactory = t.mock.fn(() => lookup.promise)
+    const fetchImpl = t.mock.fn()
+    const preparation = preparePlaygroundSkills([{ name: 'test-skill', obs_url }], mountDir, {
+      credentialFactory, fetchImpl, signal: controller.signal,
+    })
+    assert.equal(credentialFactory.mock.callCount(), 1)
+    const cancelled = new Error('cancelled by caller')
+    if (reason === 'cancel') controller.abort(cancelled)
+    else deadline.abort()
+    const stopped = assert.rejects(preparation, reason === 'cancel'
+      ? (error) => error === cancelled
+      : { code: 'playground_skill_fetch_timeout' })
+    try {
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual(readdirSync(mountDir), [])
+      await stopped
+    } finally {
+      if (reason === 'cancel') lookup.reject(new Error('late credential failure'))
+      else lookup.resolve({ ak: 'test-ak', sk: 'test-sk' })
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(fetchImpl.mock.callCount(), 0)
+  })
+}
 
 test('Playground does not load container credentials for an unsigned non-OBS host', async (t) => {
   const mountDir = join(tempDir(t), 'skills')

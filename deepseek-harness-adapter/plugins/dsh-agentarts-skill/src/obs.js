@@ -10,6 +10,7 @@
  */
 
 import ObsClient from 'esdk-obs-nodejs'
+import { waitWithAbort } from './abort.js'
 
 export const AK_ENV = 'HUAWEICLOUD_SDK_AK'
 export const SK_ENV = 'HUAWEICLOUD_SDK_SK'
@@ -84,8 +85,9 @@ export async function playgroundObsDownloadUrl(value, { credentialFactory, signa
   const query = Object.fromEntries([...url.searchParams].filter(([name]) => !SIGNING_PARAMETER.test(name)))
   signal?.throwIfAborted()
   let credentials
-  try { credentials = await resolveObsCredentials(process.env, credentialFactory) }
-  catch {
+  try {
+    credentials = await waitWithAbort(resolveObsCredentials(process.env, credentialFactory), signal)
+  } catch {
     signal?.throwIfAborted()
     throw new PlaygroundSkillError('playground_skill_credentials_unavailable')
   }
