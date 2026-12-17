@@ -71,6 +71,25 @@ test('the session namespace prefix keeps the runtime session store out', () => {
 test('the cloud session id is the DSH session id under the namespace prefix', () => {
   assert.equal(cloudSessionId('memory-', 'session-1'), 'memory-session-1')
   assert.notEqual(cloudSessionId('memory-', 'session-1'), 'session-1')
+  // Letters, digits, "-", "_" and "." are the whole allowed alphabet.
+  assert.equal(cloudSessionId('mem_.-9', 'S-1'), 'mem_.-9S-1')
+})
+
+test('the complete cloud session id stays inside the AgentArts limits', () => {
+  const sessionId = 'a'.repeat(36)
+  // 28 + 36 = 64: the last legal prefix for a 36-character DSH session id.
+  assert.equal(cloudSessionId('p'.repeat(28), sessionId).length, 64)
+  assert.throws(() => cloudSessionId('p'.repeat(29), sessionId), {
+    message: /is 65 characters; AgentArts allows at most 64\. .*at most 28 characters \(configured: 29\)/,
+  })
+  // A prefix that fits a short session id can still be too long for a longer one.
+  assert.throws(() => cloudSessionId('memory-', 'a'.repeat(58)), {
+    message: /is 65 characters.*at most 6 characters \(configured: 7\)/,
+  })
+  assert.throws(() => cloudSessionId('memory-', 'a'.repeat(70)), /alone exceeds 64 characters/)
+  assert.throws(() => cloudSessionId('memory/', sessionId), /characters outside \[A-Za-z0-9\._-\]/)
+  assert.throws(() => cloudSessionId('memory-', 'session/1'), /characters outside \[A-Za-z0-9\._-\]/)
+  assert.throws(() => cloudSessionId('', sessionId), /must not be empty/)
 })
 
 test('recall.mode selects the recall strategy and defaults to tool', () => {

@@ -72,6 +72,12 @@ export const ENV_SESSION_ID_PREFIX = 'AGENTARTS_MEMORY_SESSION_ID_PREFIX'
  */
 export const DEFAULT_SESSION_ID_PREFIX = 'memory-'
 
+/** Maximum length of an AgentArts cloud Session id. */
+export const CLOUD_SESSION_ID_MAX_LENGTH = 64
+
+/** Characters an AgentArts cloud Session id accepts. */
+const CLOUD_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]+$/
+
 /** Default data-plane region (same as the SDK). */
 export const DEFAULT_REGION = 'cn-southwest-2'
 
@@ -146,12 +152,38 @@ export function resolveSessionIdPrefix(raw, env = process.env) {
 /**
  * The cloud Session id of a DSH session.
  *
+ * AgentArts limits a cloud Session id to 64 characters of `[A-Za-z0-9._-]`.
+ * The complete id is validated here, not just the prefix, because the prefix a
+ * deployment may use depends on the DSH session id it is prepended to: a
+ * 36-character id leaves 28 characters of prefix. Throwing gives the operator
+ * the actual room instead of a generic HTTP 400 from the platform.
+ *
  * @param {string} prefix - namespace prefix, see {@link resolveSessionIdPrefix}
  * @param {string} sessionId - DSH session id
  * @returns {string} the cloud Session id
  */
 export function cloudSessionId(prefix, sessionId) {
-  return `${prefix}${sessionId}`
+  if (prefix === '') throw new Error('sessionIdPrefix must not be empty')
+  const id = `${prefix}${sessionId}`
+  if (!CLOUD_SESSION_ID_PATTERN.test(id)) {
+    throw new Error(
+      `cloud Session id "${id}" contains characters outside [A-Za-z0-9._-]; ` +
+        'AgentArts cloud Session ids accept only letters, digits, "-", "_" and "." — ' +
+        `check sessionIdPrefix (${JSON.stringify(prefix)}) and the DSH session id`,
+    )
+  }
+  if (id.length > CLOUD_SESSION_ID_MAX_LENGTH) {
+    const room = CLOUD_SESSION_ID_MAX_LENGTH - sessionId.length
+    const advice =
+      room >= 0
+        ? `with a ${sessionId.length}-character DSH session id, sessionIdPrefix can be at most ${room} characters (configured: ${prefix.length})`
+        : `the ${sessionId.length}-character DSH session id alone exceeds ${CLOUD_SESSION_ID_MAX_LENGTH} characters`
+    throw new Error(
+      `cloud Session id "${id}" is ${id.length} characters; AgentArts allows at most ` +
+        `${CLOUD_SESSION_ID_MAX_LENGTH}. ${advice}`,
+    )
+  }
+  return id
 }
 
 /**

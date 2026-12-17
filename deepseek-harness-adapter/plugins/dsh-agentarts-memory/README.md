@@ -117,6 +117,12 @@ namespace — `memory-session-42` for the DSH session `session-42`. The prefix i
 configurable (`sessionIdPrefix`, or `$AGENTARTS_MEMORY_SESSION_ID_PREFIX`) and
 is never empty.
 
+AgentArts limits a cloud Session id to 64 characters of `[A-Za-z0-9._-]`. The
+complete id is checked before any request: with a 36-character DSH session id
+the prefix can be at most 28 characters, and an over-long or invalid id fails
+with an error naming the usable prefix length. The default prefix fits a
+36-character session id.
+
 The reason is the runtime session store
 ([`dsh-agentarts-session-persistence`](../dsh-agentarts-session-persistence/README.md)),
 which writes its Sessions under the bare DSH session id. The two plugins encode

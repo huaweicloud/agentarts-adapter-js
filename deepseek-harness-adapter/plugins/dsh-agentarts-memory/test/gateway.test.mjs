@@ -244,6 +244,22 @@ test('a configured prefix moves the cloud session into another namespace', async
   }
 })
 
+test('a cloud session id over the AgentArts limit is refused before any request', async () => {
+  const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
+  try {
+    await assert.rejects(
+      gatewayFor(stub.url, { sessionIdPrefix: 'p'.repeat(34) }).pushMessages('a'.repeat(36), [
+        { role: 'user', content: 'hi' },
+      ]),
+      // The error names the usable prefix length for this session id.
+      /at most 28 characters \(configured: 34\)/,
+    )
+    assert.equal(stub.requests.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
 test('pushMessages refuses a session the runtime session store owns', async () => {
   // The runtime store stamps `meta.harness` on the Sessions it owns; appending
   // to one would mix two message encodings in a single stream.

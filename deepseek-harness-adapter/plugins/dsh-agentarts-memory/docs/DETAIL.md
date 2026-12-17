@@ -101,6 +101,11 @@ namespace of the runtime session store
 (`dsh-agentarts-session-persistence`), which writes its Sessions under the bare
 DSH session id.
 
+The complete cloud Session id must fit the AgentArts limit of 64 characters from
+`[A-Za-z0-9._-]`. It is validated before the first request, and the error names
+the prefix length available for that DSH session id (28 characters for a
+36-character session id).
+
 The two encodings cannot share one Session:
 
 | | runtime session store | this plugin |
