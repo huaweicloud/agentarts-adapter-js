@@ -3,17 +3,21 @@ import assert from 'node:assert/strict'
 
 import {
   checkReady,
+  cloudSessionId,
   describeSwitches,
+  DEFAULT_SESSION_ID_PREFIX,
   ENV_ENDPOINT,
   ENV_REGION,
   ENV_REGION_ALT,
   ENV_REGION_OS,
   ENV_RERANK,
+  ENV_SESSION_ID_PREFIX,
   ENV_SPACE_ID,
   ENV_USER_ID,
   resolveConfig,
   resolveRegion,
   resolveRerank,
+  resolveSessionIdPrefix,
   STRATEGY_TYPES,
 } from '../src/config.js'
 
@@ -42,6 +46,31 @@ test('resolveConfig fills every default', () => {
   assert.equal(config.tools.enabled, true)
   // Capture is deliberately opt-in.
   assert.equal(config.capture.enabled, false)
+  // The cloud Session namespace never defaults to the bare DSH session id:
+  // the runtime session store owns that one.
+  assert.equal(config.sessionIdPrefix, DEFAULT_SESSION_ID_PREFIX)
+  assert.notEqual(config.sessionIdPrefix, '')
+})
+
+test('the session namespace prefix keeps the runtime session store out', () => {
+  // The runtime store (dsh-agentarts-session-persistence) writes its Sessions
+  // under the bare DSH session id; this plugin must never address that one.
+  assert.equal(resolveSessionIdPrefix({}, {}), 'memory-')
+  assert.equal(resolveSessionIdPrefix({ sessionIdPrefix: 'dsh-mem-' }, {}), 'dsh-mem-')
+  assert.equal(resolveSessionIdPrefix({}, { [ENV_SESSION_ID_PREFIX]: 'env-' }), 'env-')
+  // The environment wins over the patch row.
+  assert.equal(resolveSessionIdPrefix({ sessionIdPrefix: 'row-' }, { [ENV_SESSION_ID_PREFIX]: 'env-' }), 'env-')
+  // An empty prefix would put both plugins in one namespace: fall back.
+  assert.equal(resolveSessionIdPrefix({ sessionIdPrefix: '' }, {}), 'memory-')
+  assert.equal(resolveSessionIdPrefix({ sessionIdPrefix: '   ' }, {}), 'memory-')
+  assert.equal(resolveSessionIdPrefix({}, { [ENV_SESSION_ID_PREFIX]: '' }), 'memory-')
+  // A wrong type is ignored rather than throwing.
+  assert.equal(resolveSessionIdPrefix({ sessionIdPrefix: 7 }, {}), 'memory-')
+})
+
+test('the cloud session id is the DSH session id under the namespace prefix', () => {
+  assert.equal(cloudSessionId('memory-', 'session-1'), 'memory-session-1')
+  assert.notEqual(cloudSessionId('memory-', 'session-1'), 'session-1')
 })
 
 test('recall.mode selects the recall strategy and defaults to tool', () => {

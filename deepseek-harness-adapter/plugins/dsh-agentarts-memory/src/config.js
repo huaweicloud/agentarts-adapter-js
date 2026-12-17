@@ -16,6 +16,7 @@
  * | `AGENTARTS_MEMORY_DATA_ENDPOINT` | no | data-plane URL override |
  * | `AGENTARTS_MEMORY_USER_ID` | no | `actor_id`; must match the writer or recall silently returns nothing |
  * | `AGENTARTS_MEMORY_RERANK` | no | `1`/`true` on, `0`/`false` off, default on |
+ * | `AGENTARTS_MEMORY_SESSION_ID_PREFIX` | no | namespace prefix of the cloud Session ids, default `memory-` |
  *
  * The plugin is deliberately dependency-free: it does not import any
  * `@deepseek-ai/*` package, so it also does not export a schemastery `Config`.
@@ -57,6 +58,19 @@ export const ENV_USER_ID = 'AGENTARTS_MEMORY_USER_ID'
 
 /** Search reranking toggle (`1`/`true` on, `0`/`false` off). */
 export const ENV_RERANK = 'AGENTARTS_MEMORY_RERANK'
+
+/** Namespace prefix of the cloud Session ids this plugin owns. */
+export const ENV_SESSION_ID_PREFIX = 'AGENTARTS_MEMORY_SESSION_ID_PREFIX'
+
+/**
+ * Default namespace prefix of the cloud Session ids this plugin owns.
+ *
+ * The runtime session store (`dsh-agentarts-session-persistence`) writes its
+ * Sessions under the bare DSH session id. This plugin owns `<prefix><dsh
+ * session id>` instead, so both can write to the same Space without sharing
+ * one message stream.
+ */
+export const DEFAULT_SESSION_ID_PREFIX = 'memory-'
 
 /** Default data-plane region (same as the SDK). */
 export const DEFAULT_REGION = 'cn-southwest-2'
@@ -111,6 +125,36 @@ export function resolveRerank(env = process.env, fallback = true) {
 }
 
 /**
+ * Resolve the namespace prefix of the cloud Session ids this plugin owns.
+ *
+ * The prefix is what keeps this plugin and the runtime session store
+ * (`dsh-agentarts-session-persistence`) apart when both write to the same
+ * AgentArts Space: that plugin owns the bare DSH session id, this one owns
+ * `<prefix><dsh session id>`. An empty value falls back to the default,
+ * because an empty prefix would put both plugins back in one namespace —
+ * exactly the collision the prefix exists to prevent.
+ *
+ * @param {object|undefined} raw - bundle patch config
+ * @param {Record<string, string|undefined>} [env] - environment source
+ * @returns {string} a non-empty prefix
+ */
+export function resolveSessionIdPrefix(raw, env = process.env) {
+  const row = raw !== null && typeof raw === 'object' ? raw : {}
+  return asString(env[ENV_SESSION_ID_PREFIX]) || asString(row.sessionIdPrefix) || DEFAULT_SESSION_ID_PREFIX
+}
+
+/**
+ * The cloud Session id of a DSH session.
+ *
+ * @param {string} prefix - namespace prefix, see {@link resolveSessionIdPrefix}
+ * @param {string} sessionId - DSH session id
+ * @returns {string} the cloud Session id
+ */
+export function cloudSessionId(prefix, sessionId) {
+  return `${prefix}${sessionId}`
+}
+
+/**
  * Resolve a raw bundle config into a fully defaulted configuration.
  *
  * Precedence is environment first, then the patch row, then the built-in
@@ -151,6 +195,7 @@ export function resolveConfig(raw, env = process.env) {
     endpoint: asString(env[ENV_ENDPOINT]) || asString(r.endpoint),
     actorId: asString(env[ENV_USER_ID]) || asString(r.actorId) || DEFAULT_ACTOR_ID,
     assistantId: asString(r.assistantId) || 'dsh',
+    sessionIdPrefix: resolveSessionIdPrefix(r, env),
     timeoutMs: asNumber(r.timeoutMs, 5000, { min: 100, max: 120000 }),
     rerank: resolveRerank(env, asBool(r.rerank, true)),
     recall: {
