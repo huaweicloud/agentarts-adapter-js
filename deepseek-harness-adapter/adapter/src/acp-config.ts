@@ -15,7 +15,7 @@ export interface HostedDshConfig extends RuntimeConfig {
         selection?: DeploymentCredentialSelection) => Promise<DeploymentCredentials>
     preparePlaygroundDefaults?: (selection: DeploymentCredentialSelection, signal: AbortSignal) =>
         Promise<DeploymentCredentials | undefined>
-    /** Whether Chat users need isolated DSH execution sessions for memory. */
+    /** Whether a trusted Chat user may override the deployment memory actor. */
     memoryUserIsolationEnabled?: boolean
     /** An explicit AGENTARTS_MEMORY_USER_ID overrides every per-request user id. */
     memoryActorIdLocked?: boolean
@@ -30,6 +30,12 @@ function memoryActorLock(env: NodeJS.ProcessEnv, childEnvOverrides: Record<strin
         ? childEnvOverrides.AGENTARTS_MEMORY_USER_ID
         : parentActorForwarded ? env.AGENTARTS_MEMORY_USER_ID : undefined)?.trim() || undefined
     return { memoryActorIdLocked: explicit !== undefined }
+}
+
+function hasMemoryConfiguration(config: AdapterConfig | undefined, childEnvOverrides: Record<string, string>): boolean {
+    // The generated profile uses memory_config. Custom profiles may instead
+    // mount the plugin themselves and supply its coordinates through child env.
+    return config?.memory !== undefined || Boolean(childEnvOverrides.AGENTARTS_MEMORY_SPACE_ID?.trim())
 }
 
 export function requireDeploymentWorkloadAccessToken(): string {
@@ -48,7 +54,11 @@ export async function loadHostedDshConfig(
     const configFile = env.AGENTRUN_CONFIG_FILE || env.AGENT_METADATA_FILE
     const childEnvOverrides = parseAcpChildEnv(env.DSH_ACP_CHILD_ENV)
     if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) {
-        return { ...loadConfig(env), ...memoryActorLock(env, childEnvOverrides) }
+        return {
+            ...loadConfig(env),
+            ...memoryActorLock(env, childEnvOverrides),
+            memoryUserIsolationEnabled: hasMemoryConfiguration(undefined, childEnvOverrides),
+        }
     }
 
     const config = loadAdapterConfig({ env })
@@ -109,7 +119,7 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
             AGENTRUN_ACP_MCP_SERVERS: env.AGENTRUN_ACP_MCP_SERVERS || JSON.stringify(deployedServers),
         }),
         ...memoryActorLock(env, childEnvOverrides, config.memory !== undefined),
-        memoryUserIsolationEnabled: config.memory !== undefined,
+        memoryUserIsolationEnabled: hasMemoryConfiguration(config, childEnvOverrides),
     }
 }
 

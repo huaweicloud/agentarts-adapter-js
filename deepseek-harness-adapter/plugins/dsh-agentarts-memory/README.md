@@ -51,15 +51,15 @@ MCP server and the hook scripts:
 | `AGENTARTS_MEMORY_SESSION_ID_PREFIX` | | namespace prefix of the cloud Session ids this plugin writes | `memory-` |
 
 In the hosted Managed Chat integration, `actor_id` resolves as **explicit
-`AGENTARTS_MEMORY_USER_ID` → the current request's
+`AGENTARTS_MEMORY_USER_ID` → the current trusted-gateway request's
 `X-HW-AgentGateway-User-Id` → `memory_config.memory_user_id` → the patch row's
 `actorId` → `dsh-user`**. Automatic recall, both memory tools and post-session
 capture use the same Session-bound actor, and recall cache entries are
-partitioned by actor. When memory is configured, user-scoped requests use
-isolated DSH execution sessions without changing Managed Chat history ownership;
-without memory configuration the original session behavior is unchanged. Setting the global
-environment variable explicitly overrides every request user and therefore
-disables per-end-user isolation.
+partitioned by actor. The user id affects only memory: Chat session ids,
+history, active turns and DSH conversation boundaries remain unchanged. Bearer
+token mode ignores request user ids; trusted-gateway deployments must verify
+and overwrite the gateway user header. Setting the global environment variable
+explicitly overrides every request user and therefore disables per-end-user isolation.
 
 `HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` are **not** used: the data plane
 authenticates with the API key only and does no request signing. No SDK

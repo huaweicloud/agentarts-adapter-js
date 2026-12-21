@@ -29,7 +29,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { cloudSessionId } from './config.js'
+import { cloudSessionId, CLOUD_SESSION_ID_MAX_LENGTH } from './config.js'
 
 /**
  * Add a request-scoped actor namespace on top of the plugin's cloud Session
@@ -346,15 +346,20 @@ export class MemoryGateway {
     if (dshId === '') throw new GatewayError('http', 'session id must not be empty')
     if (!Array.isArray(messages) || messages.length === 0) return 0
 
-    const id = cloudSessionId(this.#config.sessionIdPrefix, dshId)
     const space = this.#spacePath()
+    const baseId = `${this.#config.sessionIdPrefix}${dshId}`
     const actorId = options.actorId ?? this.#config.actorId
-    // A local session id may be reused after a restart or by a direct caller.
-    // Never swallow a create conflict and then append another actor's messages
-    // to the original cloud session: request-scoped actors get a derived id.
-    const cloudId = options.actorId === undefined
-      ? id
-      : actorSessionId(String(this.#config.spaceId ?? '').trim(), id, actorId)
+    let cloudId
+    if (options.actorId === undefined && baseId.length <= CLOUD_SESSION_ID_MAX_LENGTH) {
+      // Preserve the main branch's readable IDs whenever they fit. This path
+      // also keeps the existing character validation for the complete id.
+      cloudId = cloudSessionId(this.#config.sessionIdPrefix, dshId)
+    } else {
+      // Validate the operator-controlled prefix, then hash the unbounded local
+      // id. The final 64-char id is valid regardless of the DSH id's length.
+      cloudSessionId(this.#config.sessionIdPrefix, '')
+      cloudId = actorSessionId(String(this.#config.spaceId ?? '').trim(), baseId, actorId)
+    }
 
     await this.#ensureSession(space, cloudId, actorId)
 

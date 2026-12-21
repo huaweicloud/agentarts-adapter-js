@@ -249,17 +249,29 @@ test('a configured prefix moves the cloud session into another namespace', async
   }
 })
 
-test('a cloud session id over the AgentArts limit is refused before any request', async () => {
+test('long DSH session ids produce valid cloud ids for global and request actors', async () => {
   const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
   try {
-    await assert.rejects(
-      gatewayFor(stub.url, { sessionIdPrefix: 'p'.repeat(34) }).pushMessages('a'.repeat(36), [
-        { role: 'user', content: 'hi' },
-      ]),
-      // The error names the usable prefix length for this session id.
-      /at most 28 characters \(configured: 34\)/,
-    )
-    assert.equal(stub.requests.length, 0)
+    const gateway = gatewayFor(stub.url)
+    const sessionId = 'a'.repeat(64)
+    await gateway.pushMessages(sessionId, [{ role: 'user', content: 'global actor' }])
+    await gateway.pushMessages(sessionId, [{ role: 'user', content: 'request actor' }], { actorId: 'user-a' })
+
+    const globalCreate = stub.requests[0]
+    const globalPush = stub.requests[1]
+    const requestCreate = stub.requests[2]
+    const requestPush = stub.requests[3]
+    const globalId = actorSessionId('space-1', `memory-${sessionId}`, 'dsh-user')
+    const requestId = actorSessionId('space-1', `memory-${sessionId}`, 'user-a')
+    assert.equal(globalCreate.body.id, globalId)
+    assert.equal(requestCreate.body.id, requestId)
+    assert.equal(globalCreate.body.actor_id, 'dsh-user')
+    assert.equal(requestCreate.body.actor_id, 'user-a')
+    assert.equal(globalId.length, 64)
+    assert.equal(requestId.length, 64)
+    assert.notEqual(globalId, requestId)
+    assert.ok(globalPush.url.endsWith(`/${globalId}/messages`))
+    assert.ok(requestPush.url.endsWith(`/${requestId}/messages`))
   } finally {
     await stub.close()
   }

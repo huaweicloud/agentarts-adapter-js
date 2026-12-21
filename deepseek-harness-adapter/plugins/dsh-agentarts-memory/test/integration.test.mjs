@@ -434,18 +434,18 @@ test('capture pushes turns when a session is disposed', async () => {
     const { ctx, log } = makeCtx()
     apply(ctx, CONFIGURED(stub.url, { recall: { enabled: false }, capture: { enabled: true }, tools: { enabled: false } }))
 
+    const sessionEvent = log.listeners.find((listener) => listener.name === 'session/event')
     const disposed = log.listeners.find((listener) => listener.name === 'session/disposed')
+    assert.ok(sessionEvent, 'capture must collect live session events')
     assert.ok(disposed, 'capture must listen for session/disposed')
 
-    disposed.handler({
-      id: 'session-1',
-      firstLiveSeq: 0,
-      seq: 2,
-      events: [
-        { type: 'user/message', data: { content: [{ type: 'text', text: '你好' }] } },
-        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你好，有什么可以帮你' }] } } },
-      ],
-    })
+    // Real DSH Sessions do not expose an `events` array. Only events published
+    // during this run are eligible; restored history is not replayed or re-uploaded.
+    const session = { id: 'session-1', seq: 2 }
+    sessionEvent.handler(session, { type: 'user/message', data: { content: [{ type: 'text', text: '你好' }] } })
+    sessionEvent.handler(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你好，有什么可以帮你' }] } } })
+    disposed.handler(session)
+    disposed.handler(session) // A repeated disposal has no events left to duplicate.
 
     // The hook is fire-and-forget; wait for the two requests to land.
     for (let attempt = 0; attempt < 100 && stub.requests.length < 2; attempt += 1) {
@@ -515,13 +515,7 @@ test('search, save and capture keep each session actor on every cloud write', as
     apply(ctx, CONFIGURED(stub.url, {
       recall: { mode: 'off' }, tools: { enabled: true }, capture: { enabled: true },
     }))
-    const makeSession = (id) => ({
-      id, firstLiveSeq: 0, seq: 2,
-      events: [
-        { type: 'user/message', data: { content: [{ type: 'text', text: `question-${id}` }] } },
-        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `answer-${id}` }] } } },
-      ],
-    })
+    const makeSession = (id) => ({ id, seq: 2 })
     const sessionA = makeSession('local-a')
     const sessionB = makeSession('local-b')
     actors.set(sessionA, 'user-a')
@@ -534,9 +528,17 @@ test('search, save and capture keep each session actor on every cloud write', as
       save.execute({ content: 'fact-A' }, { agent: { session: sessionA } }),
       save.execute({ content: 'fact-B' }, { agent: { session: sessionB } }),
     ])
+    const sessionEvent = log.listeners.find((listener) => listener.name === 'session/event')
     const disposed = log.listeners.find((listener) => listener.name === 'session/disposed')
-    disposed.handler(sessionA)
-    disposed.handler(sessionB)
+    for (const session of [sessionA, sessionB]) {
+      sessionEvent.handler(session, {
+        type: 'user/message', data: { content: [{ type: 'text', text: `question-${session.id}` }] },
+      })
+      sessionEvent.handler(session, {
+        type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `answer-${session.id}` }] } },
+      })
+      disposed.handler(session)
+    }
     for (let attempt = 0; attempt < 100 && stub.requests.filter((request) => request.url.endsWith('/messages')).length < 4; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }

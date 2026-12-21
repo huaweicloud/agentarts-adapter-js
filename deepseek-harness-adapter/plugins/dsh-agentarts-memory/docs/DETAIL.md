@@ -34,10 +34,13 @@ so one export configures every integration.
 used when the memories were written**, otherwise search returns HTTP 200 with
 zero records and no error. In hosted Managed Chat the order is explicit
 `AGENTARTS_MEMORY_USER_ID` (including a `DSH_ACP_CHILD_ENV` override), the
-current `X-HW-AgentGateway-User-Id`, `memory_config.memory_user_id`, the patch
-row, then `dsh-user`. The selected actor is bound to the exact DSH Session and
-shared by recall, search, save and capture; subagents inherit it through their
-parent Session. A broken subagent ancestry disables memory operations rather
+current trusted-gateway request's `X-HW-AgentGateway-User-Id`,
+`memory_config.memory_user_id`, the patch row, then `dsh-user`. Bearer token
+mode ignores request user ids because they are unauthenticated hints; a trusted
+gateway must verify and overwrite the header. The selected actor is bound to
+the exact DSH Session and shared by recall, search, save and capture, without
+changing Chat session ids, history, active turns or DSH conversation boundaries.
+Subagents inherit it through their parent Session. A broken subagent ancestry disables memory operations rather
 than falling back to a shared actor. Recall cache keys include the actor, and
 request-scoped writes add an actor-derived hash on top of the plugin-namespaced
 cloud session id, so a create conflict can never append another user's messages
@@ -83,16 +86,20 @@ Recall uses `recall.timeoutMs` (default 1000ms) for the search request, because
 it blocks the step that is about to call the model; `timeoutMs` (default 5000ms)
 still governs writes and capture. Either failure path degrades silently.
 
-**`capture.enabled`** (default `false`) — on `session/disposed` the dialogue turns
-of the session are pushed with `is_force_extract: true`, into the cloud Session
-of this plugin's namespace (see below). A request-scoped user adds a stable
-actor-derived namespace on top of that cloud id. The idempotency key binds the
-DSH session id to the session's current `seq`, so every capture is a distinct,
-accepted push within the corresponding cloud Session. Tool calls and tool
-results are not uploaded. Session creation and every pushed message carry the
-same resolved `actor_id` and `assistant_id`. Messages are the short-term store
-(`message_ttl_hours`, 7 days by default); long-term memory is always produced by
-platform extraction, never written directly by this plugin.
+**`capture.enabled`** (default `false`) — the plugin collects `user/message` and
+`assistant/message` from live `session/event` notifications, retaining at most
+`capture.maxMessages` recent events per Session. It does not read a
+`session.events` property, so restored history is not replayed or uploaded again.
+On `session/disposed`, those turns are pushed with `is_force_extract: true`, into
+the cloud Session of this plugin's namespace (see below), then the local event
+buffer is cleared. A request-scoped user adds a stable actor-derived namespace
+on top of that cloud id. The idempotency key binds the DSH session id to the
+session's current `seq`, so every capture is a distinct, accepted push within
+the corresponding cloud Session. Tool calls and tool results are not uploaded.
+Session creation and every pushed message carry the same resolved `actor_id`
+and `assistant_id`. Messages are the short-term store (`message_ttl_hours`, 7
+days by default); long-term memory is always produced by platform extraction,
+never written directly by this plugin.
 
 ## The cloud Session namespace
 
@@ -104,6 +111,12 @@ session id under this plugin's namespace:
 DSH session id      session-42
 cloud Session id    memory-session-42      # <sessionIdPrefix><dsh session id>
 ```
+
+Short, valid ids keep this readable form. A request-scoped actor or an overlong
+local id instead produces a stable 64-character SHA-256 id from the space,
+plugin-prefixed DSH id and effective actor. This avoids rejecting long DSH ids
+before the actor namespace is applied, and keeps every final id within the
+AgentArts limit.
 
 The prefix (`sessionIdPrefix`, or `$AGENTARTS_MEMORY_SESSION_ID_PREFIX`, default
 `memory-`) is never empty: an empty prefix would put this plugin back into the

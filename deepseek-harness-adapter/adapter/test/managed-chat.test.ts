@@ -132,7 +132,7 @@ it('forwards the gateway user id without changing Managed Chat history ownership
     const turn = mockTurn()
     turn.finish('shared chat history')
     await frames(await request('completions', { body: { query: 'remember this' }, userId: 'user-a' }))
-    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-a' }), expect.any(AbortSignal))
+    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-a', authMode: 'bearer_token' }), expect.any(AbortSignal))
 
     const ownHistory = await frames(await request('history?page_idx=1', { userId: 'user-a' }))
     expect(ownHistory.some(frame => frame.data.message?.content === 'shared chat history')).toBe(true)

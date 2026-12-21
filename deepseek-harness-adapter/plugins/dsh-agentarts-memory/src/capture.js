@@ -74,8 +74,25 @@ export function renderTurns(events, maxMessages) {
  * @param {(session: object|undefined) => string|null|undefined} actorFor - exact-session actor resolver
  */
 export function applyCapture(ctx, gateway, config, readiness, log, actorFor = () => undefined) {
+  /** Live dialogue events per exact Session; restored history is never replayed here. */
+  const liveEvents = new WeakMap()
+
+  ctx.on('session/event', (session, event) => {
+    if (!readiness.ok || !config.capture.enabled) return
+    if (session === null || typeof session !== 'object') return
+    if (event?.type !== 'user/message' && event?.type !== 'assistant/message') return
+
+    const events = liveEvents.get(session) ?? []
+    events.push(event)
+    // Keep memory bounded in long-lived sessions; renderTurns keeps the newest.
+    if (events.length > config.capture.maxMessages) events.shift()
+    liveEvents.set(session, events)
+  })
+
   ctx.on('session/disposed', (session) => {
     if (!readiness.ok || !config.capture.enabled) return
+    const events = liveEvents.get(session) ?? []
+    liveEvents.delete(session)
     const actorId = actorFor(session)
     if (actorId === null) {
       log.warn(`capture skipped for session ${String(session?.id)}: memory actor is unavailable`)
@@ -84,8 +101,6 @@ export function applyCapture(ctx, gateway, config, readiness, log, actorFor = ()
 
     void (async () => {
       try {
-        const start = Number.isInteger(session?.firstLiveSeq) ? session.firstLiveSeq : 0
-        const events = Array.isArray(session?.events) ? session.events.slice(start) : []
         const turns = renderTurns(events, config.capture.maxMessages)
         if (turns.length === 0) return
 

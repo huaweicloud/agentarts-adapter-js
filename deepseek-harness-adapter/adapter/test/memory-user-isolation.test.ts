@@ -6,6 +6,7 @@ import type { TurnOptions, TurnRequest } from '@agentarts/harness-dsh-runtime'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
 import { managedChatSessionKey } from '../src/managed-chat-sessions.js'
+import type { ProtocolAuthMode } from '../src/protocol-options.js'
 
 let directory: string
 beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'memory-actor-adapter-')) })
@@ -17,9 +18,10 @@ const metadata = JSON.stringify({
     memory_config: { id: 'space', api_key: 'memory-key', memory_user_id: 'metadata-user' },
 })
 
-async function setup(env: NodeJS.ProcessEnv = {}) {
+async function setup(env: NodeJS.ProcessEnv = {}, metadataText: string | undefined = metadata) {
     const config = await loadHostedDshConfig({
-        DSH_AGENT_CWD: directory, AGENTRUN_DIR: directory, agent_metadata: metadata, ...env,
+        DSH_AGENT_CWD: directory, AGENTRUN_DIR: directory,
+        ...(metadataText === undefined ? {} : { agent_metadata: metadataText }), ...env,
     })
     const dsh = new DshRunner(config)
     const calls: Array<{ request: TurnRequest; options?: TurnOptions }> = []
@@ -32,13 +34,13 @@ async function setup(env: NodeJS.ProcessEnv = {}) {
             cancel() {}, answerPermission: () => false,
         }
     })
-    const run = (userId?: string) => dsh.runManagedTurn({
-        principal, sessionId: 'external-session', requestId: 'request', query: 'hello', userId,
+    const run = (userId?: string, authMode: ProtocolAuthMode = 'trusted_gateway') => dsh.runManagedTurn({
+        principal, sessionId: 'external-session', requestId: 'request', query: 'hello', userId, authMode,
     }, new AbortController().signal)
     return { config, dsh, calls, run }
 }
 
-it('uses Chat user over metadata, keeps legacy fallback without a header, and isolates durable keys', async () => {
+it('uses a trusted Chat user only for memory and keeps the DSH session keyed by sessionId', async () => {
     const { config, dsh, calls, run } = await setup()
     try {
         expect(config.memoryUserIsolationEnabled).toBe(true)
@@ -49,12 +51,11 @@ it('uses Chat user over metadata, keeps legacy fallback without a header, and is
         await run('user-a')
         await run()
         expect(calls.map(call => call.options?.memoryActorId)).toEqual(['user-a', 'user-b', 'user-a', undefined])
-        expect(calls[0].request.sessionId).not.toBe(calls[1].request.sessionId)
-        expect(calls[0].request.sessionId).toBe(calls[2].request.sessionId)
-        expect(calls[0].request.assignedSessionId).toBe(calls[0].request.sessionId)
-        expect(calls[1].request.assignedSessionId).toBe(calls[1].request.sessionId)
-        expect(calls[3].request.sessionId).toBe(managedChatSessionKey(principal, 'external-session'))
-        expect(calls[3].request.assignedSessionId).toBe('external-session')
+        const sessionKey = managedChatSessionKey(principal, 'external-session')
+        for (const call of calls) {
+            expect(call.request.sessionId).toBe(sessionKey)
+            expect(call.request.assignedSessionId).toBe('external-session')
+        }
     } finally {
         await dsh.dispose()
     }
@@ -81,6 +82,38 @@ it('treats parent and DSH_ACP_CHILD_ENV memory actors as explicit overrides of C
         }
     }
 })
+
+it('ignores request user ids in bearer token mode without changing the session', async () => {
+    const { dsh, calls, run } = await setup()
+    try {
+        await run('user-a', 'bearer_token')
+        await run('user-a', 'trusted_gateway')
+        expect(calls.map(call => call.options?.memoryActorId)).toEqual([undefined, 'user-a'])
+        expect(calls[0].request.sessionId).toBe(calls[1].request.sessionId)
+        expect(calls[0].request.assignedSessionId).toBe('external-session')
+        expect(calls[1].request.assignedSessionId).toBe('external-session')
+    } finally {
+        await dsh.dispose()
+    }
+})
+
+it.each([undefined, '{"model_config":{"name":"model","api_key":"inline"}}'])(
+    'enables trusted memory actors when child env supplies the memory space (metadata=%s)',
+    async (metadataText) => {
+        const { config, dsh, calls, run } = await setup({
+            DSH_ACP_CHILD_ENV: '{"AGENTARTS_MEMORY_SPACE_ID":"child-space","HUAWEICLOUD_SDK_MEMORY_API_KEY":"child-key"}',
+        }, metadataText)
+        try {
+            expect(config.memoryUserIsolationEnabled).toBe(true)
+            expect(config.acpEnv.AGENTARTS_MEMORY_SPACE_ID).toBe('child-space')
+            await run('child-user')
+            expect(calls[0].options?.memoryActorId).toBe('child-user')
+            expect(calls[0].request.assignedSessionId).toBe('external-session')
+        } finally {
+            await dsh.dispose()
+        }
+    },
+)
 
 it('does not lock the Chat user when a parent actor is not forwarded without memory_config', async () => {
     const config = await loadHostedDshConfig({

@@ -16,8 +16,10 @@ interface ManagedChatTurn {
     sessionId: string
     requestId: string
     query: string
-    /** X-HW-AgentGateway-User-Id, extracted by the Managed Chat protocol. */
+    /** X-HW-AgentGateway-User-Id, used only for memory in trusted gateway mode. */
     userId?: string
+    /** Authentication mode of the current Managed Chat transport. */
+    authMode?: ProtocolAuthMode
     skills?: readonly string[]
     /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
@@ -98,17 +100,12 @@ export class DshRunner implements HarnessRunner {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
-        const memoryUserId = this.memoryUserIsolationEnabled ? request.userId : undefined
-        const key = managedChatSessionKey(request.principal, request.sessionId, memoryUserId)
-        // Preserve the platform-assigned raw id when memory is not configured or
-        // no user is supplied. A memory user gets a distinct stable DSH id so
-        // another user cannot resume its transcript or capture context.
-        const assignedSessionId = memoryUserId ? key : request.sessionId
-        // With no explicit environment override, only the current request's
-        // gateway user needs a Session binding. Metadata, patch and dsh-user
-        // remain the plugin's existing fallback chain when no header is present.
-        const memoryActorId = this.memoryActorIdLocked ? undefined : memoryUserId
-        return this.runtime.runTurn({ sessionId: key, assignedSessionId, prompt: request.query, cwd },
+        const key = managedChatSessionKey(request.principal, request.sessionId)
+        // userId never changes the DSH conversation. It only selects this turn's
+        // memory actor when a trusted gateway has authenticated the caller.
+        const memoryActorId = !this.memoryActorIdLocked && this.memoryUserIsolationEnabled &&
+            request.authMode === 'trusted_gateway' ? request.userId : undefined
+        return this.runtime.runTurn({ sessionId: key, assignedSessionId: request.sessionId, prompt: request.query, cwd },
             signal, { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
