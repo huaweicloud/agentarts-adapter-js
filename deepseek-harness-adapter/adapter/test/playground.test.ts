@@ -58,6 +58,7 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
         const launch = JSON.parse(await readFile(snapshot, 'utf8'))
         expect(launch).toMatchObject({
             allowedTools: '[]', browser: 'debug-browser', interpreter: true,
+            generalInterpreterEnabled: 'false',
             mcp: [{ name: 'debug-mcp', url: 'https://mcp.example/mcp', authenticated: true }],
         })
         expect(launch.patch).toContain('https://proxy.example/inference/v1')

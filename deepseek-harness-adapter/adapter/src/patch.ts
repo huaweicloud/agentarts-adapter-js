@@ -168,6 +168,13 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     withDependencies: true,
   },
   {
+    package: '@agentarts/dsh-agentarts-code-interpreter',
+    vendor: 'vendor/dsh-agentarts-code-interpreter',
+    source: '../../plugins/dsh-agentarts-code-interpreter/',
+    // The SDK code interpreter client is a runtime dependency of this bundle.
+    withDependencies: true,
+  },
+  {
     package: '@agentarts/dsh-agentarts-knowledge-base',
     vendor: 'vendor/dsh-agentarts-knowledge-base',
     source: '../../plugins/dsh-agentarts-knowledge-base/',

@@ -1075,6 +1075,8 @@ test('sdk loader: sdkModule injection wins and is validated', async () => {
 test('settings: the environment wins over the row, values are normalized', () => {
   const env = {
     DSH_AGENTARTS_BROWSER_NAME: 'env-browser',
+    DSH_AGENTARTS_BROWSER_ID: 'browser-001',
+    DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"obs_bucket":[],"future_key":{"keep":true}}',
     DSH_AGENTARTS_BROWSER_AUTH_TYPE: 'IAM',
     DSH_AGENTARTS_BROWSER_SESSION_TIMEOUT: '120',
     DSH_AGENTARTS_BROWSER_ALLOWED_DOMAINS: 'example.com, *.example.org',
@@ -1086,6 +1088,8 @@ test('settings: the environment wins over the row, values are normalized', () =>
   };
   const settings = resolveSettings({ browserName: 'config-browser' }, env);
   assert.equal(settings.browserName, 'env-browser');
+  assert.equal(settings.browserId, 'browser-001');
+  assert.deepEqual(settings.storageConfig, { obs_bucket: [], future_key: { keep: true } });
   assert.equal(settings.authType, 'IAM');
   assert.equal(settings.region, 'cn-southwest-2');
   assert.equal(settings.sessionTimeout, 120);

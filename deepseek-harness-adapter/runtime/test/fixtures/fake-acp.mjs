@@ -110,6 +110,7 @@ lines.on('line', (line) => {
                 allowedTools: process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS,
                 browser: process.env.DSH_AGENTARTS_BROWSER_NAME,
                 interpreter: process.env.AGENTARTS_PLAYGROUND_INTERPRETER !== undefined,
+                generalInterpreterEnabled: process.env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED,
                 mcp: (message.params.mcpServers ?? []).map(({ name, url, headers }) =>
                     ({ name, url, authenticated: headers?.some(header => header.name === 'Authorization') ?? false })),
             }))

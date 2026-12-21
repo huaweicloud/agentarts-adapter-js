@@ -79,6 +79,39 @@ it('keeps explicit model selection and forwards allowed_tools into the child env
     expect(withTools.acpEnv.AGENTARTS_ALLOWED_TOOLS).toBe('["read","read_image"]')
 })
 
+it('resolves tool credentials before starting the tool plugins', async () => {
+    const resolveApiKey = vi.fn(async (provider: string) => provider + '-key')
+    const config = await loadHostedDshConfig({
+        agent_metadata: JSON.stringify({
+            browser_config: {
+                name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY',
+                credential_provider_name: 'browser-provider', storage_config: {},
+            },
+            code_interpreter_config: {
+                name: 'ci', endpoint: 'https://ci.example', auth_type: 'API_KEY',
+                credential_provider_name: 'ci-provider',
+            },
+        }),
+    }, { resolveApiKey })
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY).toBeUndefined()
+    expect(resolveApiKey).not.toHaveBeenCalled()
+
+    const resolved = await config.prepareCredentials!('request-wat', new AbortController().signal)
+    expect(resolveApiKey.mock.calls).toEqual([
+        ['browser-provider', 'request-wat', expect.any(AbortSignal)],
+        ['ci-provider', 'request-wat', expect.any(AbortSignal)],
+    ])
+    expect(resolved.acpEnv).toMatchObject({
+        DSH_AGENTARTS_BROWSER_API_KEY: 'browser-provider-key',
+        HUAWEICLOUD_SDK_BROWSER_API_KEY: 'browser-provider-key',
+        DSH_AGENTARTS_CODE_INTERPRETER_API_KEY: 'ci-provider-key',
+        HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY: 'ci-provider-key',
+        DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{}',
+    })
+    expect(Object.values(resolved.acpEnv)).not.toContain('request-wat')
+})
+
 it('times out a credential provider without waiting for an uninterruptible request', async () => {
     const resolveApiKey = vi.fn(() => new Promise<string>(() => {}))
     const config = await loadHostedDshConfig({
