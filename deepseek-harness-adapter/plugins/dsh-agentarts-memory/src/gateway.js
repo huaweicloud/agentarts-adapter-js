@@ -27,6 +27,21 @@
  * @module dsh-agentarts-memory/gateway
  */
 
+import { createHash } from 'node:crypto'
+
+/**
+ * Namespace a request-scoped user's cloud session without exposing raw user or
+ * DSH session ids. Legacy writes without an override keep their original id.
+ *
+ * @param {string} spaceId - memory space id
+ * @param {string} sessionId - local DSH session id
+ * @param {string} actorId - request-scoped actor id
+ * @returns {string} stable 64-character cloud session id
+ */
+export function actorSessionId(spaceId, sessionId, actorId) {
+  return createHash('sha256').update(JSON.stringify([spaceId, sessionId, actorId])).digest('hex')
+}
+
 /** Failure of one gateway call. `code` is stable and safe to branch on. */
 export class GatewayError extends Error {
   /**
@@ -243,7 +258,7 @@ export class MemoryGateway {
    * Semantic search over the space.
    *
    * @param {string} query - natural language query
-   * @param {{topK?: number, minScore?: number, strategyType?: string, signal?: AbortSignal, timeoutMs?: number}} [options]
+   * @param {{topK?: number, minScore?: number, strategyType?: string, actorId?: string, signal?: AbortSignal, timeoutMs?: number}} [options]
    * @returns {Promise<MemoryHit[]>}
    */
   async search(query, options = {}) {
@@ -252,7 +267,7 @@ export class MemoryGateway {
       topK: options.topK ?? this.#config.recall.topK,
       minScore: options.minScore ?? this.#config.recall.minScore,
       strategyType: options.strategyType,
-      actorId: this.#config.actorId,
+      actorId: options.actorId ?? this.#config.actorId,
       assistantId: this.#config.assistantId,
       rerank: this.#config.rerank,
     })
@@ -281,9 +296,9 @@ export class MemoryGateway {
   /**
    * Push conversation messages so the platform extracts long-term memories.
    *
-   * @param {string} sessionId - DSH session id, reused as the cloud session id
+   * @param {string} sessionId - local DSH session id (actor-namespaced for request-scoped writes)
    * @param {Array<{role: string, content: string}>} messages - plain text turns
-   * @param {{idempotencyKey?: string}} [options] - per-batch key; defaults to the session id
+   * @param {{idempotencyKey?: string, actorId?: string}} [options] - per-batch key and session actor
    * @returns {Promise<number>} number of messages accepted
    */
   async pushMessages(sessionId, messages, options = {}) {
@@ -292,10 +307,17 @@ export class MemoryGateway {
     if (!Array.isArray(messages) || messages.length === 0) return 0
 
     const space = this.#spacePath()
+    const actorId = options.actorId ?? this.#config.actorId
+    // A local session id may be reused after a restart or by a direct caller.
+    // Never swallow a create conflict and then append another actor's messages
+    // to the original cloud session: request-scoped actors get a derived id.
+    const cloudId = options.actorId === undefined
+      ? id
+      : actorSessionId(String(this.#config.spaceId ?? '').trim(), id, actorId)
 
     /** @type {Record<string, unknown>} */
-    const sessionBody = { id }
-    if (this.#config.actorId !== '') sessionBody.actor_id = this.#config.actorId
+    const sessionBody = { id: cloudId }
+    if (actorId !== '') sessionBody.actor_id = actorId
     if (this.#config.assistantId !== '') sessionBody.assistant_id = this.#config.assistantId
 
     try {
@@ -307,12 +329,14 @@ export class MemoryGateway {
       if (error?.code !== 'http' || !/exist|conflict|duplicate|409/i.test(message)) throw error
     }
 
-    const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(id)}/messages`, {
+    const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(cloudId)}/messages`, {
       body: {
         // `parts`, not `content`: the SDK's TextMessage.toDict shape.
         messages: messages.map((message) => ({
           role: message.role === 'assistant' ? 'assistant' : 'user',
           parts: [{ type: 'text', text: message.content }],
+          ...(actorId === '' ? {} : { actor_id: actorId }),
+          ...(this.#config.assistantId === '' ? {} : { assistant_id: this.#config.assistantId }),
         })),
         is_force_extract: true,
         idempotency_key: options.idempotencyKey ?? id,

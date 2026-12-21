@@ -12,6 +12,8 @@ interface ManagedChatTurn {
     sessionId: string
     requestId: string
     query: string
+    /** X-HW-AgentGateway-User-Id, extracted by the Managed Chat protocol. */
+    userId?: string
     skills?: readonly string[]
     /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
@@ -37,10 +39,12 @@ export class DshRunner implements HarnessRunner {
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private credentialSetup?: Promise<void>
     private managedSessions?: ManagedChatSessions
+    private readonly memoryActorIdLocked: boolean
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, ...config }: HostedDshConfig) {
+    constructor({ prepareCredentials, memoryActorIdLocked = false, ...config }: HostedDshConfig) {
         this.prepareCredentials = prepareCredentials
+        this.memoryActorIdLocked = memoryActorIdLocked
         this.runtime = new AcpRuntime(config, true)
     }
 
@@ -81,17 +85,21 @@ export class DshRunner implements HarnessRunner {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
-        const key = managedChatSessionKey(request.principal, request.sessionId)
+        const key = managedChatSessionKey(request.principal, request.sessionId, request.userId)
+        // With no explicit environment override, only the current request's
+        // gateway user needs a Session binding. Metadata, patch and dsh-user
+        // remain the plugin's existing fallback chain when no header is present.
+        const memoryActorId = this.memoryActorIdLocked ? undefined : request.userId
         return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd },
             signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
-                interactivePermissions: true, turnControl: true, skills: request.skills })
+                interactivePermissions: true, turnControl: true, skills: request.skills, memoryActorId })
             .catch(error => { throw toRuntimeError(error) })
     }
 
-    getManagedSession(principal: ExecutionPrincipal, sessionId: string) {
-        return this.getManagedSessions().get(managedChatSessionKey(principal, sessionId))
+    getManagedSession(principal: ExecutionPrincipal, sessionId: string, userId?: string) {
+        return this.getManagedSessions().get(managedChatSessionKey(principal, sessionId, userId))
     }
 
     private getManagedSessions() {

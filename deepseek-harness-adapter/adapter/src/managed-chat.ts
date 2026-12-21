@@ -60,7 +60,7 @@ function* chunks(text: string) {
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
     const active = new Map<string, ActiveTurn | null>()
     const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
-    const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
+    const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId, ctx.userId)
 
     async function record(key: string, ctx: ManagedChatContext, state: ActiveTurn, message: ManagedAgentHistoryMessage, terminal = false) {
         const index = terminal ? Number.MAX_SAFE_INTEGER : state.messageIndex++
@@ -182,7 +182,8 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             let turn: TurnHandle | undefined
             try {
                 turn = await runner.runManagedTurn({ principal: ctx.principal, sessionId: ctx.sessionId,
-                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined, skills: body.skills }, ctx.signal)
+                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined,
+                    skills: body.skills, userId: ctx.userId }, ctx.signal)
                 const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
                     startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
                 await record(key, ctx, state, { role: 'user', content: body.query })

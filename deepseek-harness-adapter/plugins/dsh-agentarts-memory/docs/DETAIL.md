@@ -30,9 +30,17 @@ integration.
 
 `actor_id` is the recall filter that matters most: it **must equal the actor id
 used when the memories were written**, otherwise search returns HTTP 200 with
-zero records and no error. The default `dsh-user` is consistent for
-recall + capture within this plugin, but a deployment that writes memory through
-another integration has to export `AGENTARTS_MEMORY_USER_ID` to match it.
+zero records and no error. In hosted Managed Chat the order is explicit
+`AGENTARTS_MEMORY_USER_ID` (including a `DSH_ACP_CHILD_ENV` override), the
+current `X-HW-AgentGateway-User-Id`, `memory_config.memory_user_id`, the patch
+row, then `dsh-user`. The selected actor is bound to the exact DSH Session and
+shared by recall, search, save and capture; subagents inherit it through their
+parent Session. A broken subagent ancestry disables memory operations rather
+than falling back to a shared actor. Recall cache keys include the actor, and
+request-scoped writes use a cloud session id derived from space, DSH session
+and actor so a create conflict can never append another user's messages to an
+old cloud session. Explicitly setting the global environment variable overrides
+all request users and therefore opts out of per-end-user isolation.
 
 ## Switch semantics
 
@@ -73,11 +81,14 @@ it blocks the step that is about to call the model; `timeoutMs` (default 5000ms)
 still governs writes and capture. Either failure path degrades silently.
 
 **`capture.enabled`** (default `false`) — on `session/disposed` the dialogue turns
-of the session are pushed with `is_force_extract: true`, using the DSH session id
-both as the cloud session id and as the idempotency key. Tool calls and tool
-results are not uploaded. Messages are the short-term store (`message_ttl_hours`,
-7 days by default); long-term memory is always produced by platform extraction,
-never written directly by this plugin.
+of the session are pushed with `is_force_extract: true`. Legacy writes reuse the
+DSH session id as the cloud session id; a request-scoped user instead gets a
+stable actor-namespaced cloud id. The DSH session id and current seq form the
+idempotency key within that cloud session. Tool calls and tool results are not
+uploaded. Session creation and every pushed message carry the same resolved
+`actor_id` and `assistant_id`. Messages are the short-term store
+(`message_ttl_hours`, 7 days by default); long-term memory is always produced by
+platform extraction, never written directly by this plugin.
 
 ## Known limitations
 

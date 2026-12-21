@@ -11,6 +11,7 @@ import {
   buildSearchBody,
   GatewayError,
   MemoryGateway,
+  actorSessionId,
   normalizeHit,
   normalizeSearchResponse,
   resolveBaseUrl,
@@ -203,8 +204,12 @@ test('pushMessages creates the session then posts parts-shaped messages', async 
     assert.equal(push.url, '/v1/core/spaces/space-1/sessions/session-1/messages')
     assert.equal(push.body.is_force_extract, true)
     assert.equal(push.body.idempotency_key, 'session-1')
-    assert.deepEqual(push.body.messages[0], { role: 'user', parts: [{ type: 'text', text: 'hi' }] })
-    assert.deepEqual(push.body.messages[1], { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] })
+    assert.deepEqual(push.body.messages[0], {
+      role: 'user', parts: [{ type: 'text', text: 'hi' }], actor_id: 'dsh-user', assistant_id: 'dsh',
+    })
+    assert.deepEqual(push.body.messages[1], {
+      role: 'assistant', parts: [{ type: 'text', text: 'hello' }], actor_id: 'dsh-user', assistant_id: 'dsh',
+    })
   } finally {
     await stub.close()
   }
@@ -303,4 +308,36 @@ test('an empty space id is reported separately from a missing key', async () => 
     assert.match(error.message, /AGENTARTS_MEMORY_SPACE_ID/)
     return true
   })
+})
+
+test('request actor overrides search and namespaces writes for the same local session', async () => {
+  const stub = await startStub()
+  try {
+    const gateway = gatewayFor(stub.url)
+    await gateway.search('shared query', { actorId: 'user-a' })
+    assert.equal(stub.requests[0].body.actor_id, 'user-a')
+
+    await gateway.pushMessages('same-local-session', [{ role: 'user', content: 'A' }], { actorId: 'user-a' })
+    await gateway.pushMessages('same-local-session', [{ role: 'user', content: 'B' }], { actorId: 'user-b' })
+
+    const createA = stub.requests[1]
+    const pushA = stub.requests[2]
+    const createB = stub.requests[3]
+    const pushB = stub.requests[4]
+    assert.equal(createA.body.actor_id, 'user-a')
+    assert.equal(createB.body.actor_id, 'user-b')
+    assert.equal(createA.body.id, actorSessionId('space-1', 'same-local-session', 'user-a'))
+    assert.equal(createB.body.id, actorSessionId('space-1', 'same-local-session', 'user-b'))
+    assert.notEqual(createA.body.id, createB.body.id)
+    assert.equal(createA.body.id, actorSessionId('space-1', 'same-local-session', 'user-a'))
+    assert.notEqual(pushA.url, pushB.url)
+    assert.ok(pushA.url.endsWith(`/${createA.body.id}/messages`))
+    assert.ok(pushB.url.endsWith(`/${createB.body.id}/messages`))
+    assert.equal(pushA.body.messages[0].actor_id, 'user-a')
+    assert.equal(pushB.body.messages[0].actor_id, 'user-b')
+    assert.equal(pushA.body.messages[0].assistant_id, 'dsh')
+    assert.equal(pushB.body.messages[0].assistant_id, 'dsh')
+  } finally {
+    await stub.close()
+  }
 })

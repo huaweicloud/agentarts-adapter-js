@@ -39,10 +39,11 @@ afterEach(async () => {
     }
 })
 
-function request(route: string, { body, session = 'chat-test' }: { body?: object; session?: string } = {}) {
+function request(route: string, { body, session = 'chat-test', userId }: { body?: object; session?: string; userId?: string } = {}) {
     return fetch(`${base}/${route}`, {
         method: body ? 'POST' : 'GET',
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session },
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
+            ...(userId ? { 'x-hw-agentgateway-user-id': userId } : {}) },
         body: body && JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
     })
@@ -109,6 +110,20 @@ it('streams bounded text and usage and retains failure details in session histor
     ])
     expect(history.at(-1)?.data.status).toBe('done')
     expect(await frames(await request('history?page_idx=1', { session: 'other-chat' }))).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ status: 'done' }) }),
+    ])
+})
+
+it('forwards the gateway user id and isolates Managed Chat history by user', async () => {
+    const turn = mockTurn()
+    turn.finish('private to user A')
+    await frames(await request('completions', { body: { query: 'remember this' }, userId: 'user-a' }))
+    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-a' }), expect.any(AbortSignal))
+
+    const ownHistory = await frames(await request('history?page_idx=1', { userId: 'user-a' }))
+    expect(ownHistory.some(frame => frame.data.message?.content === 'private to user A')).toBe(true)
+    const otherHistory = await frames(await request('history?page_idx=1', { userId: 'user-b' }))
+    expect(otherHistory).toEqual([
         expect.objectContaining({ data: expect.objectContaining({ status: 'done' }) }),
     ])
 })

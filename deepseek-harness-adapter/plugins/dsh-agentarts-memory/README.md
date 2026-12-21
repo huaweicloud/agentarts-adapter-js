@@ -49,6 +49,16 @@ MCP server and the hook scripts:
 | `AGENTARTS_MEMORY_USER_ID` | ⚠️ | `actor_id`; **must equal the writer's actor id**, otherwise recall returns empty results with no error | `dsh-user` |
 | `AGENTARTS_MEMORY_RERANK` | | search reranking: `1`/`true` on, `0`/`false` off | on |
 
+In the hosted Managed Chat integration, `actor_id` resolves as **explicit
+`AGENTARTS_MEMORY_USER_ID` → the current request's
+`X-HW-AgentGateway-User-Id` → `memory_config.memory_user_id` → the patch row's
+`actorId` → `dsh-user`**. Automatic recall, both memory tools and post-session
+capture use the same Session-bound actor, and recall cache entries are
+partitioned by actor. Subsequent history/interrupt/answer requests for a
+user-scoped Chat session must carry the same user Header. Setting the global
+environment variable explicitly overrides every request user and therefore
+disables per-end-user isolation.
+
 `HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` are **not** used: the data plane
 authenticates with the API key only and does no request signing. No SDK
 checkout, build step or npm dependency is needed — the data-plane client is part

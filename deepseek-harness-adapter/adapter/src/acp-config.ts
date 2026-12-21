@@ -10,6 +10,19 @@ import type { AdapterConfig } from './types.js'
 export interface HostedDshConfig extends RuntimeConfig {
     prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal) =>
         Promise<Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>>
+    /** An explicit AGENTARTS_MEMORY_USER_ID overrides every per-request user id. */
+    memoryActorIdLocked?: boolean
+}
+
+function memoryActorLock(env: NodeJS.ProcessEnv, childEnvOverrides: Record<string, string> = {},
+    parentActorForwarded = false): Pick<HostedDshConfig, 'memoryActorIdLocked'> {
+    // DSH_ACP_CHILD_ENV is applied last in the child, so it is also the final
+    // explicit environment value for priority purposes (including an empty override).
+    const hasOverride = Object.prototype.hasOwnProperty.call(childEnvOverrides, 'AGENTARTS_MEMORY_USER_ID')
+    const explicit = (hasOverride
+        ? childEnvOverrides.AGENTARTS_MEMORY_USER_ID
+        : parentActorForwarded ? env.AGENTARTS_MEMORY_USER_ID : undefined)?.trim() || undefined
+    return { memoryActorIdLocked: explicit !== undefined }
 }
 
 /** Prepare the DSH-specific deployment config before assembling the shared protocol adapter. */
@@ -18,9 +31,11 @@ export async function loadHostedDshConfig(
     provider: CredentialProvider = SdkCredentialProvider.fromRegion(resolveRegion(env)),
 ): Promise<HostedDshConfig> {
     const configFile = env.AGENTRUN_CONFIG_FILE || env.AGENT_METADATA_FILE
-    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) return loadConfig(env)
-
     const childEnvOverrides = parseAcpChildEnv(env.DSH_ACP_CHILD_ENV)
+    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) {
+        return { ...loadConfig(env), ...memoryActorLock(env, childEnvOverrides) }
+    }
+
     const config = loadAdapterConfig({ env })
 
     const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
@@ -38,7 +53,7 @@ export async function loadHostedDshConfig(
 }
 
 function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
-    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials): RuntimeConfig {
+    childEnvOverrides: Record<string, string>, credentials?: ResolvedCredentials): HostedDshConfig {
     const childEnv = buildChildEnv(config, env, credentials)
     childEnv.agent_metadata = JSON.stringify({
         skills: config.skills,
@@ -61,16 +76,19 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
     // The profile embeds the normalized AgentArts endpoint. The legacy provider still reads its own base URL.
     const legacyBaseUrl = env.DEEPSEEK_BASE_URL || model?.base_url
     if (typeof legacyBaseUrl === 'string' && legacyBaseUrl) childEnv.DEEPSEEK_BASE_URL = legacyBaseUrl
-    return loadConfig({
-        ...env,
-        // Runtime credentials are resolved above; do not re-read managed metadata here.
-        agent_metadata: '{}',
-        DSH_ACP_MODEL: env.DSH_ACP_MODEL || modelName,
-        DSH_AGENT_CWD: env.DSH_AGENT_CWD || env.DSH_ACP_CWD || env.AGENTRUN_DSH_CWD,
-        DSH_SYSTEM_PROMPT: env.DSH_SYSTEM_PROMPT || config.systemPrompt,
-        DSH_ACP_CHILD_ENV: JSON.stringify({ ...childEnv, ...childEnvOverrides }),
-        AGENTRUN_ACP_MCP_SERVERS: env.AGENTRUN_ACP_MCP_SERVERS || JSON.stringify(deployedServers),
-    })
+    return {
+        ...loadConfig({
+            ...env,
+            // Runtime credentials are resolved above; do not re-read managed metadata here.
+            agent_metadata: '{}',
+            DSH_ACP_MODEL: env.DSH_ACP_MODEL || modelName,
+            DSH_AGENT_CWD: env.DSH_AGENT_CWD || env.DSH_ACP_CWD || env.AGENTRUN_DSH_CWD,
+            DSH_SYSTEM_PROMPT: env.DSH_SYSTEM_PROMPT || config.systemPrompt,
+            DSH_ACP_CHILD_ENV: JSON.stringify({ ...childEnv, ...childEnvOverrides }),
+            AGENTRUN_ACP_MCP_SERVERS: env.AGENTRUN_ACP_MCP_SERVERS || JSON.stringify(deployedServers),
+        }),
+        ...memoryActorLock(env, childEnvOverrides, config.memory !== undefined),
+    }
 }
 
 async function resolveDeploymentCredentials(config: AdapterConfig, provider: CredentialProvider,

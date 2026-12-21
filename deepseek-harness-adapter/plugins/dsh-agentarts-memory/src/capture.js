@@ -71,10 +71,16 @@ export function renderTurns(events, maxMessages) {
  * @param {object} config - resolved configuration
  * @param {{ok: boolean}} readiness - result of `checkReady` at activation
  * @param {{warn: Function}} log - logger from `createLogger`
+ * @param {(session: object|undefined) => string|null|undefined} actorFor - exact-session actor resolver
  */
-export function applyCapture(ctx, gateway, config, readiness, log) {
+export function applyCapture(ctx, gateway, config, readiness, log, actorFor = () => undefined) {
   ctx.on('session/disposed', (session) => {
     if (!readiness.ok || !config.capture.enabled) return
+    const actorId = actorFor(session)
+    if (actorId === null) {
+      log.warn(`capture skipped for session ${String(session?.id)}: memory actor is unavailable`)
+      return
+    }
 
     void (async () => {
       try {
@@ -88,6 +94,7 @@ export function applyCapture(ctx, gateway, config, readiness, log) {
         // current seq (monotonic per append) so each capture is a distinct, accepted push.
         const pushed = await gateway.pushMessages(String(session.id), turns, {
           idempotencyKey: `${session.id}:${session.seq}`,
+          actorId,
         })
         log.info(`captured ${pushed} message(s) from session ${String(session.id)}`)
       } catch (error) {
