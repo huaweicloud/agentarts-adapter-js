@@ -1,10 +1,12 @@
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
+import { CredentialProviderChain } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
+import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
 import { DshRunner } from '../src/dsh.js'
@@ -13,24 +15,34 @@ import { prepareHostedHarness } from '../src/hosted.js'
 const token = 'managed-chat-regression-token-with-32-bytes'
 const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 let directory: string
-let hosted: ReturnType<typeof prepareHostedHarness>
+let hosted: ReturnType<typeof prepareHostedHarness> | undefined
 let runner: DshRunner
-let base: string
+let base: Promise<string> | undefined
 
 beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'managed-chat-test-'))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', undefined)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', undefined)
     vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', directory)
-    runner = new DshRunner(loadConfig({
+    const config = loadConfig({
         AGENTRUN_DIR: directory, DSH_AGENT_CWD: directory,
         DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
-    }))
+    })
+    config.acpEnv.FAKE_ACP_PLAYGROUND_SNAPSHOT = join(directory, 'snapshot.json')
+    runner = new DshRunner(config)
     vi.spyOn(runner, 'start').mockResolvedValue()
+    hosted = undefined
+    base = undefined
+})
+
+// Mount after the test selects the deployment's authentication mode.
+async function listen() {
     hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
     const server = hosted.listen()
     await once(server, 'listening')
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat`
-})
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat`
+}
 
 afterEach(async () => {
     try { await hosted?.stop() } finally {
@@ -39,13 +51,15 @@ afterEach(async () => {
     }
 })
 
-function request(route: string, { body, session = 'chat-test', userId }: { body?: object; session?: string; userId?: string } = {}) {
-    return fetch(`${base}/${route}`, {
+async function request(route: string, { body, session = 'chat-test', userId, headers = {}, signal = AbortSignal.timeout(8000) }:
+    { body?: object; session?: string; userId?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
+    base ??= listen()
+    return fetch(`${await base}/${route}`, {
         method: body ? 'POST' : 'GET',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
-            ...(userId ? { 'x-hw-agentgateway-user-id': userId } : {}) },
+            ...(userId ? { 'x-hw-agentgateway-user-id': userId } : {}), ...headers },
         body: body && JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
+        signal,
     })
 }
 
@@ -114,18 +128,16 @@ it('streams bounded text and usage and retains failure details in session histor
     ])
 })
 
-it('forwards the gateway user id and isolates Managed Chat history by user', async () => {
+it('forwards the gateway user id without changing Managed Chat history ownership', async () => {
     const turn = mockTurn()
-    turn.finish('private to user A')
+    turn.finish('shared chat history')
     await frames(await request('completions', { body: { query: 'remember this' }, userId: 'user-a' }))
     expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-a' }), expect.any(AbortSignal))
 
     const ownHistory = await frames(await request('history?page_idx=1', { userId: 'user-a' }))
-    expect(ownHistory.some(frame => frame.data.message?.content === 'private to user A')).toBe(true)
+    expect(ownHistory.some(frame => frame.data.message?.content === 'shared chat history')).toBe(true)
     const otherHistory = await frames(await request('history?page_idx=1', { userId: 'user-b' }))
-    expect(otherHistory).toEqual([
-        expect.objectContaining({ data: expect.objectContaining({ status: 'done' }) }),
-    ])
+    expect(otherHistory.some(frame => frame.data.message?.content === 'shared chat history')).toBe(true)
 })
 
 it('streams the committed long answer when the DSH preview differs, and records the same successful history', async () => {
@@ -140,6 +152,157 @@ it('streams the committed long answer when the DSH preview differs, and records 
 
     const history = await frames(await request('history?page_idx=1'))
     expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(output)
+})
+
+it('runs the SDK Playground route and resumes approval through completions', async () => {
+    const first = await frames(await request('playground', {
+        body: { query: 'permission', system_prompt: 'Playground only', skills: [], tools: { mcp_config: [] } },
+    }))
+    const question = first.at(-1)!
+    expect(question.event).toBe('chat.ask_user_question')
+    const response = await request('completions', { body: {
+        request_id: question.data.request_id, source: 'permission_interrupt', status: 'answered',
+        answers: [{ selected_options: ['Allow once'] }],
+    } })
+    const resumed = await frames(response)
+    expect(resumed.at(-1)).toMatchObject({ event: 'chat.final', data: { request_id: first[0].data.request_id } })
+    expect(resumed.find(frame => frame.event === 'chat.delta')?.data.content).toBe('allow-once')
+    const normal = await frames(await request('completions', { body: { query: 'ordinary follow-up' } }))
+    expect(normal.find(frame => frame.event === 'chat.delta')?.data.content).toBe('Hello')
+})
+
+const modelConfig = { base_url: 'https://model.example/v1', name: 'debug-model', use_model_proxy: false }
+
+it.each([
+    { shared: undefined, chat: undefined },
+    { shared: 'trusted_gateway', chat: 'bearer_token' },
+])('keeps resource overrides out of direct mode (shared=$shared, chat=$chat)', async ({ shared, chat }) => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', shared)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', chat)
+    const headers = {
+        'x-hw-agentarts-playground-authorization': 'untrusted',
+        'x-hw-agentgateway-workload-access-token': 'untrusted',
+    }
+    const skill = { obs: { name: 'test-skill', obs_url: 'https://obs.example/skill.zip?Signature=example' } }
+    const mcp = { id: '15218c5b-1bdb-48b2-9b96-778febc821d4', name: 'debug-mcp', endpoint: 'https://mcp.example/mcp' }
+    for (const override of [
+        { model_config: modelConfig },
+        { skills: [skill] },
+        { tools: { mcp_config: [mcp] } },
+        { tools: { browser: { name: 'debug-browser', endpoint: 'https://browser.example' } } },
+        { tools: { code_interpreter: { name: 'debug-interpreter', endpoint: 'https://code.example' } } },
+    ]) {
+        const response = await request('playground', { body: { query: 'hello', ...override }, headers })
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_required' })
+    }
+    const normal = await frames(await request('playground', {
+        body: { query: 'hello', skills: [], tools: { mcp_config: [] } },
+    }))
+    expect(normal.at(-1)?.event).toBe('chat.final')
+})
+
+it.each([
+    { shared: 'trusted_gateway', chat: undefined },
+    { shared: 'bearer_token', chat: 'trusted_gateway' },
+])('uses the Managed Chat gateway mode for model overrides (shared=$shared, chat=$chat)', async ({ shared, chat }) => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', shared)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', chat)
+    vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', undefined)
+    const response = await request('playground', { body: { query: 'hello', model_config: modelConfig } })
+    expect((await frames(response)).at(-1)?.event).toBe('chat.final')
+    const snapshot = JSON.parse(await readFile(join(directory, 'snapshot.json'), 'utf8'))
+    expect(snapshot.patch).toContain(modelConfig.base_url)
+})
+
+it('still requires a WAT for an explicit credential provider behind the gateway', async () => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    const response = await request('playground', { body: {
+        query: 'hello', model_config: { ...modelConfig, credential_provider_name: 'model-key' },
+    } })
+    expect(response.status).toBe(401)
+    await response.text()
+})
+
+it.each([true, false])('loads a gateway-approved skill (presigned=%s)', async presigned => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('HUAWEICLOUD_SDK_AK', 'fixture-ak')
+    vi.stubEnv('HUAWEICLOUD_SDK_SK', 'fixture-sk')
+    vi.stubEnv('HUAWEICLOUD_SDK_SECURITY_TOKEN', 'fixture-sts')
+    vi.stubEnv('HUAWEICLOUD_SDK_IDP_ID', undefined)
+    const source = 'https://test-bucket.obs.dualstack.cn-southwest-301.beta.myhuaweicloud.com:443/skill.zip'
+    const obs_url = source + (presigned ? '?AccessKeyId=original&Expires=2000000000&Signature=original%3D' : '')
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
+    const archive = zipSync({ 'package/SKILL.md': Buffer.from('---\nname: test-skill\ndescription: Example skill\n---\n') })
+    const originalFetch = globalThis.fetch
+    const download = vi.fn(async (_url: string) => new Response(Buffer.from(archive)))
+    vi.stubGlobal('fetch', (target: string, options?: RequestInit) =>
+        target.startsWith('http://127.0.0.1:') ? originalFetch(target, options) : download(target))
+    const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials')
+    try {
+        const result = await frames(await request('playground', { body }))
+        expect(result.at(-1)?.event).toBe('chat.final')
+        expect(download).toHaveBeenCalledOnce()
+        expect(lookup).toHaveBeenCalledTimes(presigned ? 0 : 1)
+        const [url] = download.mock.calls[0]
+        if (presigned) expect(url).toBe(obs_url)
+        else {
+            const signed = new URL(url)
+            expect(signed.searchParams.get('AccessKeyId')).toBe('fixture-ak')
+            expect(signed.searchParams.get('Signature')).toBeTruthy()
+            expect(signed.searchParams.get('x-obs-security-token')).toBe('fixture-sts')
+        }
+    } finally {
+        lookup.mockRestore()
+        vi.unstubAllGlobals()
+    }
+})
+
+it('releases the Playground session on disconnect while OBS credentials are still pending', async () => {
+    const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/skill.zip'
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    const credentials = Promise.withResolvers<never>()
+    const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials').mockReturnValue(credentials.promise)
+    const start = vi.spyOn(runner, 'runPlayground')
+    const controller = new AbortController()
+    try {
+        const pending = request('playground', { body, signal: controller.signal })
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce(), { timeout: 3000 })
+        controller.abort()
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(start.mock.settledResults[0]?.type).toBe('rejected'))
+
+        const retry = await frames(await request('playground', { body: { query: 'hello' } }))
+        expect(retry.at(-1)?.event).toBe('chat.final')
+    } finally {
+        credentials.reject(new Error('late credential failure'))
+        lookup.mockRestore()
+    }
+})
+
+it.each([
+    { status: 403, code: 'playground_skill_fetch_denied', message: 'Playground skill download was denied' },
+    { status: 404, code: 'playground_skill_not_found', message: 'Playground skill object was not found' },
+])('reports OBS $status before SSE without leaking the signed URL', async ({ status, code, message }) => {
+    const url = 'https://obs.example/skill.zip?Signature=private-test-signature'
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url: url } }] }
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    const originalFetch = globalThis.fetch
+    const download = vi.fn(async () => new Response(url, { status }))
+    vi.stubGlobal('fetch', (target: string, options?: RequestInit) =>
+        target === url ? download() : originalFetch(target, options))
+    try {
+        const response = await request('playground', { body })
+        expect(download).toHaveBeenCalledOnce()
+        expect(response.status).toBe(502)
+        const result = await response.text()
+        expect(JSON.parse(result)).toMatchObject({ error_code: code, error_msg: message })
+        expect(result).not.toContain('private-test-signature')
+        expect(result).not.toContain('chat.delta')
+    } finally {
+        vi.unstubAllGlobals()
+    }
 })
 
 it('fills a gap in the committed stream from the final turn result', async () => {

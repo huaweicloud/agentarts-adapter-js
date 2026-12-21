@@ -2,16 +2,13 @@
  * Resolve the deployment allow list and translate AgentArts capability names
  * into DSH tool names.
  *
- * `allowed_tools` is a **whitelist of AgentArts capability names** (`read_file`,
- * `write_file`, `edit_file`, `glob`, `list_files`, `grep`, `bash`). Once it is
+ * `allowed_tools` accepts only explicitly mapped capability names. Once it is
  * configured (and does not contain the `*` wildcard), every global tool the list
  * does not name — after translation — is denied.
  *
- * Only capability names are recognised: a DSH tool name written verbatim
- * (`read`, `read_image`, …) is not a whitelist entry and is reported as unknown.
- * A configured list that translates to nothing therefore denies every global
- * tool; it never degrades to "no restriction". Only an absent list (or `*`)
- * permits everything.
+ * Names without an explicit mapping (such as `read` and `read_image`) are
+ * reported as unknown. A list of only unknown names denies every global tool.
+ * An absent or empty list or the wildcard permits everything.
  *
  * @module dsh-agentarts-tool-policy/config
  */
@@ -37,6 +34,23 @@ const AGENTARTS_TO_DSH = {
   glob: ['glob'],
   list_files: ['glob'],
   grep: ['grep'],
+  skill: ['skill'],
+  office_render: ['office_render'],
+  office_convert: ['office_convert'],
+  office_recalculate: ['office_recalculate'],
+  load_workspace_dependencies: ['load_workspace_dependencies'],
+  present: ['present'],
+  ask_user_question: ['ask_user_question'],
+  schedule_create: ['schedule_create'],
+  schedule_edit: ['schedule_edit'],
+  schedule_list: ['schedule_list'],
+  schedule_view: ['schedule_view'],
+}
+
+const PLAYGROUND_TO_DSH = {
+  ...AGENTARTS_TO_DSH,
+  browser: ['agentarts_browser'],
+  code_interpreter: ['agentarts_code_interpreter'],
 }
 
 /**
@@ -96,16 +110,27 @@ export function resolveAllowList(rawConfig) {
   const configAllow = Array.isArray(rawConfig?.allow) && rawConfig.allow.length > 0
     ? normalize(rawConfig.allow)
     : null
-  const configured = envNames !== null || configAllow !== null
-  if (!configured) return { specified: false, wildcard: false, tools: [], unknown: [] }
+  const rawPlayground = process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS
+  if (rawPlayground === undefined) return translate(envNames ?? configAllow)
+  const deployment = translate(envNames ?? configAllow, PLAYGROUND_TO_DSH)
+  const playground = translate(normalize(JSON.parse(rawPlayground)), PLAYGROUND_TO_DSH)
+  if (playground.wildcard) return deployment
+  if (!deployment.specified || deployment.wildcard) return playground
+  return {
+    ...playground,
+    tools: playground.tools.filter(tool => deployment.tools.includes(tool)),
+    unknown: [...deployment.unknown, ...playground.unknown],
+  }
+}
 
-  const names = envNames ?? configAllow ?? []
+function translate(names, map = AGENTARTS_TO_DSH) {
+  if (names === null) return { specified: false, wildcard: false, tools: [], unknown: [] }
   if (names.includes(WILDCARD)) return { specified: true, wildcard: true, tools: [], unknown: [] }
 
   const tools = new Set()
   const unknown = []
   for (const name of names) {
-    const dsh = AGENTARTS_TO_DSH[name]
+    const dsh = Object.hasOwn(map, name) ? map[name] : undefined
     if (dsh === undefined) {
       unknown.push(name)
       continue

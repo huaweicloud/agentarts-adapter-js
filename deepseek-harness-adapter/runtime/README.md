@@ -22,6 +22,20 @@ Architecture doc: [`../docs/runtime-architecture.md`](../docs/runtime-architectu
   persisted DSH session; the resume response carries no id, so the request value
   is kept. Resume failures map to 409 (cwd mismatch / still active) or 404 (not
   resumable).
+- The transport supplies `assignedSessionId` from the platform header or a
+  deterministic A2A / AG-UI conversation key. The runtime uses it directly
+  as the DSH persistence key. It does not read or write a local ID mapping.
+  The Host plugin prepares a missing archive through `agents.create`,
+  `sessions.flush` and `dispose` before the runtime calls `session/resume`.
+  On a Managed Chat continuation without a project override, the runtime
+  validates the persisted directory against the workspace before resume.
+- Explicit resume with `acpSessionId` only checks an archive. A missing
+  archive returns 404. A live entry rejects a changed assignment with 409.
+  Only an assigned ID can create or recover an archive. The
+  [bootstrap plugin](../plugins/dsh-agentarts-session-bootstrap/README.md)
+  scopes pending records to the store. It quarantines a verified, unchanged
+  JSONL log under the DSH write lease. Unverified or remote archives stay
+  blocked with 503. Competing creators receive 409.
 - Managed deployment metadata (`agent_metadata`): persona, model name/endpoint/key
   and gateway endpoint; an env var always wins over the metadata.
 - Skills and session-store mounts: `skills-dir.patch.yml` and
@@ -43,6 +57,7 @@ src/
 ├── gateway.ts              AgentArts gateway target/auth/SSE bridge
 ├── permission.ts           approval policy + HTTP callback
 ├── prompt.ts               per-session system prompt store
+├── session-bootstrap.ts    assigned-id mailbox client (materialize before resume)
 ├── config.ts               environment + managed metadata configuration
 ├── metadata.ts             agent_metadata parsing, child env allow-list
 ├── async-queue.ts          bounded event queue
@@ -88,6 +103,26 @@ environment allow-list, so setting it here takes effect:
 - sessions: `session-persistence-jsonl.root` = `<AGENTRUN_DIR>/sessions`
   (falls back to `/home/agentarts/sessions`). Any other deployment-specific
   fields of that row (`compression`, `listConcurrency`) belong in the same file.
+
+### Office and scheduling in ACP
+
+The default ACP arguments load `office.patch.yml`. When supplying `DSH_ACP_ARGS`,
+include the patch explicitly. Use one copy only. The child needs a DSH installation
+with the Office plugins, packaged skills and a compatible LibreOffice Kit engine.
+The skill catalog includes Office skills. A successful Office skill load exposes
+`office_render`, `office_convert` and `office_recalculate` on the next model step.
+Rendering requires image input. Set `DSH_PRIMARY_RUNTIME` to a provisioned runtime
+directory for `load_workspace_dependencies`, or leave it empty to use local Python.
+Relative paths use the Adapter's startup directory, including paths set in `DSH_ACP_CHILD_ENV`.
+`present` records existing file paths. Hosts must handle client access separately.
+Managed Chat already supplies questions through the turn-control patch.
+
+For one trusted user with isolated storage, `DSH_ACP_LIVE_SCHEDULE=1` adds
+`live-schedule.patch.yml` to the default arguments. Only `this_session` in an open
+ACP session is supported. Tasks share the host storage domain. There is no
+session restoration, new-session provider or push delivery to AgentArts clients.
+Leave this off for shared hosts. Custom arguments must specify this patch too
+if desired. Keep `live-schedule.mjs` alongside its patch.
 
 ### ACP MCP startup
 

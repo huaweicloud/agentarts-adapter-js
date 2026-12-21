@@ -17,11 +17,16 @@
 | [dsh-agentarts-assistant-stream/](dsh-agentarts-assistant-stream/README.md) | `@agentarts/dsh-agentarts-assistant-stream` | ACP 与 Headless 的实时助手预览 |
 | [dsh-agentarts-task-optimizer/](dsh-agentarts-task-optimizer/README.md) | `@agentarts/dsh-agentarts-task-optimizer` | 按模型能力筛选工具，可选批处理提示 |
 | [dsh-agentarts-session-checkpoint-policy/](dsh-agentarts-session-checkpoint-policy/README.md) | `@agentarts/dsh-agentarts-session-checkpoint-policy` | 按会话事件和工具类型安排检查点 |
+| [dsh-agentarts-session-persistence/](dsh-agentarts-session-persistence/README.md) | `@agentarts/dsh-agentarts-session-persistence` | 将 DSH 会话写入 AgentArts 记忆库并从中恢复 |
 | [dsh-agentarts-session-persistence-jsonl/](dsh-agentarts-session-persistence-jsonl/README.md) | `@agentarts/dsh-agentarts-session-persistence-jsonl` | 优化 JSONL/Zstd 会话写入 |
 | [dsh-agentarts-a2a/](dsh-agentarts-a2a/README.md) | `@agentarts/dsh-agentarts-a2a` | AgentArts 主端口的 A2A Agent Card、JSON-RPC 和 REST |
 | [dsh-agentarts-agui/](dsh-agentarts-agui/README.md) | `@agentarts/dsh-agentarts-agui` | AgentArts 主端口的 `/ag-ui` SSE |
 
 `agentarts-adapter prepare-hosted-profile` 将 A2A 和 AG-UI bundle 装配到 `agentarts` HTTP profile。HTTP 宿主提供两者所需的 `agentArtsHost` 服务。
+
+## 同一 Space 内的写入方
+
+`dsh-agentarts-session-persistence` 与 `dsh-agentarts-memory` 都可以指向同一个 AgentArts Space：前者以 DSH session id 原样作为云端 Session id，后者使用带前缀的命名空间（`<sessionIdPrefix><dsh session id>`，默认 `memory-`）。两者写入的消息编码不同，不能混在同一个 Session 里。详见[记忆插件的命名空间说明](dsh-agentarts-memory/README.md#session-namespace)与[会话持久化的命名空间说明](dsh-agentarts-session-persistence/README.md#云端-session-命名空间)。
 
 `adapter/src/patch.ts` 的 `HOST_PLUGINS` 把 ACP 插件的运行文件复制到 profile 的
 `vendor/` 与 `node_modules/`，并登记进 `profile/package.json` 的 `dsh.profile.bundles`，

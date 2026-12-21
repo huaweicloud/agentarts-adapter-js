@@ -1,15 +1,22 @@
 import { loadConfig, parseAcpChildEnv, RuntimeError, type RuntimeConfig } from '@agentarts/harness-dsh-runtime'
+import { AgentArtsRuntimeContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { buildChildEnv, loadAdapterConfig } from './config.js'
 import {
     needsDeploymentCredentials, resolveCredentials, resolveRegion, SdkCredentialProvider,
-    waitForCredentialSetup, type CredentialProvider, type ResolvedCredentials,
+    waitForCredentialSetup, type CredentialProvider, type DeploymentCredentialSelection, type ResolvedCredentials,
 } from './credential.js'
 import { ADAPTER_ENV } from './adapter-env.js'
 import type { AdapterConfig } from './types.js'
 
+type DeploymentCredentials = Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>
+
 export interface HostedDshConfig extends RuntimeConfig {
-    prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal) =>
-        Promise<Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>>
+    prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal,
+        selection?: DeploymentCredentialSelection) => Promise<DeploymentCredentials>
+    preparePlaygroundDefaults?: (selection: DeploymentCredentialSelection, signal: AbortSignal) =>
+        Promise<DeploymentCredentials | undefined>
+    /** Whether Chat users need isolated DSH execution sessions for memory. */
+    memoryUserIsolationEnabled?: boolean
     /** An explicit AGENTARTS_MEMORY_USER_ID overrides every per-request user id. */
     memoryActorIdLocked?: boolean
 }
@@ -23,6 +30,14 @@ function memoryActorLock(env: NodeJS.ProcessEnv, childEnvOverrides: Record<strin
         ? childEnvOverrides.AGENTARTS_MEMORY_USER_ID
         : parentActorForwarded ? env.AGENTARTS_MEMORY_USER_ID : undefined)?.trim() || undefined
     return { memoryActorIdLocked: explicit !== undefined }
+}
+
+export function requireDeploymentWorkloadAccessToken(): string {
+    const wat = AgentArtsRuntimeContext.getWorkloadAccessToken()
+    if (!wat) throw new RuntimeError('A workload access token is required to resolve deployment credentials', {
+        code: 'missing_workload_access_token', statusCode: 401,
+    })
+    return wat
 }
 
 /** Prepare the DSH-specific deployment config before assembling the shared protocol adapter. */
@@ -42,12 +57,18 @@ export async function loadHostedDshConfig(
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
 
+    const prepareCredentials = async (workloadAccessToken: string, signal: AbortSignal,
+        selection?: DeploymentCredentialSelection): Promise<DeploymentCredentials> => {
+        const credentials = await resolveDeploymentCredentials(config, provider, workloadAccessToken, signal, timeoutMs, selection)
+        const { acpEnv, deployedMcpServers } = buildRuntimeConfig(config, env, childEnvOverrides, credentials)
+        return { acpEnv, deployedMcpServers }
+    }
     return {
         ...runtimeConfig,
-        async prepareCredentials(workloadAccessToken, signal) {
-            const credentials = await resolveDeploymentCredentials(config, provider, workloadAccessToken, signal, timeoutMs)
-            const { acpEnv, deployedMcpServers } = buildRuntimeConfig(config, env, childEnvOverrides, credentials)
-            return { acpEnv, deployedMcpServers }
+        prepareCredentials,
+        async preparePlaygroundDefaults(selection, signal) {
+            if (!needsDeploymentCredentials(config, selection)) return
+            return prepareCredentials(requireDeploymentWorkloadAccessToken(), signal, selection)
         },
     }
 }
@@ -88,15 +109,17 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
             AGENTRUN_ACP_MCP_SERVERS: env.AGENTRUN_ACP_MCP_SERVERS || JSON.stringify(deployedServers),
         }),
         ...memoryActorLock(env, childEnvOverrides, config.memory !== undefined),
+        memoryUserIsolationEnabled: config.memory !== undefined,
     }
 }
 
 async function resolveDeploymentCredentials(config: AdapterConfig, provider: CredentialProvider,
-    workloadAccessToken: string, shutdown: AbortSignal, timeoutMs: number): Promise<ResolvedCredentials> {
+    workloadAccessToken: string, shutdown: AbortSignal, timeoutMs: number,
+    selection?: DeploymentCredentialSelection): Promise<ResolvedCredentials> {
     const deadline = AbortSignal.timeout(timeoutMs)
     const signal = AbortSignal.any([shutdown, deadline])
     try {
-        return await waitForCredentialSetup(resolveCredentials(config, provider, workloadAccessToken, signal), signal)
+        return await waitForCredentialSetup(resolveCredentials(config, provider, workloadAccessToken, signal, selection), signal)
     } catch (cause) {
         if (shutdown.aborted) throw shutdown.reason
         if (deadline.aborted) {

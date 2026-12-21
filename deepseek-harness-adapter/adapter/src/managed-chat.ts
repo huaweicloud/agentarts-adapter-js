@@ -7,7 +7,7 @@ import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type Ru
 import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
-import { createProtocolAuthenticator } from './protocol-options.js'
+import { createManagedChatAuth } from './protocol-options.js'
 
 type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
 interface PendingQuestion {
@@ -36,6 +36,20 @@ type HistoryRecord = { startedAt: number; index: number; message: ManagedAgentHi
 const APPROVAL = 'permission_interrupt'
 const NO_TURN = { ok: false, message: 'No active turn' } as const
 const TERMINATION_MESSAGES = { cancel: 'Turn cancelled', supplement: 'Turn ended and Todo kept for additional input' }
+const PLAYGROUND_ERRORS = {
+    playground_gateway_authorization_required: 'Playground resource overrides require a trusted gateway',
+    playground_skill_invalid_source: 'Invalid Playground skill source',
+    playground_skill_credentials_unavailable: 'Playground skill storage credentials are unavailable',
+    playground_skill_signing_failed: 'Could not sign the Playground skill download',
+    playground_skill_fetch_denied: 'Playground skill download was denied',
+    playground_skill_not_found: 'Playground skill object was not found',
+    playground_skill_fetch_timeout: 'Playground skill download timed out',
+    playground_skill_fetch_failed: 'Could not download the Playground skill',
+    playground_skill_archive_too_large: 'Playground skill archive exceeds the size limit',
+    playground_skill_invalid_archive: 'Invalid Playground skill archive',
+    playground_skill_invalid_manifest: 'Invalid Playground skill manifest',
+    playground_skill_prepare_failed: 'Could not prepare a Playground skill',
+}
 const TOOL_NAMES = new Map<string, ManagedAgentToolName>([
     ['read', 'read_file'], ['read_file', 'read_file'], ['write', 'write_file'], ['write_file', 'write_file'],
     ['edit', 'edit_file'], ['edit_file', 'edit_file'], ['bash', 'bash'], ['list_files', 'list_files'],
@@ -58,9 +72,10 @@ function* chunks(text: string) {
 
 /** Bind the SDK's HTTP contract to the hosted DSH execution. */
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
+    const { authenticate, mode } = createManagedChatAuth(process.env)
     const active = new Map<string, ActiveTurn | null>()
     const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
-    const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId, ctx.userId)
+    const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
 
     async function record(key: string, ctx: ManagedChatContext, state: ActiveTurn, message: ManagedAgentHistoryMessage, terminal = false) {
         const index = terminal ? Number.MAX_SAFE_INTEGER : state.messageIndex++
@@ -173,36 +188,45 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         }
     }
 
+    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
+        const key = keyFor(ctx)
+        if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
+        active.set(key, null)
+        let turn: TurnHandle | undefined
+        try {
+            turn = await launch()
+            const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
+                startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
+            await record(key, ctx, state, { role: 'user', content: query })
+            active.set(key, state)
+            state.executionDone = turn.result.then(async result => {
+                if (result.ok) await record(key, ctx, state, { role: 'assistant', event_type: 'chat.final',
+                    content: result.output.slice(0, 1048576), reasoning_content: result.thought.slice(0, 1048576) }, true)
+                else if (state.termination && result.stopReason === 'cancelled' && (await state.termination.decision).ok) {
+                    await record(key, ctx, state, { role: 'assistant', event_type: 'chat.interrupt_result' }, true)
+                }
+                else await record(key, ctx, state, { role: 'assistant', event_type: 'chat.error', error: 'DSH execution did not complete' }, true)
+            }).finally(() => { if (active.get(key) === state) active.delete(key) })
+            return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
+        } catch (error) {
+            turn?.cancel()
+            await turn?.result.catch(() => {})
+            active.delete(key)
+            protocolError(error)
+        }
+    }
+
     return mountManagedChatHttp(app, {
-        authenticate: createProtocolAuthenticator(process.env),
-        async startChat(body, ctx) {
-            const key = keyFor(ctx)
-            if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
-            active.set(key, null)
-            let turn: TurnHandle | undefined
-            try {
-                turn = await runner.runManagedTurn({ principal: ctx.principal, sessionId: ctx.sessionId,
-                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined,
-                    skills: body.skills, userId: ctx.userId }, ctx.signal)
-                const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
-                    startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
-                await record(key, ctx, state, { role: 'user', content: body.query })
-                active.set(key, state)
-                state.executionDone = turn.result.then(async result => {
-                    if (result.ok) await record(key, ctx, state, { role: 'assistant', event_type: 'chat.final',
-                        content: result.output.slice(0, 1048576), reasoning_content: result.thought.slice(0, 1048576) }, true)
-                    else if (state.termination && result.stopReason === 'cancelled' && (await state.termination.decision).ok) {
-                        await record(key, ctx, state, { role: 'assistant', event_type: 'chat.interrupt_result' }, true)
-                    }
-                    else await record(key, ctx, state, { role: 'assistant', event_type: 'chat.error', error: 'DSH execution did not complete' }, true)
-                }).finally(() => { if (active.get(key) === state) active.delete(key) })
-                return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
-            } catch (error) {
-                turn?.cancel()
-                await turn?.result.catch(() => {})
-                active.delete(key)
-                protocolError(error)
-            }
+        authenticate,
+        playgroundErrorMessages: PLAYGROUND_ERRORS,
+        startChat(body, ctx) {
+            return startTurn(body.query, ctx, () => runner.runManagedTurn({
+                principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
+                query: body.query, cwd: body.project_dir || undefined, skills: body.skills, userId: ctx.userId,
+            }, ctx.signal))
+        },
+        startPlayground(body, ctx) {
+            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, mode))
         },
         async answerQuestion(body, ctx) {
             const key = keyFor(ctx)

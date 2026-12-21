@@ -1,10 +1,14 @@
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
-import { AgentArtsRuntimeContext, FileProtocolStorage, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { isAbsolute, relative, sep } from 'node:path'
+import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
-import type { HostedDshConfig } from './acp-config.js'
-import { waitForCredentialSetup } from './credential.js'
-import { ManagedChatSessions, managedChatSessionKey } from './managed-chat-sessions.js'
+import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
+import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
+import { managedChatSessionKey } from './managed-chat-sessions.js'
+import { runPlaygroundTurn } from './playground.js'
+import { hasPlaygroundResourceOverrides } from './playground-resources.js'
+import type { ProtocolAuthMode } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -37,13 +41,18 @@ async function resolveProjectDir(root: string, requested: string): Promise<strin
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
+    private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
     private credentialSetup?: Promise<void>
-    private managedSessions?: ManagedChatSessions
+    private readonly memoryUserIsolationEnabled: boolean
     private readonly memoryActorIdLocked: boolean
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, memoryActorIdLocked = false, ...config }: HostedDshConfig) {
+    constructor({ prepareCredentials, preparePlaygroundDefaults, memoryUserIsolationEnabled = false,
+        memoryActorIdLocked = false, ...config }: HostedDshConfig,
+        private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
+        this.preparePlaygroundDefaults = preparePlaygroundDefaults
+        this.memoryUserIsolationEnabled = memoryUserIsolationEnabled
         this.memoryActorIdLocked = memoryActorIdLocked
         this.runtime = new AcpRuntime(config, true)
     }
@@ -63,7 +72,11 @@ export class DshRunner implements HarnessRunner {
     async runTurn(request: HarnessRequest, signal?: AbortSignal) {
         let input
         try {
-            input = normalizePayload({ ...request.options, ...request })
+            const merged: Record<string, unknown> = { ...request.options, ...request }
+            // Only transports assign DSH IDs. Never accept one from payload options.
+            if (request.assignedSessionId === undefined) delete merged.assignedSessionId
+            else merged.assignedSessionId = request.assignedSessionId
+            input = normalizePayload(merged)
         } catch (cause) {
             throw new RuntimeError(cause instanceof Error ? cause.message : 'Invalid turn request',
                 { code: 'invalid_request', statusCode: 400, cause })
@@ -85,27 +98,46 @@ export class DshRunner implements HarnessRunner {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
-        const key = managedChatSessionKey(request.principal, request.sessionId, request.userId)
+        const memoryUserId = this.memoryUserIsolationEnabled ? request.userId : undefined
+        const key = managedChatSessionKey(request.principal, request.sessionId, memoryUserId)
+        // Preserve the platform-assigned raw id when memory is not configured or
+        // no user is supplied. A memory user gets a distinct stable DSH id so
+        // another user cannot resume its transcript or capture context.
+        const assignedSessionId = memoryUserId ? key : request.sessionId
         // With no explicit environment override, only the current request's
         // gateway user needs a Session binding. Metadata, patch and dsh-user
         // remain the plugin's existing fallback chain when no header is present.
-        const memoryActorId = this.memoryActorIdLocked ? undefined : request.userId
-        return this.runtime.runTurn({ sessionId: key, prompt: request.query, cwd },
-            signal, { requestId: request.requestId, sessionStore: this.getManagedSessions(),
+        const memoryActorId = this.memoryActorIdLocked ? undefined : memoryUserId
+        return this.runtime.runTurn({ sessionId: key, assignedSessionId, prompt: request.query, cwd },
+            signal, { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills, memoryActorId })
             .catch(error => { throw toRuntimeError(error) })
     }
 
-    getManagedSession(principal: ExecutionPrincipal, sessionId: string, userId?: string) {
-        return this.getManagedSessions().get(managedChatSessionKey(principal, sessionId, userId))
-    }
-
-    private getManagedSessions() {
-        return this.managedSessions ??= new ManagedChatSessions(new FileProtocolStorage(
-            join(this.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat'),
-        ))
+    async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
+        authMode: ProtocolAuthMode = 'bearer_token') {
+        const execution = AbortSignal.any([signal, this.shutdown.signal])
+        execution.throwIfAborted()
+        // Only the deployment's Managed Chat mode can delegate resource authorization to the gateway.
+        if (authMode !== 'trusted_gateway' && hasPlaygroundResourceOverrides(body)) {
+            throw new RuntimeError('Playground resource overrides require a trusted gateway', {
+                code: 'playground_gateway_authorization_required', statusCode: 403,
+            })
+        }
+        return runPlaygroundTurn(body, {
+            defaults: async () => {
+                const inherited = this.prepareCredentials && await this.preparePlaygroundDefaults?.({
+                    model: body.model_config === undefined,
+                    mcp: body.tools?.mcp_config === undefined,
+                }, execution)
+                return { ...this.runtime.config, ...inherited }
+            },
+            provider: this.playgroundCredentials,
+            requestId,
+            signal: execution,
+        })
     }
 
     private async ensureCredentials(signal?: AbortSignal): Promise<void> {
@@ -114,12 +146,7 @@ export class DshRunner implements HarnessRunner {
         const cancelled = () => new RuntimeError('round cancelled before prompt', { code: 'cancelled', statusCode: 499 })
         if (signal?.aborted) throw cancelled()
 
-        const workloadAccessToken = AgentArtsRuntimeContext.getWorkloadAccessToken()
-        if (!workloadAccessToken) {
-            throw new RuntimeError('A workload access token is required to resolve deployment credentials', {
-                code: 'missing_workload_access_token', statusCode: 401,
-            })
-        }
+        const workloadAccessToken = requireDeploymentWorkloadAccessToken()
         // Concurrent authenticated turns share the attempt. A failed attempt leaves the next turn free to retry.
         this.credentialSetup ??= this.prepareCredentials(workloadAccessToken, this.shutdown.signal)
             .then(config => {

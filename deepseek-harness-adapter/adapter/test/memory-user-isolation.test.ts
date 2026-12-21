@@ -41,6 +41,7 @@ async function setup(env: NodeJS.ProcessEnv = {}) {
 it('uses Chat user over metadata, keeps legacy fallback without a header, and isolates durable keys', async () => {
     const { config, dsh, calls, run } = await setup()
     try {
+        expect(config.memoryUserIsolationEnabled).toBe(true)
         expect(config.memoryActorIdLocked).toBe(false)
         expect(config.acpEnv.AGENTARTS_MEMORY_USER_ID).toBe('metadata-user')
         await run('user-a')
@@ -50,7 +51,10 @@ it('uses Chat user over metadata, keeps legacy fallback without a header, and is
         expect(calls.map(call => call.options?.memoryActorId)).toEqual(['user-a', 'user-b', 'user-a', undefined])
         expect(calls[0].request.sessionId).not.toBe(calls[1].request.sessionId)
         expect(calls[0].request.sessionId).toBe(calls[2].request.sessionId)
+        expect(calls[0].request.assignedSessionId).toBe(calls[0].request.sessionId)
+        expect(calls[1].request.assignedSessionId).toBe(calls[1].request.sessionId)
         expect(calls[3].request.sessionId).toBe(managedChatSessionKey(principal, 'external-session'))
+        expect(calls[3].request.assignedSessionId).toBe('external-session')
     } finally {
         await dsh.dispose()
     }
@@ -83,6 +87,7 @@ it('does not lock the Chat user when a parent actor is not forwarded without mem
         AGENTARTS_MEMORY_USER_ID: 'parent-only',
         agent_metadata: '{"model_config":{"name":"model","api_key":"inline"}}',
     })
+    expect(config.memoryUserIsolationEnabled).toBe(false)
     expect(config.memoryActorIdLocked).toBe(false)
     expect(config.acpEnv.AGENTARTS_MEMORY_USER_ID).toBeUndefined()
 })

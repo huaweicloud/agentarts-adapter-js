@@ -350,7 +350,10 @@ test('huawei_memory_save queues a short-term message instead of a long-term reco
     // Session create plus message push; the platform extracts long-term memory.
     assert.equal(stub.requests.length, 2)
     assert.equal(stub.requests[0].url, '/v1/core/spaces/space-1/sessions')
-    assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/session-42/messages')
+    // The cloud Session is namespaced: the runtime session store owns the bare
+    // DSH session id, this plugin owns `<prefix><dsh session id>`.
+    assert.equal(stub.requests[0].body.id, 'memory-session-42')
+    assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/memory-session-42/messages')
     assert.deepEqual(stub.requests[1].body.messages, [
       {
         role: 'user', parts: [{ type: 'text', text: '用户偏好 TypeScript 做新项目' }],
@@ -450,7 +453,7 @@ test('capture pushes turns when a session is disposed', async () => {
     }
 
     assert.equal(stub.requests.length, 2)
-    assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/session-1/messages')
+    assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/memory-session-1/messages')
     assert.equal(stub.requests[1].body.idempotency_key, 'session-1:2')
     assert.deepEqual(stub.requests[1].body.messages, [
       { role: 'user', parts: [{ type: 'text', text: '你好' }], actor_id: 'dsh-user', assistant_id: 'dsh' },
@@ -543,7 +546,7 @@ test('search, save and capture keep each session actor on every cloud write', as
     const messages = stub.requests.filter((request) => request.url.endsWith('/messages'))
     assert.equal(messages.length, 4)
     for (const [session, actorId] of [[sessionA, 'user-a'], [sessionB, 'user-b']]) {
-      const cloudId = actorSessionId('space-1', session.id, actorId)
+      const cloudId = actorSessionId('space-1', `memory-${session.id}`, actorId)
       const creates = stub.requests.filter((request) => request.url.endsWith('/sessions') && request.body.actor_id === actorId)
       assert.ok(creates.length >= 2)
       assert.ok(creates.every((request) => request.body.id === cloudId))
