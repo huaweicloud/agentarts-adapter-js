@@ -502,6 +502,10 @@ export function buildChildEnv(
     env['DSH_AGENTARTS_CODE_INTERPRETER_DATA_ENDPOINT'] = interpreter.endpoint;
     env['AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT'] = interpreter.endpoint;
     env['DSH_AGENTARTS_CODE_INTERPRETER_AUTH_TYPE'] = interpreter.authType;
+    // Non-secret optional local cap. DSH_ACP_CHILD_ENV is applied later and
+    // retains the final explicit override priority.
+    const idleTtlMs = parentEnv['DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS'];
+    if (idleTtlMs !== undefined) env['DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS'] = idleTtlMs;
     if (interpreter.id !== undefined) env['DSH_AGENTARTS_CODE_INTERPRETER_ID'] = interpreter.id;
     if (interpreter.storageConfig !== undefined) {
       env['DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG'] = JSON.stringify(interpreter.storageConfig);

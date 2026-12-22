@@ -15,7 +15,7 @@ export function extractMounts(storageConfig) {
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const mountPath = typeof entry.mount_path === 'string' ? entry.mount_path.trim() : '';
+      const mountPath = typeof entry.mount_path === 'string' ? entry.mount_path : '';
       if (mountPath === '' || !mountPath.startsWith('/')) continue;
       mounts.push({
         source,

@@ -181,7 +181,7 @@ test('valid mounts switch file access to local paths and hide file RPC actions',
     code: "from pathlib import Path\nprint(Path('/mnt/obs/input.csv').read_text())",
   });
   const codeCalls = calls.filter(([name]) => name === 'executeCode');
-  assert.match(codeCalls[0][1], /^exec\(/);
+  assert.match(codeCalls[0][1], /^getattr\(__builtins__, 'exec'\)\(/);
   assert.match(codeCalls[0][1], /, \{\}\)$/);
   assert.match(codeCalls[0][1], /os\.scandir/);
   assert.match(codeCalls[0][1], /\/mnt\/obs/);
@@ -343,5 +343,38 @@ test('plugin disposal waits for cloud session cleanup', async () => {
   assert.equal(disposed, false);
   finishStop(true);
   await disposal;
+  assert.equal(disposed, true);
+});
+
+test('disposal waits for an in-flight session creation and its cleanup', async () => {
+  const { FakeCodeInterpreter } = fakeSdk();
+  let finishStart;
+  let stopCalls = 0;
+  class PendingStartInterpreter extends FakeCodeInterpreter {
+    async startSession() {
+      return new Promise((resolve) => { finishStart = resolve; });
+    }
+    async stopSession() { stopCalls += 1; return true; }
+  }
+  const { ctx, tools, dispose } = context();
+  apply(ctx, configFor(PendingStartInterpreter));
+  const starting = tools[0].execute({ action: 'start' }).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finishStart, 'function');
+
+  let disposed = false;
+  const disposal = dispose().then(() => { disposed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(disposed, false, 'dispose must wait for the pending start');
+  assert.equal(stopCalls, 0);
+
+  finishStart('pending-session');
+  const outcome = await starting;
+  assert.match(outcome.error.message, /unloaded/);
+  await disposal;
+  assert.equal(stopCalls, 1, 'the newly created session must be stopped before disposal completes');
   assert.equal(disposed, true);
 });

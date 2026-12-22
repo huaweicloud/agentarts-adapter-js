@@ -24,7 +24,7 @@ function requiredPath(args) {
       'path is required; ask the user which sandbox or mounted-storage path to use instead of guessing',
     );
   }
-  return value.trim();
+  return value;
 }
 
 function optionalBoolean(args, name, fallback = false) {
@@ -32,6 +32,19 @@ function optionalBoolean(args, name, fallback = false) {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'boolean') throw new Error(`${name} must be true or false`);
   return value;
+}
+
+function decodeBase64(value) {
+  if (value === '') return Buffer.alloc(0);
+  const valid = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value);
+  if (!valid || value.length % 4 !== 0) {
+    throw new Error('content must be valid canonical Base64 with correct padding');
+  }
+  const decoded = Buffer.from(value, 'base64');
+  if (decoded.toString('base64') !== value) {
+    throw new Error('content must be valid canonical Base64 with correct padding');
+  }
+  return decoded;
 }
 
 function optionalTimeout(args) {
@@ -59,11 +72,11 @@ function format(value, maxBytes) {
   return clip(JSON.stringify(value ?? null, null, 2), maxBytes);
 }
 
-function fileListingCode(path) {
+export function fileListingCode(path) {
   const script = `import os, json\npath = ${JSON.stringify(path)}\nwith os.scandir(path) as entries:\n    result = [{"name": entry.name, "path": entry.path, "type": "directory" if entry.is_dir(follow_symlinks=False) else "file", "size": entry.stat(follow_symlinks=False).st_size} for entry in entries]\nprint(json.dumps(result, ensure_ascii=False))`;
   // The interpreter keeps a notebook-like global namespace. Run helper code in
   // an isolated globals dict so result/path/os/json/entries cannot overwrite it.
-  return `exec(${JSON.stringify(script)}, {})`;
+  return `getattr(__builtins__, 'exec')(${JSON.stringify(script)}, {})`;
 }
 
 function assertFileRpcAllowed(action, localMounts) {
@@ -123,7 +136,7 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         const encoding = args?.encoding ?? 'utf8';
         if (!['utf8', 'base64'].includes(encoding)) throw new Error('encoding must be utf8 or base64');
         const description = typeof args?.description === 'string' ? args.description : '';
-        const body = encoding === 'base64' ? Buffer.from(content, 'base64') : content;
+        const body = encoding === 'base64' ? decodeBase64(content) : content;
         const result = await invoke((client) => client.uploadFile(path, body, description));
         return { text: format(result, settings.maxTextBytes) };
       }
@@ -134,13 +147,14 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         if (typeof content === 'string') {
           return { text: `Content of ${path}:\n${clip(content, settings.maxTextBytes)}` };
         }
-        if (content.length > settings.maxTextBytes) {
+        const text = `Binary content of ${path} (Base64):\n${content.toString('base64')}`;
+        if (Buffer.byteLength(text, 'utf8') > settings.maxTextBytes) {
           throw new Error(
             `the binary file is too large to return as text (${content.length} bytes); `
             + 'use a smaller file or configure writable mounted storage',
           );
         }
-        return { text: `Binary content of ${path} (Base64):\n${content.toString('base64')}` };
+        return { text };
       }
       case 'list': {
         const requestedPath = requiredPath(args);

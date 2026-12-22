@@ -8,6 +8,21 @@ function withScheme(value) {
   return /^https?:\/\//iu.test(value) ? value : `https://${value}`;
 }
 
+export function isMissingSessionError(error) {
+  const status = error?.status ?? error?.statusCode;
+  if (status === 404 || status === 410) return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /no active session|session[^.]{0,80}(not found|not exist|expired|invalid|closed|gone|terminated)/iu.test(message);
+}
+
+function sessionExpiredError(cause) {
+  return new Error(
+    'the code interpreter session expired or no longer exists; its code context was lost. '
+    + 'Call start to create a new session before retrying the operation.',
+    { cause },
+  );
+}
+
 export function sanitizeSessionName(value) {
   const cleaned = String(value).replace(/[^a-zA-Z0-9_-]+/gu, '-')
     .replace(/-+/gu, '-').replace(/^[-_]+|[-_]+$/gu, '').slice(0, 128);
@@ -25,6 +40,7 @@ export class CodeInterpreterSessionManager {
     this.tails = new Map();
     this.timer = null;
     this.closed = false;
+    this.closing = null;
   }
 
   serialize(key, task) {
@@ -56,18 +72,34 @@ export class CodeInterpreterSessionManager {
 
   async newClient() {
     const Class = await this.loadCodeInterpreterClass();
-    // SDK convenience methods (executeCode/uploadFile/downloadFile) read this
-    // variable when their optional apiKey argument is absent. One DSH child has
-    // one assembled interpreter configuration, so the process value is coherent.
-    if ((this.settings.authType ?? 'API_KEY') === 'API_KEY' && this.settings.apiKey) {
-      process.env.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY = this.settings.apiKey;
+    const endpoint = withScheme(text(this.settings.dataEndpoint));
+    const alias = 'AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT';
+    const hadAlias = Object.prototype.hasOwnProperty.call(process.env, alias);
+    const previousAlias = process.env[alias];
+    // SDK 0.0.13 gives its native env alias priority over the constructor.
+    // Align it only during this synchronous constructor, then restore it; no
+    // await or interleaved construction can observe the temporary value.
+    process.env[alias] = endpoint;
+    let client;
+    try {
+      client = new Class(
+        this.settings.region ?? null,
+        endpoint,
+        this.settings.authType ?? 'API_KEY',
+        this.settings.verifySsl ?? true,
+      );
+    } finally {
+      if (hadAlias) process.env[alias] = previousAlias;
+      else delete process.env[alias];
     }
-    return new Class(
-      this.settings.region ?? null,
-      withScheme(text(this.settings.dataEndpoint)),
-      this.settings.authType ?? 'API_KEY',
-      this.settings.verifySsl ?? true,
-    );
+    if ((this.settings.authType ?? 'API_KEY') === 'API_KEY' && typeof client.invoke === 'function') {
+      // SDK convenience methods call this.invoke(..., null). Bind a per-client
+      // default so every RPC uses this instance's key without process-global env.
+      const invoke = client.invoke.bind(client);
+      client.invoke = (operateType, arguments_, apiKey = null) =>
+        invoke(operateType, arguments_, apiKey ?? this.settings.apiKey ?? null);
+    }
+    return client;
   }
 
   idleTimeoutFor(record) {
@@ -78,6 +110,7 @@ export class CodeInterpreterSessionManager {
   }
 
   async startLocked(key, options = {}) {
+    this.assertUsable();
     const existing = this.sessions.get(key);
     if (existing !== undefined) {
       existing.lastUsedAt = this.now();
@@ -91,7 +124,6 @@ export class CodeInterpreterSessionManager {
         ...(timeoutChanged ? { requested_timeout_ignored: true, timeout_change_requires_restart: true } : {}),
       };
     }
-    this.assertUsable();
     const sessionTimeout = options.sessionTimeout ?? this.settings.sessionTimeout;
     const client = await this.newClient();
     const sessionName = sanitizeSessionName(this.settings.sessionName || `dsh-${key}`);
@@ -127,11 +159,20 @@ export class CodeInterpreterSessionManager {
 
   async invoke(key, operation) {
     return this.serialize(key, async () => {
+      if (this.closed) throw new Error('the code interpreter plugin was unloaded');
       if (!this.sessions.has(key)) await this.startLocked(key);
       const record = this.sessions.get(key);
-      const result = await operation(record.client, record);
-      record.lastUsedAt = this.now();
-      return result;
+      try {
+        const result = await operation(record.client, record);
+        record.lastUsedAt = this.now();
+        return result;
+      } catch (error) {
+        if (isMissingSessionError(error)) {
+          if (this.sessions.get(key) === record) this.sessions.delete(key);
+          throw sessionExpiredError(error);
+        }
+        throw error;
+      }
     });
   }
 
@@ -139,21 +180,37 @@ export class CodeInterpreterSessionManager {
     return this.serialize(key, async () => {
       const record = this.sessions.get(key);
       if (record === undefined) return null;
-      const result = await record.client.getSession(
-        this.settings.interpreterName, record.sessionId, this.settings.apiKey ?? null,
-      );
-      record.lastUsedAt = this.now();
-      return result;
+      try {
+        const result = await record.client.getSession(
+          this.settings.interpreterName, record.sessionId, this.settings.apiKey ?? null,
+        );
+        record.lastUsedAt = this.now();
+        return result;
+      } catch (error) {
+        if (isMissingSessionError(error)) {
+          if (this.sessions.get(key) === record) this.sessions.delete(key);
+          throw sessionExpiredError(error);
+        }
+        throw error;
+      }
     });
   }
 
   async stopLocked(key) {
     const record = this.sessions.get(key);
     if (record === undefined) return false;
-    await record.client.stopSession(this.settings.apiKey ?? null);
-    // Keep the record on failure so an explicit retry or a later idle sweep can
-    // release the cloud sandbox instead of silently relying on session_timeout.
-    this.sessions.delete(key);
+    try {
+      await record.client.stopSession(this.settings.apiKey ?? null);
+    } catch (error) {
+      if (!isMissingSessionError(error)) {
+        // Keep the record on ordinary failures so an explicit retry or a later
+        // idle sweep can release the cloud sandbox.
+        throw error;
+      }
+      // A 404/410 means the cloud session is already gone, not a stop failure.
+    }
+    // A concurrent create may have installed a replacement; never delete that.
+    if (this.sessions.get(key) === record) this.sessions.delete(key);
     return true;
   }
 
@@ -191,10 +248,21 @@ export class CodeInterpreterSessionManager {
     return () => this.close();
   }
 
-  async close() {
+  close() {
+    // Concurrent disposers share one shutdown sequence and one Promise.
+    this.closing ??= this.closeOnce();
+    return this.closing;
+  }
+
+  async closeOnce() {
     this.closed = true;
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
+    // A startSession may not have published its record yet. Wait for all queued
+    // work first: startLocked will notice closed and stop that new client before
+    // rejecting, so disposal cannot finish before the cloud cleanup attempt.
+    const pending = [...new Set(this.tails.values())];
+    await Promise.allSettled(pending);
     const records = [...this.sessions.values()];
     this.sessions.clear();
     await Promise.allSettled(records.map(async (record) => {

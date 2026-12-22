@@ -134,6 +134,24 @@ it('does not resurrect legacy browser values in the final ACP environment', asyn
     expect(resolveApiKey).not.toHaveBeenCalled()
 })
 
+it('forwards the code interpreter idle cap and preserves explicit child overrides', async () => {
+    const env = {
+        DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS: '60000',
+        agent_metadata: JSON.stringify({
+            model_config: { name: 'm', api_key: 'inline' },
+            code_interpreter_config: { name: 'ci', endpoint: 'https://ci.example', auth_type: 'IAM' },
+        }),
+    }
+    const config = await loadHostedDshConfig(env, { resolveApiKey: vi.fn() })
+    expect(config.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS).toBe('60000')
+
+    const overridden = await loadHostedDshConfig({
+        ...env,
+        DSH_ACP_CHILD_ENV: '{"DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS":"30000"}',
+    }, { resolveApiKey: vi.fn() })
+    expect(overridden.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS).toBe('30000')
+})
+
 it('times out a credential provider without waiting for an uninterruptible request', async () => {
     const resolveApiKey = vi.fn(() => new Promise<string>(() => {}))
     const config = await loadHostedDshConfig({
