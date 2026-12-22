@@ -431,6 +431,15 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['@agentarts/dsh-agentarts-code-interpreter']).toBe(
       'file:./vendor/dsh-agentarts-code-interpreter',
     );
+    for (const directory of ['dsh-agentarts-browser', 'dsh-agentarts-code-interpreter']) {
+      const vendoredPlugin = JSON.parse(readFileSync(
+        join(rendered.profileDir, 'vendor', directory, 'package.json'), 'utf8',
+      ));
+      expect(vendoredPlugin.dependencies['@agentarts/harness-dsh-shared']).toBe(
+        'file:../harness-dsh-shared',
+      );
+    }
+    expect(existsSync(join(rendered.profileDir, 'vendor', 'harness-dsh-shared', 'dist', 'index.js'))).toBe(true);
     expect(manifest.dependencies['@agentarts/dsh-agentarts-knowledge-base']).toBe(
       'file:./vendor/dsh-agentarts-knowledge-base',
     );

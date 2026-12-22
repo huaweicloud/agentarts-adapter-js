@@ -150,7 +150,7 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     vendor: 'vendor/harness-dsh-shared',
     source: '../../shared/',
     bundle: false,
-    assets: ['package.json', 'tool-storage.mjs', 'tool-storage.d.ts'],
+    assets: ['package.json', 'dist', 'tool-storage.mjs', 'tool-storage.d.ts'],
   },
   {
     package: '@agentarts/dsh-agentarts-memory',
@@ -231,6 +231,7 @@ const HOST_PLUGIN_ASSETS = [
 
 /** Copy every zero-dependency Host bundle into the profile so DSH needs no registry install. */
 function materializeHostPlugins(profileDir: string, plugins: readonly HostPlugin[]): void {
+  const internalVendors = new Map(plugins.map((plugin) => [plugin.package, plugin.vendor]));
   for (const plugin of plugins) {
     const sourceDir = fileURLToPath(new URL(plugin.source, import.meta.url));
     const vendorDir = join(profileDir, plugin.vendor);
@@ -239,6 +240,21 @@ function materializeHostPlugins(profileDir: string, plugins: readonly HostPlugin
     for (const asset of plugin.assets ?? HOST_PLUGIN_ASSETS) {
       cpSync(join(sourceDir, asset), join(vendorDir, asset), { recursive: true });
     }
+    // workspace:* is meaningful only inside the monorepo. Vendor manifests must
+    // use sibling file: dependencies so npm/pnpm can install outside a checkout.
+    const manifestPath = join(vendorDir, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const dependencies = manifest[section] as Record<string, string> | undefined;
+      if (!dependencies) continue;
+      for (const [name, version] of Object.entries(dependencies)) {
+        if (!version.startsWith('workspace:')) continue;
+        const target = internalVendors.get(name);
+        if (!target) throw new Error(`Cannot vendor workspace dependency ${name} for ${plugin.package}`);
+        dependencies[name] = `file:../${target.split('/').pop()}`;
+      }
+    }
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     // pnpm install turns moduleDir into a symlink; remove it before re-copying the directory,
     // otherwise cpSync fails with ERR_FS_CP_DIR_TO_NON_DIR.
     rmSync(moduleDir, { recursive: true, force: true });
