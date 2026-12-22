@@ -30,7 +30,12 @@ export class CodeInterpreterSessionManager {
   serialize(key, task) {
     const tail = this.tails.get(key) ?? Promise.resolve();
     const run = tail.then(task, task);
-    this.tails.set(key, run.then(() => undefined, () => undefined));
+    const settled = run.then(() => undefined, () => undefined);
+    this.tails.set(key, settled);
+    settled.then(() => {
+      // A newer operation may have appended its own tail meanwhile.
+      if (this.tails.get(key) === settled) this.tails.delete(key);
+    });
     return run;
   }
 
@@ -65,6 +70,13 @@ export class CodeInterpreterSessionManager {
     );
   }
 
+  idleTimeoutFor(record) {
+    const sessionTimeoutMs = record.sessionTimeout * 1000;
+    return this.settings.idleTtlMs === undefined || this.settings.idleTtlMs === null
+      ? sessionTimeoutMs
+      : Math.min(this.settings.idleTtlMs, sessionTimeoutMs);
+  }
+
   async startLocked(key, options = {}) {
     const existing = this.sessions.get(key);
     if (existing !== undefined) {
@@ -74,6 +86,7 @@ export class CodeInterpreterSessionManager {
       return {
         session_id: existing.sessionId,
         session_timeout: existing.sessionTimeout,
+        local_idle_ttl_ms: this.idleTimeoutFor(existing),
         reused: true,
         ...(timeoutChanged ? { requested_timeout_ignored: true, timeout_change_requires_restart: true } : {}),
       };
@@ -99,7 +112,13 @@ export class CodeInterpreterSessionManager {
     }
     const record = { client, sessionId, sessionName, sessionTimeout, lastUsedAt: this.now() };
     this.sessions.set(key, record);
-    return { session_id: sessionId, session_name: sessionName, session_timeout: sessionTimeout, reused: false };
+    return {
+      session_id: sessionId,
+      session_name: sessionName,
+      session_timeout: sessionTimeout,
+      local_idle_ttl_ms: this.idleTimeoutFor({ sessionTimeout }),
+      reused: false,
+    };
   }
 
   async start(key, options = {}) {
@@ -157,7 +176,7 @@ export class CodeInterpreterSessionManager {
       this.timer = setInterval(() => {
         const now = this.now();
         const stale = [...this.sessions.entries()]
-          .filter(([, record]) => now - record.lastUsedAt >= this.settings.idleTtlMs)
+          .filter(([, record]) => now - record.lastUsedAt >= this.idleTimeoutFor(record))
           .map(([key, record]) => [key, record.lastUsedAt]);
         Promise.allSettled(stale.map(([key, lastUsedAt]) => this.stopIfIdle(key, lastUsedAt))).then((results) => {
           for (const result of results) {

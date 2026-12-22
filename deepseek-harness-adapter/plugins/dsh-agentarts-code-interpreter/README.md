@@ -24,11 +24,13 @@
 
 随后再执行 `execute`、`command` 等操作。首次创建时该值原样传给 SDK `CodeInterpreter.startSession()` 的 `sessionTimeout`。已有会话继续保留原超时；若再次 `start` 请求不同值，结果会包含 `requested_timeout_ignored` 和 `timeout_change_requires_restart`。只有先 `stop` 再重新 `start` 才能使用新值，原代码上下文可能丢失。超长或无法估算的任务应先与用户确认。
 
+本地空闲回收默认也按每个会话的 `sessionTimeout` 计算，不会再把一小时会话固定截成 15 分钟。部署方可通过 `DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS` 设置更短的本地回收上限；启动结果中的 `local_idle_ttl_ms` 明确给出最终采用的本地期限。
+
 ## 挂载与无挂载的文件语义
 
 Adapter 从 `agent_metadata.code_interpreter_config` 提取 `name`、`endpoint`、`auth_type` 和 `storage_config`。`API_KEY` 类型由 Adapter 使用 `credential_provider_name` 和请求 WAT 向 Agent Identity 换取密钥，再注入子进程；`IAM` 不解析、不注入 API Key。
 
-原始 `storage_config` 始终按 Map 保留，包括 `{}` 和未知扩展键。插件另外只读派生一个挂载清单，仅识别 `obs_bucket`、`sfs_turbo` 中非空且以 `/` 开头的 `mount_path`，并保留其 `read_only` 属性；派生清单不会回写原始 Map。
+原始 `storage_config` 始终按 Map 保留，包括 `{}` 和未知扩展键。插件另外只读派生一个挂载清单，仅识别 `obs_bucket`、`sfs_turbo` 中非空且以 `/` 开头的 `mount_path`，并保留其 `read_only` 属性；派生清单不会回写原始 Map。原始扩展值只留在插件内部，模型工具说明仅包含共享模块筛选出的 `source`、`mount_path`、`read_only`，不会包含其他嵌套配置或模拟密钥。
 
 ### 存在有效挂载
 

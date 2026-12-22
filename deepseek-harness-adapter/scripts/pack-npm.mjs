@@ -66,7 +66,8 @@ try {
     const profile = readJson(join(workspace, 'profile/package.json'))
     for (const dependency of Object.values(profile.dependencies)) {
         if (!dependency.startsWith('file:./vendor/')) continue
-        const plugin = `plugins/${dependency.slice('file:./vendor/'.length)}`
+        const vendor = dependency.slice('file:./vendor/'.length)
+        const plugin = vendor === 'harness-dsh-shared' ? 'shared' : `plugins/${vendor}`
         const metadata = readJson(join(workspace, plugin, 'package.json'))
         copy(`${plugin}/package.json`)
         for (const asset of metadata.files) {

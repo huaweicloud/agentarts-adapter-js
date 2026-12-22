@@ -15,6 +15,8 @@
  * @module dsh-agentarts-browser/config
  */
 
+import { extractMounts } from '@agentarts/harness-dsh-shared/tool-storage';
+
 /** Default AgentArts browser session timeout in seconds (the service default). */
 export const DEFAULT_SESSION_TIMEOUT = 900;
 
@@ -194,6 +196,7 @@ export function parseVerifySsl(value) {
  *   browserName: string | null,
  *   browserId: string | null,
  *   storageConfig: Record<string, any> | null,
+ *   mounts: Array<{ source: string, mount_path: string, read_only: boolean | null }>,
  *   sessionName: string | null,
  *   sessionTimeout: number,
  *   viewport: Record<string, any> | null,
@@ -305,6 +308,7 @@ export function resolveSettings(config = {}, env = process.env) {
       firstEnv(env, ['DSH_AGENTARTS_BROWSER_NAME']) || text(source.browserName) || null,
     browserId: firstEnv(env, ['DSH_AGENTARTS_BROWSER_ID']) || text(source.browserId) || null,
     storageConfig,
+    mounts: extractMounts(storageConfig),
     sessionName:
       firstEnv(env, ['DSH_AGENTARTS_BROWSER_SESSION_NAME']) || text(source.sessionName) || null,
     sessionTimeout: parseInteger(

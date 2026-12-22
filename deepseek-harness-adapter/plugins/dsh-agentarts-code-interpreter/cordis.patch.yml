@@ -10,7 +10,8 @@
         dataEndpoint: ''
         region: ''
         sessionTimeout: 900
-        idleTtlMs: 900000
+        # Optional shorter local cap; null follows each session's sessionTimeout.
+        idleTtlMs:
         maxTextBytes: 16000
         sdkPath: ''
         debug: false

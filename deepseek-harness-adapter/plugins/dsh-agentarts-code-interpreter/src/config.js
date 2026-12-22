@@ -71,6 +71,7 @@ export function resolveSettings(config = {}, env = process.env) {
     env.DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG ?? source.storageConfig,
     warnings,
   );
+  const idleTtlRaw = env.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS ?? source.idleTtlMs;
   return {
     enabled: parseEnabled(env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED ?? source.enabled),
     interpreterId:
@@ -103,10 +104,11 @@ export function resolveSettings(config = {}, env = process.env) {
       env.DSH_AGENTARTS_CODE_INTERPRETER_SESSION_TIMEOUT ?? source.sessionTimeout,
       DEFAULT_SESSION_TIMEOUT, 60, 86_400,
     ),
-    idleTtlMs: integer(
-      env.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS ?? source.idleTtlMs,
-      DEFAULT_IDLE_TTL_MS, 30_000, 86_400_000,
-    ),
+    // An explicit local cap is optional. Otherwise each session follows its
+    // own cloud inactivity timeout instead of the historical fixed 15 minutes.
+    idleTtlMs: idleTtlRaw === undefined || idleTtlRaw === null || idleTtlRaw === ''
+      ? null
+      : integer(idleTtlRaw, DEFAULT_IDLE_TTL_MS, 30_000, 86_400_000),
     maxTextBytes: integer(
       env.DSH_AGENTARTS_CODE_INTERPRETER_MAX_TEXT_BYTES ?? source.maxTextBytes,
       DEFAULT_MAX_TEXT_BYTES, 1024, 256 * 1024,

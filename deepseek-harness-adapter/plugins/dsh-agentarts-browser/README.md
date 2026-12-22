@@ -62,7 +62,7 @@
 }
 ```
 
-`storage_config` 以不透明 Map 透传，空对象和未知扩展键均保留。文件上传、下载、读取或写入需要用户明确提供路径，未提供时先询问。
+`storage_config` 以不透明 Map 透传，空对象和未知扩展键均保留。原始扩展值仅保留在插件内部；模型工具说明只显示共享模块筛选出的挂载路径和只读属性，不显示其他扩展值。文件上传、下载、读取或写入需要用户明确提供路径，未提供时先询问。
 
 本地运行仍可直接设置 `DSH_AGENTARTS_BROWSER_NAME`、`DSH_AGENTARTS_BROWSER_DATA_ENDPOINT`、`DSH_AGENTARTS_BROWSER_AUTH_TYPE` 和 `DSH_AGENTARTS_BROWSER_API_KEY`；SDK 别名 `HUAWEICLOUD_SDK_BROWSER_API_KEY` 同样可用。
 

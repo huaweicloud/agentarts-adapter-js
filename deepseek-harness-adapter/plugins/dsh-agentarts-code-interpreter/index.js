@@ -34,7 +34,7 @@ export function apply(ctx, rawConfig = {}) {
     return () => {
       if (typeof dispose === 'function') dispose();
       const closing = close();
-      closing?.catch?.((error) => log.warn(`shutdown failed: ${error}`));
+      return closing.catch((error) => log.warn(`shutdown failed: ${error}`));
     };
   };
   if (typeof ctx.effect === 'function') {

@@ -2,34 +2,7 @@
 
 import { posix } from 'node:path';
 
-const MOUNT_SOURCES = ['obs_bucket', 'sfs_turbo'];
-
-/**
- * Extract usable local mount roots without rewriting storage_config. Unknown
- * extension keys and malformed entries stay in the raw map but do not activate
- * local-mount mode.
- */
-export function extractMounts(storageConfig) {
-  if (storageConfig === null || typeof storageConfig !== 'object' || Array.isArray(storageConfig)) {
-    return [];
-  }
-  const mounts = [];
-  for (const source of MOUNT_SOURCES) {
-    const entries = storageConfig[source];
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const mountPath = typeof entry.mount_path === 'string' ? entry.mount_path.trim() : '';
-      if (mountPath === '' || !mountPath.startsWith('/')) continue;
-      mounts.push({
-        source,
-        mount_path: mountPath,
-        read_only: typeof entry.read_only === 'boolean' ? entry.read_only : null,
-      });
-    }
-  }
-  return mounts;
-}
+export { extractMounts } from '@agentarts/harness-dsh-shared/tool-storage';
 
 export function hasLocalMounts(settings) {
   return Array.isArray(settings.mounts) && settings.mounts.length > 0;

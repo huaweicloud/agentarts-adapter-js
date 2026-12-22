@@ -112,6 +112,28 @@ it('resolves tool credentials before starting the tool plugins', async () => {
     expect(Object.values(resolved.acpEnv)).not.toContain('request-wat')
 })
 
+it('does not resurrect legacy browser values in the final ACP environment', async () => {
+    const resolveApiKey = vi.fn()
+    const config = await loadHostedDshConfig({
+        DSH_AGENTARTS_BROWSER_API_KEY: 'old-dsh-key',
+        HUAWEICLOUD_SDK_BROWSER_API_KEY: 'old-sdk-key',
+        DSH_AGENTARTS_BROWSER_ID: 'old-browser',
+        DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"mount_path":"/old"}',
+        agent_metadata: JSON.stringify({
+            model_config: { name: 'm', api_key: 'inline' },
+            browser_config: { name: 'new-browser', endpoint: 'https://new.example', auth_type: 'IAM' },
+        }),
+    }, { resolveApiKey })
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_AUTH_TYPE).toBe('IAM')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_NAME).toBe('new-browser')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_DATA_ENDPOINT).toBe('https://new.example')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.HUAWEICLOUD_SDK_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_ID).toBeUndefined()
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_STORAGE_CONFIG).toBeUndefined()
+    expect(resolveApiKey).not.toHaveBeenCalled()
+})
+
 it('times out a credential provider without waiting for an uninterruptible request', async () => {
     const resolveApiKey = vi.fn(() => new Promise<string>(() => {}))
     const config = await loadHostedDshConfig({

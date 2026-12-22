@@ -32,7 +32,7 @@ function configFor(FakeCodeInterpreter, extra = {}) {
     apiKey: 'resolved-key',
     region: 'cn-southwest-2',
     codeInterpreterModule: { CodeInterpreter: FakeCodeInterpreter },
-    storageConfig: { obs_bucket: [], extension: { preserved: true } },
+    storageConfig: { obs_bucket: [], extension: { preserved: true, api_key: 'do-not-expose' } },
     ...extra,
   };
 }
@@ -65,7 +65,7 @@ test('registered tool really delegates code and file actions to the SDK client',
   const tool = tools[0];
   assert.equal(tool.name, 'agentarts_code_interpreter');
   assert.match(tool.description, /ask the user/i);
-  assert.match(tool.description, /extension.*preserved/i);
+  assert.doesNotMatch(tool.description, /do-not-expose|extension|preserved/i);
   for (const action of ['upload', 'download', 'remove', 'list']) {
     assert.ok(tool.parameters.properties.action.enum.includes(action));
   }
@@ -173,7 +173,7 @@ test('valid mounts switch file access to local paths and hide file RPC actions',
   assert.match(tool.description, /\/mnt\/obs/);
   assert.match(tool.description, /\/mnt\/sfs/);
   assert.match(tool.description, /read_only=true/);
-  assert.match(tool.description, /extension.*preserved/);
+  assert.doesNotMatch(tool.description, /extension|preserved/);
 
   await tool.execute({ action: 'list', path: '/mnt/obs' });
   await tool.execute({
@@ -181,6 +181,8 @@ test('valid mounts switch file access to local paths and hide file RPC actions',
     code: "from pathlib import Path\nprint(Path('/mnt/obs/input.csv').read_text())",
   });
   const codeCalls = calls.filter(([name]) => name === 'executeCode');
+  assert.match(codeCalls[0][1], /^exec\(/);
+  assert.match(codeCalls[0][1], /, \{\}\)$/);
   assert.match(codeCalls[0][1], /os\.scandir/);
   assert.match(codeCalls[0][1], /\/mnt\/obs/);
   assert.match(codeCalls[1][1], /\/mnt\/obs\/input\.csv/);
@@ -237,16 +239,109 @@ test('a failed stop keeps the session record so cleanup can retry', async () => 
   await manager.close();
 });
 
-test('IAM needs no API key and empty storage config remains visible', async (t) => {
+test('IAM needs no API key and empty storage does not expose raw config', async (t) => {
   const { FakeCodeInterpreter, calls } = fakeSdk();
   const { ctx, tools, dispose } = context();
   t.after(async () => { await dispose(); });
   apply(ctx, configFor(FakeCodeInterpreter, { authType: 'IAM', apiKey: '', storageConfig: {} }));
   const tool = tools[0];
-  assert.match(tool.description, /Original storage_config.*\{\}/);
+  assert.doesNotMatch(tool.description, /Original storage_config/);
   await tool.execute({ action: 'execute', code: '1' });
   assert.deepEqual(calls.find(([name]) => name === 'startSession'), [
     'startSession', 'ci-1', 'dsh-default', null, 900,
   ]);
   assert.equal(calls.find(([name]) => name === 'constructor')[3], 'IAM');
+});
+
+test('idle sweeper follows each session timeout and exposes an explicit shorter cap', async (t) => {
+  const { FakeCodeInterpreter } = fakeSdk();
+  const originalSetInterval = globalThis.setInterval;
+  let sweep;
+  globalThis.setInterval = (callback) => { sweep = callback; return { unref() {} }; };
+  let now = 0;
+  let stopCalls = 0;
+  class StopCounter extends FakeCodeInterpreter {
+    async stopSession() { stopCalls += 1; return true; }
+  }
+  const manager = new CodeInterpreterSessionManager({
+    settings: resolveSettings(configFor(StopCounter), {}),
+    loadCodeInterpreterClass: async () => StopCounter,
+    now: () => now,
+  });
+  t.after(async () => {
+    globalThis.setInterval = originalSetInterval;
+    await manager.close();
+  });
+  const started = await manager.start('long', { sessionTimeout: 3600 });
+  assert.equal(started.local_idle_ttl_ms, 3_600_000);
+  manager.startIdleSweeper();
+  now = 960_001;
+  sweep();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopCalls, 0, '960 seconds must not stop a one-hour session');
+  assert.equal(manager.sessions.has('long'), true);
+  now = 3_600_001;
+  sweep();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopCalls, 1);
+  assert.equal(manager.sessions.has('long'), false);
+
+  const capped = new CodeInterpreterSessionManager({
+    settings: resolveSettings(configFor(StopCounter, { idleTtlMs: 60_000 }), {}),
+    loadCodeInterpreterClass: async () => StopCounter,
+  });
+  const cappedStart = await capped.start('capped', { sessionTimeout: 3600 });
+  assert.equal(cappedStart.local_idle_ttl_ms, 60_000);
+  await capped.close();
+});
+
+test('completed queues clean themselves without removing newer work', async () => {
+  const { FakeCodeInterpreter } = fakeSdk();
+  const manager = new CodeInterpreterSessionManager({
+    settings: resolveSettings(configFor(FakeCodeInterpreter), {}),
+    loadCodeInterpreterClass: async () => FakeCodeInterpreter,
+  });
+  for (let index = 0; index < 1000; index += 1) await manager.status(`finished-${index}`);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(manager.tails.size, 0);
+  assert.equal(manager.sessions.size, 0);
+  await manager.close();
+});
+
+test('UTF-8 clipping is linear-time and never emits a partial code point', async () => {
+  const { FakeCodeInterpreter } = fakeSdk();
+  const settings = resolveSettings(configFor(FakeCodeInterpreter, { maxTextBytes: 1024 }), {});
+  const output = '汉'.repeat(262_143) + '😀';
+  const manager = {
+    invoke: async (_key, operation) => operation({ executeCode: async () => output }, {}),
+  };
+  const tool = buildCodeInterpreterTool({ manager, settings });
+  const startedAt = performance.now();
+  const result = await tool.execute({ action: 'execute', code: 'large-output' });
+  const elapsed = performance.now() - startedAt;
+  const prefix = result.text.split('\n… [output truncated')[0];
+  assert.ok(Buffer.byteLength(prefix) <= 1024);
+  assert.doesNotMatch(result.text, /\uFFFD/);
+  assert.match(result.text, /output truncated at 1024 bytes/);
+  assert.ok(elapsed < 2000, `clipping took too long: ${elapsed}ms`);
+});
+
+test('plugin disposal waits for cloud session cleanup', async () => {
+  const { FakeCodeInterpreter } = fakeSdk();
+  let finishStop;
+  class SlowStopInterpreter extends FakeCodeInterpreter {
+    async stopSession() {
+      return new Promise((resolve) => { finishStop = resolve; });
+    }
+  }
+  const { ctx, tools, dispose } = context();
+  apply(ctx, configFor(SlowStopInterpreter));
+  await tools[0].execute({ action: 'start' });
+  let disposed = false;
+  const disposal = dispose().then(() => { disposed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(disposed, false);
+  finishStop(true);
+  await disposal;
+  assert.equal(disposed, true);
 });

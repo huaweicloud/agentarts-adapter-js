@@ -135,6 +135,8 @@ interface HostPlugin {
   readonly package: string;
   readonly vendor: string;
   readonly source: string;
+  /** False for a runtime library that is not itself a DSH bundle. */
+  readonly bundle?: boolean;
   /** True when the bundle has runtime dependencies that must be installed by pnpm. */
   readonly withDependencies?: boolean;
   /** Asset list override; defaults to the standard Host plugin layout. */
@@ -143,6 +145,13 @@ interface HostPlugin {
 
 /** Host bundles vendored into the profile so DSH needs no registry install. */
 const HOST_PLUGINS: readonly HostPlugin[] = [
+  {
+    package: '@agentarts/harness-dsh-shared',
+    vendor: 'vendor/harness-dsh-shared',
+    source: '../../shared/',
+    bundle: false,
+    assets: ['package.json', 'tool-storage.mjs', 'tool-storage.d.ts'],
+  },
   {
     package: '@agentarts/dsh-agentarts-memory',
     vendor: 'vendor/dsh-agentarts-memory',
@@ -278,7 +287,7 @@ export function materializeProfile(
   const expectedBundles = [
     '@deepseek-ai/dsh-base',
     '@deepseek-ai/dsh-acp-app',
-    ...HOST_PLUGINS.map((plugin) => plugin.package),
+    ...HOST_PLUGINS.filter((plugin) => plugin.bundle !== false).map((plugin) => plugin.package),
   ];
   const bundlesMatch =
     Array.isArray(bundles) &&

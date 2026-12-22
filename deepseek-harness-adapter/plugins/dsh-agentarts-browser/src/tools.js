@@ -753,9 +753,9 @@ export function buildBrowserTool(options) {
       + 'Screenshots return the image itself when the model accepts images. '
       + 'For file upload, download, reading or writing, use the exact sandbox path supplied by '
       + 'the user; if no path was supplied, ask the user instead of guessing.'
-      + (settings.storageConfig === null || settings.storageConfig === undefined
-        ? ''
-        : ` Opaque local-mount storage_config: ${JSON.stringify(settings.storageConfig)}.`),
+      + (Array.isArray(settings.mounts) && settings.mounts.length > 0
+        ? ` Local mount paths (only model-safe fields): ${JSON.stringify(settings.mounts)}.`
+        : ''),
     parameters: {
       type: 'object',
       additionalProperties: false,

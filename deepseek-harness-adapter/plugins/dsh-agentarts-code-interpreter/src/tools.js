@@ -45,10 +45,13 @@ function optionalTimeout(args) {
 
 function clip(value, maxBytes) {
   const text = String(value);
-  if (Buffer.byteLength(text) <= maxBytes) return text;
-  let length = maxBytes;
-  while (length > 0 && Buffer.byteLength(text.slice(0, length)) > maxBytes) length -= 1;
-  return `${text.slice(0, length)}\n… [output truncated at ${maxBytes} bytes]`;
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= maxBytes) return text;
+  let end = maxBytes;
+  // A continuation byte (10xxxxxx) cannot begin a UTF-8 code point. Back off
+  // once from the byte cap instead of repeatedly re-encoding every prefix.
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return `${bytes.subarray(0, end).toString('utf8')}\n… [output truncated at ${maxBytes} bytes]`;
 }
 
 function format(value, maxBytes) {
@@ -57,7 +60,10 @@ function format(value, maxBytes) {
 }
 
 function fileListingCode(path) {
-  return `import os, json\npath = ${JSON.stringify(path)}\nwith os.scandir(path) as entries:\n    result = [{"name": entry.name, "path": entry.path, "type": "directory" if entry.is_dir(follow_symlinks=False) else "file", "size": entry.stat(follow_symlinks=False).st_size} for entry in entries]\nprint(json.dumps(result, ensure_ascii=False))`;
+  const script = `import os, json\npath = ${JSON.stringify(path)}\nwith os.scandir(path) as entries:\n    result = [{"name": entry.name, "path": entry.path, "type": "directory" if entry.is_dir(follow_symlinks=False) else "file", "size": entry.stat(follow_symlinks=False).st_size} for entry in entries]\nprint(json.dumps(result, ensure_ascii=False))`;
+  // The interpreter keeps a notebook-like global namespace. Run helper code in
+  // an isolated globals dict so result/path/os/json/entries cannot overwrite it.
+  return `exec(${JSON.stringify(script)}, {})`;
 }
 
 function assertFileRpcAllowed(action, localMounts) {
@@ -197,10 +203,7 @@ export function buildCodeInterpreterTool({ manager, settings }) {
           + 'list_files and remove uses remove_files; all are restricted to /home/user. Delete only '
           + 'the exact file the user asked to remove.')
       + ' For every file operation, use the exact path supplied by the user; if no path was supplied, '
-      + 'ask the user which path to use instead of guessing.'
-      + (settings.storageConfig === null || settings.storageConfig === undefined
-        ? ''
-        : ` Original storage_config (preserved without field rewriting): ${JSON.stringify(settings.storageConfig)}.`),
+      + 'ask the user which path to use instead of guessing.',
     parameters: {
       type: 'object',
       additionalProperties: false,

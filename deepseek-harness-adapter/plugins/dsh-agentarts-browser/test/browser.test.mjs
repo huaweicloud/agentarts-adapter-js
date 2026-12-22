@@ -1115,6 +1115,22 @@ test('settings: the environment wins over the row, values are normalized', () =>
   assert.equal(parseVerifySsl(undefined), true);
 });
 
+test('settings: model descriptions expose only safe mount fields', () => {
+  const storageConfig = {
+    obs_bucket: [{ bucket_name: 'private-bucket', mount_path: '/mnt/obs', read_only: true }],
+    extension: { api_key: 'do-not-expose' },
+  };
+  const settings = resolveSettings({ browserName: 'web-test', apiKey: 'k' }, {
+    DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: JSON.stringify(storageConfig),
+  });
+  assert.deepEqual(settings.storageConfig, storageConfig, 'raw map remains available internally');
+  assert.deepEqual(settings.mounts, [{ source: 'obs_bucket', mount_path: '/mnt/obs', read_only: true }]);
+  const tool = buildBrowserTool({ manager: {}, settings, ctx: createFakeContext() });
+  assert.match(tool.description, /\/mnt\/obs/);
+  assert.match(tool.description, /read_only":true/);
+  assert.doesNotMatch(tool.description, /do-not-expose|private-bucket|extension/);
+});
+
 test('settings: enabled auto follows the configured resource', () => {
   const inert = resolveSettings({}, {});
   assert.equal(inert.enabled, 'auto');
