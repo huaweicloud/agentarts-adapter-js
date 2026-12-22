@@ -65,20 +65,28 @@ export class CodeInterpreterSessionManager {
     );
   }
 
-  async startLocked(key) {
+  async startLocked(key, options = {}) {
     const existing = this.sessions.get(key);
     if (existing !== undefined) {
       existing.lastUsedAt = this.now();
-      return { session_id: existing.sessionId, reused: true };
+      const timeoutChanged = options.sessionTimeout !== undefined &&
+        options.sessionTimeout !== existing.sessionTimeout;
+      return {
+        session_id: existing.sessionId,
+        session_timeout: existing.sessionTimeout,
+        reused: true,
+        ...(timeoutChanged ? { requested_timeout_ignored: true, timeout_change_requires_restart: true } : {}),
+      };
     }
     this.assertUsable();
+    const sessionTimeout = options.sessionTimeout ?? this.settings.sessionTimeout;
     const client = await this.newClient();
     const sessionName = sanitizeSessionName(this.settings.sessionName || `dsh-${key}`);
     const result = await client.startSession(
       this.settings.interpreterName,
       sessionName,
       this.settings.apiKey ?? null,
-      this.settings.sessionTimeout,
+      sessionTimeout,
     );
     const sessionId = typeof result === 'string' ? result : text(result?.session_id);
     if (!/^[a-zA-Z0-9_-]{1,256}$/u.test(sessionId)) {
@@ -89,13 +97,13 @@ export class CodeInterpreterSessionManager {
       await client.stopSession(this.settings.apiKey ?? null).catch(() => {});
       throw new Error('the code interpreter plugin was unloaded');
     }
-    const record = { client, sessionId, sessionName, lastUsedAt: this.now() };
+    const record = { client, sessionId, sessionName, sessionTimeout, lastUsedAt: this.now() };
     this.sessions.set(key, record);
-    return { session_id: sessionId, session_name: sessionName, reused: false };
+    return { session_id: sessionId, session_name: sessionName, session_timeout: sessionTimeout, reused: false };
   }
 
-  async start(key) {
-    return this.serialize(key, () => this.startLocked(key));
+  async start(key, options = {}) {
+    return this.serialize(key, () => this.startLocked(key, options));
   }
 
   async invoke(key, operation) {

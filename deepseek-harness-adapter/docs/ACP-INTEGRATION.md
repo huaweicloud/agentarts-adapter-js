@@ -91,7 +91,7 @@ node -e "fetch('http://127.0.0.1:18092/v1/chat/completions',{method:'POST',heade
 
 **浏览器与代码解释器**（均可选）：正式部署优先从 `agent_metadata.browser_config` / `code_interpreter_config` 读取已装配的 `name`、`endpoint`、`auth_type`、`credential_provider_name` 与 `storage_config`，适配器不再查询工具详情。`API_KEY` 通过 Agent Identity 换取，`IAM` 使用 SDK 凭据链。未配置对应对象时，新插件环境键不生成，插件保持不注册工具（`enabled: auto`）。原有浏览器部署环境变量仍可用于本地兼容配置。
 
-两个插件都真实调用 AgentArts SDK 创建、复用、停止会话并执行动作。代码解释器支持 Python / TypeScript、命令、依赖安装和文件操作；`storage_config` 仅作为不透明挂载配置提供给工具，不逐字段解释。上传、下载、读取或写入文件时必须有用户指定的路径，未指定则先询问。Playground 继续使用其短生命周期专用代码解释器插件，并显式停用通用插件，避免同名工具重复注册。
+两个插件都真实调用 AgentArts SDK 创建、复用、停止会话并执行动作。代码解释器支持 Python / TypeScript、命令、依赖安装和文件操作。原始 `storage_config` 不改写；插件只读派生 `mount_path` / `read_only` 清单：有有效挂载时通过 `execute` / `command` 直接操作本地目录，`list` 使用 `os.scandir()`，不启用 `upload/download/remove` 或其他文件 RPC；无有效挂载时限定 `/home/user`，提供 `upload/download`，并由 `list` / `remove` 调用 `list_files` / `remove_files`。所有文件路径必须由用户指定，未指定则先询问。普通代码解释器的 `start` 支持 agent 在首次操作前按任务预估传入 `timeout`（60～86400 秒的无活动超时），已有会话保留原值并明确提示重建要求；该值不提高单次执行限制。Playground 继续使用其短生命周期专用代码解释器插件，并显式停用通用插件，避免同名工具重复注册。
 
 ## 4. 一次请求的完整时序
 

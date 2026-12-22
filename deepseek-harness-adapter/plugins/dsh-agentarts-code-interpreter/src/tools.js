@@ -1,5 +1,7 @@
 /** Model-facing AgentArts code interpreter tool. */
 
+import { hasLocalMounts, resolveHomeUserPath } from './storage.js';
+
 export const FALLBACK_SESSION_KEY = 'default';
 
 export function sessionKeyOf(exec) {
@@ -32,6 +34,15 @@ function optionalBoolean(args, name, fallback = false) {
   return value;
 }
 
+function optionalTimeout(args) {
+  const value = args?.timeout;
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isSafeInteger(value) || value < 60 || value > 86_400) {
+    throw new Error('timeout must be an integer between 60 and 86400 seconds');
+  }
+  return value;
+}
+
 function clip(value, maxBytes) {
   const text = String(value);
   if (Buffer.byteLength(text) <= maxBytes) return text;
@@ -49,14 +60,32 @@ function fileListingCode(path) {
   return `import os, json\npath = ${JSON.stringify(path)}\nwith os.scandir(path) as entries:\n    result = [{"name": entry.name, "path": entry.path, "type": "directory" if entry.is_dir(follow_symlinks=False) else "file", "size": entry.stat(follow_symlinks=False).st_size} for entry in entries]\nprint(json.dumps(result, ensure_ascii=False))`;
 }
 
+function assertFileRpcAllowed(action, localMounts) {
+  if (localMounts) {
+    throw new Error(
+      `${action} is disabled because local mounts are configured; `
+      + 'use execute or command to operate on mount_path as a local filesystem path',
+    );
+  }
+}
+
 export function buildCodeInterpreterTool({ manager, settings }) {
+  const localMounts = hasLocalMounts(settings);
+  const actions = [
+    'start', 'stop', 'status', 'execute', 'command',
+    ...(localMounts ? [] : ['upload', 'download', 'remove']),
+    'list', 'install', 'clear',
+  ];
   const execute = async (args, exec) => {
     const action = requiredString(args, 'action').toLowerCase();
     const key = sessionKeyOf(exec);
     const invoke = (operation) => manager.invoke(key, operation);
     switch (action) {
-      case 'start':
-        return { text: format(await manager.start(key), settings.maxTextBytes) };
+      case 'start': {
+        const sessionTimeout = optionalTimeout(args);
+        const options = sessionTimeout === undefined ? {} : { sessionTimeout };
+        return { text: format(await manager.start(key, options), settings.maxTextBytes) };
+      }
       case 'stop': {
         const stopped = await manager.stop(key);
         return { text: stopped ? 'Code interpreter session stopped.' : 'No code interpreter session was running.' };
@@ -82,7 +111,8 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         return { text: format(result, settings.maxTextBytes) };
       }
       case 'upload': {
-        const path = requiredPath(args);
+        assertFileRpcAllowed(action, localMounts);
+        const path = resolveHomeUserPath(requiredPath(args));
         const content = requiredString(args, 'content', true);
         const encoding = args?.encoding ?? 'utf8';
         if (!['utf8', 'base64'].includes(encoding)) throw new Error('encoding must be utf8 or base64');
@@ -92,7 +122,8 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         return { text: format(result, settings.maxTextBytes) };
       }
       case 'download': {
-        const path = requiredPath(args);
+        assertFileRpcAllowed(action, localMounts);
+        const path = resolveHomeUserPath(requiredPath(args));
         const content = await invoke((client) => client.downloadFile(path));
         if (typeof content === 'string') {
           return { text: `Content of ${path}:\n${clip(content, settings.maxTextBytes)}` };
@@ -100,14 +131,30 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         if (content.length > settings.maxTextBytes) {
           throw new Error(
             `the binary file is too large to return as text (${content.length} bytes); `
-            + 'use action=execute with a user-specified mounted destination path instead',
+            + 'use a smaller file or configure writable mounted storage',
           );
         }
         return { text: `Binary content of ${path} (Base64):\n${content.toString('base64')}` };
       }
       case 'list': {
-        const path = requiredPath(args);
-        const result = await invoke((client) => client.executeCode(fileListingCode(path), 'python', false));
+        const requestedPath = requiredPath(args);
+        const result = localMounts
+          ? await invoke((client) => client.executeCode(
+            fileListingCode(requestedPath), 'python', false,
+          ))
+          : await invoke((client) => client.invoke(
+            'list_files',
+            { directory_path: resolveHomeUserPath(requestedPath) },
+            settings.apiKey ?? null,
+          ));
+        return { text: format(result, settings.maxTextBytes) };
+      }
+      case 'remove': {
+        assertFileRpcAllowed(action, localMounts);
+        const path = resolveHomeUserPath(requiredPath(args));
+        const result = await invoke((client) => client.invoke(
+          'remove_files', { paths: [path] }, settings.apiKey ?? null,
+        ));
         return { text: format(result, settings.maxTextBytes) };
       }
       case 'install': {
@@ -125,41 +172,62 @@ export function buildCodeInterpreterTool({ manager, settings }) {
         return { text: format(result, settings.maxTextBytes) };
       }
       default:
-        throw new Error(
-          `unknown action "${action}"; expected start, stop, status, execute, command, upload, download, list, install or clear`,
-        );
+        throw new Error(`unknown action "${action}"; expected ${actions.join(', ')}`);
     }
   };
 
   return {
     name: 'agentarts_code_interpreter',
     description:
-      'Execute Python or TypeScript in a persistent Huawei Cloud AgentArts sandbox, run commands, '
-      + 'install Python packages, and upload, download or list files. The session starts lazily and '
-      + 'is reused in this conversation. upload/download use SDK-supported sandbox file paths; '
-      + 'execute/list can access mounted storage. For every file read, write, upload or download, '
-      + 'use the exact path supplied by the user; if the user has not specified a path, ask the user '
-      + 'which path to use instead of guessing.'
+      'Execute Python or TypeScript in a persistent Huawei Cloud AgentArts sandbox and run commands. '
+      + 'The session starts lazily and is reused in this conversation. Before the first action, '
+      + 'estimate the longest expected period without cloud activity. Ordinary tasks can use the '
+      + 'default 900-second idle timeout; for longer tasks, call action=start first and set timeout '
+      + 'to the estimated interval plus a reasonable buffer (60-86400 seconds), rather than always '
+      + 'using the maximum. This idle timeout does not raise any single-execution or request limit. '
+      + 'An existing session keeps its original timeout; a different requested value is ignored '
+      + 'and requires stop followed by start to take effect, which loses the existing code context. '
+      + (localMounts
+        ? `Local mounts are configured: ${JSON.stringify(settings.mounts)}. Treat each mount_path `
+          + 'as a local sandbox directory and use execute or command for all file reading, writing, '
+          + 'deletion and processing. Do not use upload/download or the read_files, write_files, '
+          + 'list_files and remove_files RPC operations for these mounts. action=list uses local '
+          + 'Python os.scandir, not list_files. A mount with read_only=true must never be written.'
+        : 'No usable mount_path is configured. upload/download use SDK file operations, list uses '
+          + 'list_files and remove uses remove_files; all are restricted to /home/user. Delete only '
+          + 'the exact file the user asked to remove.')
+      + ' For every file operation, use the exact path supplied by the user; if no path was supplied, '
+      + 'ask the user which path to use instead of guessing.'
       + (settings.storageConfig === null || settings.storageConfig === undefined
         ? ''
-        : ` Opaque local-mount storage_config: ${JSON.stringify(settings.storageConfig)}.`),
+        : ` Original storage_config (preserved without field rewriting): ${JSON.stringify(settings.storageConfig)}.`),
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'stop', 'status', 'execute', 'command', 'upload', 'download', 'list', 'install', 'clear'],
-          description: 'execute runs code; command runs a shell command; list inspects a directory; upload/download transfer file content; install adds packages; clear resets code context.',
+          enum: actions,
+          description: localMounts
+            ? 'start creates/reuses a session with an optional estimated inactivity timeout; execute/command perform local file operations on mount_path; list uses local Python directory access. File RPC actions are hidden in mount mode.'
+            : 'start creates/reuses a session with an optional estimated inactivity timeout; execute runs code; command runs a shell command; upload/download transfer content; list calls list_files; remove deletes an explicit /home/user file; install adds packages; clear resets context.',
         },
         code: { type: 'string', description: 'execute: Python or TypeScript source to run.' },
         language: { type: 'string', enum: ['python', 'typescript'], description: 'execute language; defaults to python.' },
         clearContext: { type: 'boolean', description: 'execute: clear interpreter variables before running; defaults to false.' },
         command: { type: 'string', description: 'command: shell command accepted by the SDK.' },
-        path: { type: 'string', description: 'upload/download/list: explicit user-supplied sandbox or mount path. Required for these actions.' },
-        content: { type: 'string', description: 'upload: text or Base64 file content; an empty string creates an empty file.' },
-        encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'upload content encoding; defaults to utf8.' },
-        description: { type: 'string', description: 'upload: optional file description for later model use.' },
+        timeout: {
+          type: 'integer', minimum: 60, maximum: 86_400,
+          description: 'start: optional session inactivity timeout in seconds. Estimate the task before the first action and add a reasonable buffer; defaults to 900. Existing sessions keep their original timeout.',
+        },
+        path: { type: 'string', description: localMounts
+          ? 'list: explicit user-supplied local directory path. Other mounted file reads, writes and deletes belong in execute/command.'
+          : 'upload/download/remove/list: explicit user-supplied /home/user path. Required for these actions.' },
+        ...(localMounts ? {} : {
+          content: { type: 'string', description: 'upload: text or Base64 file content; an empty string creates an empty file.' },
+          encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'upload content encoding; defaults to utf8.' },
+          description: { type: 'string', description: 'upload: optional file description for later model use.' },
+        }),
         packages: { type: 'array', items: { type: 'string' }, description: 'install: non-empty Python package list, with optional version pins.' },
         upgrade: { type: 'boolean', description: 'install: upgrade packages; defaults to false.' },
       },

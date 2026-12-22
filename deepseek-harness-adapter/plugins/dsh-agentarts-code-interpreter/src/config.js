@@ -1,5 +1,7 @@
 /** Configuration for the AgentArts code interpreter plugin. */
 
+import { extractMounts } from './storage.js';
+
 export const DEFAULT_SESSION_TIMEOUT = 900;
 export const DEFAULT_IDLE_TTL_MS = 15 * 60 * 1000;
 export const DEFAULT_MAX_TEXT_BYTES = 16_000;
@@ -65,6 +67,10 @@ export function resolveSettings(config = {}, env = process.env) {
   ).toUpperCase();
   const authType = ['API_KEY', 'IAM'].includes(authTypeRaw) ? authTypeRaw : 'API_KEY';
   if (authTypeRaw !== authType) warnings.push(`unknown authType "${authTypeRaw}"; using API_KEY`);
+  const storageConfig = storageOf(
+    env.DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG ?? source.storageConfig,
+    warnings,
+  );
   return {
     enabled: parseEnabled(env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED ?? source.enabled),
     interpreterId:
@@ -105,10 +111,8 @@ export function resolveSettings(config = {}, env = process.env) {
       env.DSH_AGENTARTS_CODE_INTERPRETER_MAX_TEXT_BYTES ?? source.maxTextBytes,
       DEFAULT_MAX_TEXT_BYTES, 1024, 256 * 1024,
     ),
-    storageConfig: storageOf(
-      env.DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG ?? source.storageConfig,
-      warnings,
-    ),
+    storageConfig,
+    mounts: extractMounts(storageConfig),
     sdkPath: firstEnv(env, ['AGENTARTS_SDK_PATH']) || text(source.sdkPath) || null,
     sdkModule: source.codeInterpreterModule ?? null,
     debug: ['1', 'true', 'yes', 'on'].includes(String(
