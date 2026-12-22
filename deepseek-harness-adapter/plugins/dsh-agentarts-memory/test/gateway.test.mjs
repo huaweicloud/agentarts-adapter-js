@@ -407,6 +407,16 @@ test('the search deadline still applies while reading a JSON body', async (t) =>
   })
 })
 
+test('an earlier caller deadline does not report the gateway timeout', async (t) => {
+  const stub = await startStub({ stallBody: true })
+  t.after(stub.close)
+  await assert.rejects(gatewayFor(stub.url).search('q', { signal: AbortSignal.timeout(150), timeoutMs: 5000 }), {
+    name: 'GatewayError',
+    code: 'timeout',
+    message: 'memory search timed out at the caller deadline',
+  })
+})
+
 for (const [status, type] of [[200, 'application/json'], [200, 'text/plain'], [503, 'application/json']]) {
   test(`caller cancellation while reading a ${status} ${type} body`, async (t) => {
     const stub = await startStub({ status, headers: { 'content-type': type }, stallBody: true })

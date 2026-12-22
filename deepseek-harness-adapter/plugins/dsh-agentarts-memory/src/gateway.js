@@ -254,7 +254,11 @@ export class MemoryGateway {
     } catch (error) {
       const reason = signal.aborted ? signal.reason : error
       if (reason?.name === 'TimeoutError') {
-        throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+        // Both deadlines can produce TimeoutError. Only report our budget when it won.
+        if (timeout.aborted && signal.reason === timeout.reason) {
+          throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+        }
+        throw new GatewayError('timeout', `${options.label} timed out at the caller deadline`)
       }
       if (signal.aborted || reason?.name === 'AbortError') {
         throw new GatewayError('aborted', `${options.label} aborted`)
