@@ -40,11 +40,12 @@ pub trait ReplyRegistry: Send + Sync {
         pending: bool,
     ) -> impl Future<Output = Result<(), ResolveError>> + Send;
 
-    /// 只延长同条消息、同代次、同执行会话的现有预留。迟到的心跳不能新建或恢复预留。
+    /// 仅续期同条消息、同代次和同一会话的已有预留。返回持久化期限。
+    /// None 表示没有可续期的预留。迟到心跳可忽略，普通消息的发送前检查必须拒绝。
     fn renew_message(
         &self,
         delivery: &crate::async_delivery::outbox::Delivery,
-    ) -> impl Future<Output = Result<(), ResolveError>> + Send;
+    ) -> impl Future<Output = Result<Option<SystemTime>, ResolveError>> + Send;
 
     /// 发送前只占用回调 ID。此时绝不允许回调恢复挂起的调用。
     fn reserve_card(
@@ -219,10 +220,10 @@ impl<B: Bucket> ReplyRegistry for Bindings<B> {
     async fn renew_message(
         &self,
         d: &crate::async_delivery::outbox::Delivery,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<Option<SystemTime>, ResolveError> {
         let m = &d.message;
         if d.reconcile_only || m.kind == crate::async_delivery::outbox::Kind::Approval {
-            return Ok(());
+            return Ok(None);
         }
         let slot = pending_slot(&m.ordering_key(), &m.delivery_metadata.provider);
         let result = change(&self.0, &slot, |before: Option<PendingMessages>| {
@@ -243,11 +244,12 @@ impl<B: Bucket> ReplyRegistry for Bindings<B> {
                 return Err(ResolveError::Conflict);
             }
             *until = (*until).max(d.lease.expires_at);
-            Ok((entries, ()))
+            let confirmed = *until;
+            Ok((entries, Some(confirmed)))
         })
         .await;
         match result {
-            Err(ResolveError::Missing) => Ok(()),
+            Err(ResolveError::Missing) => Ok(None),
             other => other,
         }
     }
@@ -333,6 +335,9 @@ impl<B: Bucket> ReplyLookup for Bindings<B> {
         if let Some(b) = load::<Binding>(&self.0, &slot).await?.1 {
             return Ok(b);
         }
+        // 预留、摘要和精确映射是独立读取。以本次读取开始时刻判断预留，
+        // 避免用查询结束时的时钟误判期间已由心跳延长的旧快照。
+        let pending_read_at = SystemTime::now();
         let pending = load::<PendingMessages>(&self.0, &pending_slot(&a.scope, &a.channel))
             .await?
             .1
@@ -346,11 +351,10 @@ impl<B: Bucket> ReplyLookup for Bindings<B> {
         if let Some(b) = load::<Binding>(&self.0, &slot).await?.1 {
             return Ok(b);
         }
-        let now = SystemTime::now();
         if pending
             .0
             .values()
-            .any(|r| matches!(r, Reservation::Timed { until, .. } if *until > now))
+            .any(|r| matches!(r, Reservation::Timed { until, .. } if *until > pending_read_at))
         {
             return Err(ResolveError::Pending);
         }

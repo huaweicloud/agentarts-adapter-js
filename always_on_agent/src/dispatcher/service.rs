@@ -354,7 +354,7 @@ where
                     self.correlation.renew_message(&registration),
                 )
                 .await;
-                if !matches!(renewed, Ok(Ok(()))) {
+                if !matches!(renewed, Ok(Ok(_))) {
                     inc(&METRICS.link_failed_total);
                     tracing::warn!(message_id=%registration.message.message_id, "reply reservation renewal failed");
                 }
@@ -542,6 +542,53 @@ where
         Ok(true)
     }
 
+    // 首次条件写可能跨过原租约。后台心跳在写入完成前读到空槽属于正常情况，
+    // 但发送流程必须拿到匹配当前代次和会话、且在写入返回时仍有效的期限。
+    async fn confirm_reservation(&self, d: &mut InFlight) -> Result<SystemTime, DispatchError> {
+        let until = tokio::time::timeout(
+            self.config.io_timeout,
+            self.correlation.renew_message(d.current()),
+        )
+        .await
+        .map_err(|_| DispatchError::Timeout)??
+        .ok_or(ResolveError::Missing)?;
+        if until <= SystemTime::now() {
+            return Err(ResolveError::Conflict.into());
+        }
+        Ok(until)
+    }
+
+    async fn authorize(
+        &self,
+        d: &mut InFlight,
+        a: &mut Attempt<L::Token>,
+    ) -> Result<Option<Step>, DispatchError> {
+        let permit = tokio::time::timeout(
+            self.config.io_timeout,
+            self.outbox.authorize_send(d.current()),
+        )
+        .await
+        .map_err(|_| DispatchError::Timeout)?
+        .map_err(|_| DispatchError::Queue)?;
+        match permit {
+            SendPermit::Granted(lease)
+                if lease.id == d.row.lease.id
+                    && lease.generation == d.row.lease.generation
+                    && lease.expires_at > SystemTime::now() =>
+            {
+                d.row.lease = lease
+            }
+            SendPermit::Granted(_) => return Err(DispatchError::Queue),
+            SendPermit::Withdrawn => {
+                self.ledger
+                    .advance(a, Transition::Dead("approval_not_pending".into()))
+                    .await?;
+                return self.dead(d, "approval_not_pending").await.map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     async fn process(&self, d: &mut InFlight) -> Result<Step, DispatchError> {
         if d.row.message.agent_id != self.config.instance.agent_id
             || d.row.message.delivery_metadata.tenant_id != self.config.instance.tenant_id
@@ -567,7 +614,7 @@ where
             }
             Evidence::Dead(reason) => return self.dead(d, reason).await,
             Evidence::Sending | Evidence::Unknown => self.query(&d.row.message).await,
-            Evidence::Prepared => {
+            Evidence::Prepared => 'send: {
                 if d.row.reconcile_only {
                     return self.hold(d.current(), "missing_delivery_evidence").await;
                 }
@@ -576,34 +623,35 @@ where
                 }
                 self.correlation.track_message(d.current(), true).await?;
                 self.refresh(d.current()).await?;
+                let mut reserved_until = if d.row.message.kind == Kind::Approval {
+                    None
+                } else {
+                    Some(self.confirm_reservation(d).await?)
+                };
                 self.ledger
                     .advance(&mut a, Transition::StartSending)
                     .await?;
                 // Bucket 写入期间 Outbox 可能发生交接。失租后保留发送意图，交由新持有者核对。
                 d.row.attempt_count = a.progress.sends;
-                // 续租同时保存尝试号。Ledger 缺失时，有过外发资格的记录不能当作新消息。
-                let permit = tokio::time::timeout(
-                    self.config.io_timeout,
-                    self.outbox.authorize_send(d.current()),
-                )
-                .await
-                .map_err(|_| DispatchError::Timeout)?
-                .map_err(|_| DispatchError::Queue)?;
-                match permit {
-                    SendPermit::Granted(lease)
-                        if lease.id == d.row.lease.id
-                            && lease.generation == d.row.lease.generation
-                            && lease.expires_at > SystemTime::now() =>
-                    {
-                        d.row.lease = lease
+                // 最终授权同时保存尝试号。Ledger 缺失时，有过外发资格的记录不能当作新消息。
+                let mut rechecked = false;
+                loop {
+                    if let Some(step) = self.authorize(d, &mut a).await? {
+                        return Ok(step);
                     }
-                    SendPermit::Granted(_) => return Err(DispatchError::Queue),
-                    SendPermit::Withdrawn => {
-                        self.ledger
-                            .advance(&mut a, Transition::Dead("approval_not_pending".into()))
-                            .await?;
-                        return self.dead(d, "approval_not_pending").await;
+                    if reserved_until.is_none_or(|until| until > SystemTime::now()) {
+                        break;
                     }
+                    // 账本或授权耗时超过预留窗口时，补一次确认并重新授权。
+                    // 连续超时就按确定未发送退避，避免循环到整次投递超时。
+                    if !rechecked {
+                        rechecked = true;
+                        if let Ok(until) = self.confirm_reservation(d).await {
+                            reserved_until = Some(until);
+                            continue;
+                        }
+                    }
+                    break 'send Err(Failure::Retry("reservation_unconfirmed", Duration::ZERO));
                 }
                 if let Ok(b) = binding(&d.row.message)
                     && b.policy.is_some_and(|p| p.expires_at <= chrono::Utc::now())

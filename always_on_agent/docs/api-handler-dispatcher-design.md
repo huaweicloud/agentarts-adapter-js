@@ -192,7 +192,7 @@ sequenceDiagram
 | 常驻调度 → [RecoveryQueue](../src/async_delivery/outbox/recovery.rs) | `claim_due_held`、`attention`、`claim_feedback`、`pending_feedback`、`confirm_feedback` | 分批核对与失败反馈，续租同步尝试计数，`hold` 保存可用的回执备份 |
 | Dispatcher → [Ledger](../src/dispatcher/ledger.rs) | `begin(delivery) → Attempt<Token>`、`advance(attempt, Transition)`、`inspect(message_id)` | 存储实现自行定义 Token，校验代次和版本。已发证据只允许补全，工单审计与结论一起更新 |
 | Dispatcher → [权限与渠道](../src/dispatcher/service.rs) | `RouteCheck::check/check_artifact`、`Connector::deliver`、`Channel::reconcile` | 权限暂不可用单独退避。只读核对不得触发投递 |
-| Dispatcher → 回链 | `ReplyRegistry::track_message`、`renew_message`、`reserve_card`、`bind` | 普通消息含未分线程的会话均在发送前预留登记窗口，投递心跳只延长当前代次的已有预留。卡片预留锚点，回执落盘后确认映射 |
+| Dispatcher → 回链 | `ReplyRegistry::track_message`、`renew_message`、`reserve_card`、`bind` | 普通消息含未分线程的会话均在发送前预留登记窗口。刷新租约后用 `renew_message` 确认已持久化且未过期的期限，返回 `None` 时禁止发送。后台心跳只续期同代次、同会话的已有预留。卡片预留锚点，回执落盘后确认映射 |
 | Dispatcher → Outbox | `mark_delivered`、`retry(delivery, retry_at, reason)`、`hold`、`mark_dead` | 所有回写复核当前租约，待核对消息隔离于普通重试 |
 
 [Mock Worker](../src/mock/worker.rs) 展示同一事务的装配方式。[入站与结算测试](../tests/flows/contracts.rs)和[交接测试](../tests/flows/leases.rs)覆盖这些约束的本地验证。

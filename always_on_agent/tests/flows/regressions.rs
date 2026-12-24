@@ -158,7 +158,7 @@ impl ReplyRegistry for CancelAtReserve {
     async fn track_message(&self, d: &Delivery, pending: bool) -> Result<(), ResolveError> {
         self.0.track_message(d, pending).await
     }
-    async fn renew_message(&self, d: &Delivery) -> Result<(), ResolveError> {
+    async fn renew_message(&self, d: &Delivery) -> Result<Option<SystemTime>, ResolveError> {
         self.0.renew_message(d).await
     }
     async fn reserve_card(&self, a: &Anchor, id: &str, b: &Binding) -> Result<(), ResolveError> {
@@ -1011,7 +1011,7 @@ async fn stale_or_reconciliation_heartbeats_cannot_extend_or_recreate_reservatio
     let mut different = current.clone();
     different.message.session_id = "other".into();
     for late in [&old, &held, &different] {
-        registry.renew_message(late).await.unwrap();
+        assert_eq!(registry.renew_message(late).await.unwrap(), None);
     }
     // 三个不适用的续租请求都没有延长初始窗口。
     tokio::time::sleep(Duration::from_millis(650)).await;
@@ -1019,15 +1019,189 @@ async fn stale_or_reconciliation_heartbeats_cannot_extend_or_recreate_reservatio
         registry.resolve(&a, false, true).await,
         Err(ResolveError::Missing)
     ));
-    registry.renew_message(&current).await.unwrap();
+    assert_eq!(
+        registry.renew_message(&current).await.unwrap(),
+        Some(current.lease.expires_at)
+    );
     assert!(matches!(
         registry.resolve(&a, false, true).await,
         Err(ResolveError::Pending)
     ));
     registry.track_message(&current, false).await.unwrap();
-    registry.renew_message(&current).await.unwrap();
+    assert_eq!(registry.renew_message(&current).await.unwrap(), None);
     assert!(matches!(
         registry.resolve(&a, false, true).await,
         Err(ResolveError::Missing)
     ));
+}
+
+// 只延迟指定的首次条件写或线程摘要读取，队列、账本和其余回链操作继续正常运行。
+#[derive(Clone)]
+struct SlowRegistration {
+    inner: FileBucket,
+    write_delay: Duration,
+    summary_delay: Duration,
+    writes: Arc<AtomicUsize>,
+    summaries: Arc<AtomicUsize>,
+    missed: Arc<AtomicUsize>,
+    fourth_miss: Arc<tokio::sync::Notify>,
+}
+
+impl Bucket for SlowRegistration {
+    async fn read(&self, key: &str) -> Result<Option<Object>, StoreError> {
+        let snapshot = self.inner.read(key).await?;
+        if !self.write_delay.is_zero()
+            && self.writes.load(Ordering::Relaxed) == 1
+            && self.missed.fetch_add(1, Ordering::Relaxed) == 3
+        {
+            self.fourth_miss.notify_one();
+        }
+        if snapshot
+            .as_ref()
+            .is_some_and(|obj| obj.bytes.starts_with(br#"{"Unique":"#))
+            && self.summaries.fetch_add(1, Ordering::Relaxed) == 0
+            && !self.summary_delay.is_zero()
+        {
+            tokio::time::sleep(self.summary_delay).await;
+        }
+        Ok(snapshot)
+    }
+
+    async fn compare_exchange(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        if self.writes.fetch_add(1, Ordering::Relaxed) == 0 && !self.write_delay.is_zero() {
+            tokio::time::sleep(self.write_delay).await;
+            // Windows 文件写入耗时会漂移。让第 4 次心跳先读到空槽，避免恰好在发出前补上预留。
+            tokio::time::timeout(Duration::from_secs(2), self.fourth_miss.notified())
+                .await
+                .unwrap();
+        }
+        self.inner.compare_exchange(key, expected, bytes).await
+    }
+}
+
+async fn reply_during_registration(lease_ms: u64, renew_ms: u64, write_ms: u64, read_ms: u64) {
+    let f = Fixture::new();
+    let first = message(example!("outbox-message"));
+    let next = message(example!("outbox-reminder"));
+    assert_eq!(first.ordering_key(), next.ordering_key());
+    assert_ne!(first.session_id, next.session_id);
+    let platform = MockColink(f.bucket());
+    f.queue.seed_output(&first).await.unwrap();
+    assert_eq!(
+        f.dispatcher(platform.clone()).step().await.unwrap(),
+        Step::Delivered
+    );
+    f.queue.seed_output(&next).await.unwrap();
+    let slow = SlowRegistration {
+        inner: f.bucket(),
+        write_delay: Duration::from_millis(write_ms),
+        summary_delay: Duration::from_millis(read_ms),
+        writes: Arc::default(),
+        summaries: Arc::default(),
+        missed: Arc::default(),
+        fourth_miss: Arc::default(),
+    };
+    let handler = Handler {
+        instance: f.platform.instance.clone(),
+        deps: HandlerDependencies {
+            inbox: f.queue.clone(),
+            correlation: Bindings(slow.clone()),
+            wake: WorkerSignal::default(),
+        },
+    };
+    let base = serve(router(handler, f.platform.clone(), ServerConfig::default())).await;
+    let mut initial = f.dispatcher(DelayedReceipt {
+        platform,
+        accepted: Default::default(),
+        release: Default::default(),
+    });
+    initial.outbox.lease = Duration::from_millis(lease_ms);
+    initial.config.renew_every = Duration::from_millis(renew_ms);
+    let d = Dispatcher {
+        correlation: Bindings(slow.clone()),
+        config: initial.config,
+        ledger: initial.ledger,
+        outbox: initial.outbox,
+        channel: initial.channel,
+        routes: initial.routes,
+    };
+    let mut reply = example!("thread-reply");
+    reply["session_id"] = json!(next.session_id);
+    reply["payload"]["reply_to_message_id"] = json!(format!("mock-{}", next.message_id));
+    let inspect = async {
+        tokio::time::timeout(Duration::from_secs(6), d.channel.accepted.notified())
+            .await
+            .unwrap();
+        let err = post(&base, &reply, 503).await;
+        assert_eq!(err["code"], "anchor_pending");
+        assert_eq!(err["retryable"], true);
+        assert!(f.queue.events().await.unwrap().is_empty());
+        assert!(slow.writes.load(Ordering::Relaxed) > 0);
+        if read_ms != 0 {
+            assert!(slow.summaries.load(Ordering::Relaxed) > 0);
+        }
+        d.channel.release.notify_one();
+    };
+    let (step, ()) = tokio::join!(d.step(), inspect);
+    assert_eq!(step.unwrap(), Step::Delivered);
+    assert_eq!(post(&base, &reply, 202).await["duplicate"], false);
+}
+
+#[tokio::test]
+async fn reply_during_slow_first_reservation_is_retryable() {
+    reply_during_registration(1200, 350, 1450, 0).await;
+}
+
+#[tokio::test]
+async fn reply_during_slow_summary_read_is_retryable() {
+    reply_during_registration(600, 100, 0, 700).await;
+}
+
+// 模拟首次条件写返回成功，发送前读回时记录已经丢失。
+#[derive(Clone)]
+struct LostReservation;
+
+impl Bucket for LostReservation {
+    async fn read(&self, _: &str) -> Result<Option<Object>, StoreError> {
+        Ok(None)
+    }
+
+    async fn compare_exchange(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn lost_reservation_before_send_preserves_send_budget() {
+    let f = Fixture::new();
+    let m = message(example!("outbox-reminder"));
+    f.queue.seed_output(&m).await.unwrap();
+    let d = f.dispatcher(MockColink(f.bucket()));
+    let d = Dispatcher {
+        correlation: Bindings(LostReservation),
+        config: d.config,
+        channel: d.channel,
+        ledger: d.ledger,
+        routes: d.routes,
+        outbox: d.outbox,
+    };
+    assert!(matches!(
+        d.step().await,
+        Err(always_on_agent::dispatcher::DispatchError::Correlation(
+            ResolveError::Missing
+        ))
+    ));
+    assert!(d.channel.reconcile(&m).await.is_err());
+    let p = d.ledger.inspect(&m.message_id).await.unwrap().unwrap();
+    assert_eq!((p.sends, p.evidence), (0, Evidence::Prepared));
 }
