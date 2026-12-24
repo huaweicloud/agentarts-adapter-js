@@ -38,6 +38,8 @@ pub fn result_column_types(statement_name: &str) -> Option<&'static [ColType]> {
         "inbox.select_approval_decision" => &[ColType::Json],
         "inbox.select_active_lease" => &[ColType::Int],
         "inbox.select_pending" => &[ColType::BigInt, ColType::Text, ColType::Text, ColType::Json],
+        "inbox.select_settlement" => &[ColType::BigInt, ColType::Text, ColType::Text],
+        "inbox.select_replay_state" => &[ColType::Text, ColType::Int, ColType::Int],
         "inbox.select_events_by_id" => &[
             ColType::BigInt,
             ColType::Text,
@@ -258,6 +260,14 @@ mod tests {
             Some(&[ColType::BigInt][..])
         );
         assert!(result_column_types("inbox.select_events_by_id").is_some());
+        assert_eq!(
+            result_column_types("inbox.select_settlement"),
+            Some(&[ColType::BigInt, ColType::Text, ColType::Text][..])
+        );
+        assert_eq!(
+            result_column_types("inbox.select_replay_state"),
+            Some(&[ColType::Text, ColType::Int, ColType::Int][..])
+        );
         assert!(result_column_types("unknown.statement").is_none());
     }
 

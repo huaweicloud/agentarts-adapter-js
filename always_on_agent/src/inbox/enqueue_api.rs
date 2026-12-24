@@ -60,6 +60,9 @@ pub fn error_response<E>(error: &InboxError<E>) -> ApiResponse {
         InboxError::DecisionConflict => {
             response(409, error_body("decision_conflict", Some(false), None))
         }
+        InboxError::BudgetExhausted => {
+            response(409, error_body("retry_budget_exhausted", Some(false), None))
+        }
         InboxError::CommitUnknown => response(503, error_body("commit_unknown", Some(true), None)),
         InboxError::Storage(_) => {
             response(503, error_body("storage_unavailable", Some(true), None))

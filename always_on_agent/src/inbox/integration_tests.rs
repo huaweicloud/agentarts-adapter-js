@@ -1,9 +1,11 @@
 //! Inbox × LakeBase 契约集成测试（内存 FakeDb；验证语义而非 SQL 文本）。覆盖：
 //! 五元组去重与语义冲突、审批决策读回判重/判冲突、Agent 级单活与令牌围栏、
-//! complete/fail/renew（B9 无过期/续租/回收）、运维重放与列表、租户隔离。
+//! complete/fail/renew（B9 无过期/续租/回收）、claim_one 单条领取、settlement 归属核对、
+//! 运维重放（含次数耗尽拒绝）与列表、租户隔离。
 use super::store::ScopedInboxWriter;
 use super::{
     Claim, EnqueueResult, Event, EventKind, InboxConsumer, InboxError, InboxWriter, PgInbox,
+    Settlement,
 };
 use crate::async_test;
 use crate::lakebase::fake::{FakeClock, FakeDb};
@@ -49,6 +51,16 @@ fn approval_event(event_id: &str, call_id: &str, decision: &str) -> Event {
 
 fn inbox(db: &FakeDb, worker: &str) -> PgInbox<FakeDb> {
     PgInbox::new(db.clone(), "tenant-a", worker)
+}
+
+/// 无会话的任务类事件（trigger / schedule_fire / followup_fire）。
+fn fire_event(event_id: &str, kind: EventKind, source_type: &str) -> Event {
+    let mut fire = user_event(event_id, "tick");
+    fire.kind = kind;
+    fire.source_type = source_type.into();
+    fire.source_metadata = b"{}".to_vec();
+    fire.payload = b"{}".to_vec();
+    fire
 }
 
 fn inbox_at(db: &FakeDb, worker: &str, clock: Arc<FakeClock>) -> PgInbox<FakeDb> {
@@ -380,12 +392,12 @@ async_test!(fail_then_replay_preserves_attempts, {
     });
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
 
-    // B9：无过期回收。领取后直接 fail -> failed（本期不自增 attempts）。
+    // B9：无过期回收。领取时 attempts+1，fail 后为 1。
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
     writer.fail(&claim, "handler_error").await.unwrap();
     let snapshot = db.snapshot();
     assert_eq!(snapshot.inbox[0].status, "failed");
-    assert_eq!(snapshot.inbox[0].attempts, 0);
+    assert_eq!(snapshot.inbox[0].attempts, 1);
     // 单活以 status='processing' 判定（SELECT_ACTIVE_LEASE）；failed 行不阻塞后续领取，
     // 故无需清除 lease_token（B9 保留归属围栏令牌）。
 
@@ -394,7 +406,7 @@ async_test!(fail_then_replay_preserves_attempts, {
     writer.replay("agent-1", event_id).await.unwrap();
     let row = &db.snapshot().inbox[0];
     assert_eq!(row.status, "pending");
-    assert_eq!(row.attempts, 0);
+    assert_eq!(row.attempts, 1);
     // 重放非 failed 行 -> NotFound。
     assert!(matches!(
         writer.replay("agent-1", event_id).await.unwrap_err(),
@@ -448,24 +460,220 @@ async_test!(tenant_isolation_between_databases, {
     );
 });
 
-async_test!(fire_events_priority_and_batch_claim, {
+async_test!(fire_events_claim_before_user_messages, {
     let db = FakeDb::new();
     let writer = inbox(&db, "w-1");
-    let mut fire = user_event("fire-1", "tick");
-    fire.kind = EventKind::ScheduleFire;
-    fire.source_type = "timer".into();
-    fire.source_metadata = b"{}".to_vec();
-    fire.payload = b"{}".to_vec();
-    writer.enqueue(fire).await.unwrap();
+    // 持续有普通消息等待时，到期事件（priority 0，值越小越优先）仍先被领取。
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
-    // fire 优先级 0 先于普通消息优先级 10；不可合并的队首产生单事件批。
+    writer.enqueue(user_event("im-2", "world")).await.unwrap();
+    writer
+        .enqueue(fire_event("fire-1", EventKind::ScheduleFire, "timer"))
+        .await
+        .unwrap();
+    writer
+        .enqueue(fire_event("fire-2", EventKind::FollowUpFire, "followup"))
+        .await
+        .unwrap();
+    writer.enqueue(user_event("im-3", "again")).await.unwrap();
+
+    let first = writer.claim("agent-1").await.unwrap().unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].event.event_id, "fire-1");
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let second = writer.claim("agent-1").await.unwrap().unwrap();
+    assert_eq!(second.events.len(), 1);
+    assert_eq!(second.events[0].event.event_id, "fire-2");
+    assert!(matches!(
+        second.events[0].event.kind,
+        EventKind::FollowUpFire
+    ));
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &second).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // 到期事件处理完后才轮到普通消息；连续兼容消息合并成一批。
+    let third = writer.claim("agent-1").await.unwrap().unwrap();
+    let ids: Vec<&str> = third
+        .events
+        .iter()
+        .map(|claimed| claimed.event.event_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["im-1", "im-2", "im-3"]);
+});
+
+async_test!(claim_one_never_merges, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+    writer.enqueue(user_event("im-2", "world")).await.unwrap();
+
+    // 默认 claim 会合并连续兼容消息；claim_one 每次只领取队首一条。
+    let first = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].event.event_id, "im-1");
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let second = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(second.events.len(), 1);
+    assert_eq!(second.events[0].event.event_id, "im-2");
+    // 平台事件实例 ID 随领取暴露。
+    assert!(second.events[0].event_id > first.events[0].event_id);
+    // 第二条仍在 processing：单活检查下不再领取。
+    assert!(writer.claim_one("agent-1").await.unwrap().is_none());
+});
+
+async_test!(enqueue_rejects_reserved_task_session_namespace, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    // 普通会话不得占用任务保留命名空间（task- 前缀），避免与派生的任务会话重名。
+    for session in ["task-1", "task-999", "task-"] {
+        let mut event = user_event("im-1", "hello");
+        event.kind = EventKind::UserMessage {
+            session_id: session.into(),
+        };
+        assert!(matches!(
+            writer.enqueue(event).await.unwrap_err(),
+            InboxError::InvalidEvent(_)
+        ));
+    }
+    // 相近但不在命名空间内的会话仍可入队。
+    for session in ["task", "tasking-1", "my-task-1", "session-1"] {
+        let mut event = user_event("im-ok", "hello");
+        event.event_id = format!("im-{session}");
+        event.kind = EventKind::UserMessage {
+            session_id: session.into(),
+        };
+        assert_eq!(
+            writer.enqueue(event).await.unwrap(),
+            EnqueueResult::Accepted
+        );
+    }
+});
+
+async_test!(claim_one_recovers_when_commit_receipt_is_lost, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+    writer.enqueue(user_event("im-2", "world")).await.unwrap();
+
+    // 领取提交已生效但回执丢失：回查确认仍归本次领取，恢复登记并交出 Claim。
+    db.lose_next_commit_receipt();
+    let first = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].event.event_id, "im-1");
+    assert_eq!(db.snapshot().inbox[0].status, "processing");
+    // 恢复的 Claim 可正常结算（进程内租约已登记）。
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(db.snapshot().inbox[0].status, "done");
+
+    // 第二条不受影响，照常领取并结算。
+    let second = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(second.events[0].event.event_id, "im-2");
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &second).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(db.snapshot().inbox[1].status, "done");
+});
+
+async_test!(claim_one_returns_none_when_commit_did_not_land, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+
+    // 领取提交失败（未落库）：回查确认未提交，返回 None，事件保持 pending。
+    db.fail_next_commit();
+    assert!(writer.claim_one("agent-1").await.unwrap().is_none());
+    assert_eq!(db.snapshot().inbox[0].status, "pending");
+    assert_eq!(db.snapshot().inbox[0].attempts, 0);
+    // 下一轮重新领取成功。
+    let claim = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(claim.events[0].event.event_id, "im-1");
+});
+
+async_test!(settlement_reports_ownership_and_completion, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
-    assert_eq!(claim.events[0].event_id, "fire-1");
-    assert!(matches!(claim.events[0].kind, EventKind::ScheduleFire));
-    assert_eq!(claim.events.len(), 1);
+    assert_eq!(writer.settlement(&claim).await.unwrap(), Settlement::Owned);
+
+    // 令牌不匹配（租约被取代）视为 Lost。
+    let superseded = Claim {
+        agent_id: claim.agent_id.clone(),
+        lease_id: "other-lease".into(),
+        events: claim.events.clone(),
+    };
+    assert_eq!(
+        writer.settlement(&superseded).await.unwrap(),
+        Settlement::Lost
+    );
+
+    // 提交失败：状态未变，仍归本次领取，可重试结算。
     let mut tx = db.begin().await.unwrap();
     writer.complete(&mut tx, &claim).await.unwrap();
-    tx.commit().await.unwrap();
+    db.fail_next_commit();
+    assert!(tx.commit().await.is_err());
+    assert_eq!(writer.settlement(&claim).await.unwrap(), Settlement::Owned);
+
+    // 提交已生效但回执丢失：库中已是 done，核对为 Completed。
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &claim).await.unwrap();
+    db.lose_next_commit_receipt();
+    assert!(tx.commit().await.is_err());
+    assert_eq!(
+        writer.settlement(&claim).await.unwrap(),
+        Settlement::Completed
+    );
+
+    // 已被改写为 failed 的事件不再归本次领取。
+    writer.enqueue(user_event("im-2", "world")).await.unwrap();
     let claim2 = writer.claim("agent-1").await.unwrap().unwrap();
-    assert_eq!(claim2.events[0].event_id, "im-1");
+    writer.fail(&claim2, "handler_error").await.unwrap();
+    assert_eq!(writer.settlement(&claim2).await.unwrap(), Settlement::Lost);
+
+    // 空领取（伪造 Claim）没有可核对的事件。
+    let forged = Claim {
+        agent_id: "agent-1".into(),
+        lease_id: "forged-lease".into(),
+        events: Vec::new(),
+    };
+    assert_eq!(writer.settlement(&forged).await.unwrap(), Settlement::Lost);
+});
+
+async_test!(replay_rejects_exhausted_budget, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1").with_params(super::InboxParams {
+        max_attempts: 1,
+        ..Default::default()
+    });
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+    let claim = writer.claim("agent-1").await.unwrap().unwrap();
+    writer.fail(&claim, "handler_error").await.unwrap();
+    let event_id = db.snapshot().inbox[0].event_id;
+
+    // 恰好达到上限：重放被拒绝，事件保持 failed，不会回到永远无法领取的 pending。
+    assert!(matches!(
+        writer.replay("agent-1", event_id).await.unwrap_err(),
+        InboxError::BudgetExhausted
+    ));
+    let row = &db.snapshot().inbox[0];
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.attempts, 1);
+    assert_eq!(row.max_attempts, 1);
+
+    // 不存在的事件仍为 NotFound。
+    assert!(matches!(
+        writer
+            .replay("agent-1", event_id + 1_000)
+            .await
+            .unwrap_err(),
+        InboxError::NotFound
+    ));
 });
