@@ -236,6 +236,7 @@ export class MemoryGateway {
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
 
     let response
+    let text
     try {
       response = await fetch(url, {
         method,
@@ -246,23 +247,30 @@ export class MemoryGateway {
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal,
       })
+      if (response.status === 204) return {}
+      // fetch resolves at headers. Keep body reads under the same deadline and
+      // cancellation handling, before the JSON parse and HTTP error fallbacks.
+      text = await response.text()
     } catch (error) {
-      if (error?.name === 'TimeoutError') {
-        throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+      const reason = signal.aborted ? signal.reason : error
+      if (reason?.name === 'TimeoutError') {
+        // Both deadlines can produce TimeoutError. Only report our budget when it won.
+        if (timeout.aborted && signal.reason === timeout.reason) {
+          throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+        }
+        throw new GatewayError('timeout', `${options.label} timed out at the caller deadline`)
       }
-      if (error?.name === 'AbortError') {
+      if (signal.aborted || reason?.name === 'AbortError') {
         throw new GatewayError('aborted', `${options.label} aborted`)
       }
       throw new GatewayError('network', `${options.label} failed: ${error instanceof Error ? error.message : String(error)}`)
     }
 
-    if (response.status === 204) return {}
-
     if (!response.ok) {
       let code = 'UNKNOWN_ERROR'
       let message = `HTTP ${response.status}`
       try {
-        const payload = await response.json()
+        const payload = JSON.parse(text)
         if (typeof payload?.error_code === 'string') code = payload.error_code
         if (typeof payload?.error_msg === 'string') message = payload.error_msg
       } catch {
@@ -274,12 +282,12 @@ export class MemoryGateway {
     const contentType = response.headers.get('content-type') ?? ''
     if (contentType.startsWith('application/json')) {
       try {
-        return await response.json()
+        return JSON.parse(text)
       } catch (error) {
         throw new GatewayError('network', `${options.label} returned unparseable JSON: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    return { response: await response.text() }
+    return { response: text }
   }
 
   /** The space path prefix every call uses. */

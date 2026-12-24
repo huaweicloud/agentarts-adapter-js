@@ -23,7 +23,7 @@ const RECORD = { id: 'mem-1', content: '用户偏好 TypeScript 做新项目', s
 /**
  * Start a stub server that records requests and answers with one canned body.
  *
- * @param {{status?: number, body?: unknown, delayMs?: number, headers?: Record<string,string>}} [options]
+ * @param {{status?: number, body?: unknown, delayMs?: number, stallBody?: boolean, headers?: Record<string,string>}} [options]
  * @returns {Promise<{url: string, requests: object[], close: () => Promise<void>}>}
  */
 async function startStub(options = {}) {
@@ -46,6 +46,10 @@ async function startStub(options = {}) {
       })
       const send = () => {
         response.writeHead(status, { 'content-type': 'application/json', ...(options.headers ?? {}) })
+        if (options.stallBody) {
+          response.write('{')
+          return
+        }
         response.end(status === 204 ? undefined : JSON.stringify(body))
       }
       if (options.delayMs !== undefined) setTimeout(send, options.delayMs)
@@ -392,6 +396,45 @@ test('a caller abort wins over the deadline', async () => {
     await stub.close()
   }
 })
+
+test('the search deadline still applies while reading a JSON body', async (t) => {
+  const stub = await startStub({ stallBody: true })
+  t.after(stub.close)
+  await assert.rejects(gatewayFor(stub.url).search('q', { timeoutMs: 300 }), {
+    name: 'GatewayError',
+    code: 'timeout',
+    message: /exceeded 300ms/,
+  })
+})
+
+test('an earlier caller deadline does not report the gateway timeout', async (t) => {
+  const stub = await startStub({ stallBody: true })
+  t.after(stub.close)
+  await assert.rejects(gatewayFor(stub.url).search('q', { signal: AbortSignal.timeout(150), timeoutMs: 5000 }), {
+    name: 'GatewayError',
+    code: 'timeout',
+    message: 'memory search timed out at the caller deadline',
+  })
+})
+
+for (const [status, type] of [[200, 'application/json'], [200, 'text/plain'], [503, 'application/json']]) {
+  test(`caller cancellation while reading a ${status} ${type} body`, async (t) => {
+    const stub = await startStub({ status, headers: { 'content-type': type }, stallBody: true })
+    t.after(stub.close)
+    const controller = new AbortController()
+    const fetch = globalThis.fetch
+    t.mock.method(globalThis, 'fetch', async (...args) => {
+      const response = await fetch(...args)
+      // Only abort once fetch has resolved and the gateway has started reading the body.
+      setImmediate(() => controller.abort())
+      return response
+    })
+    await assert.rejects(gatewayFor(stub.url).search('q', { signal: controller.signal, timeoutMs: 5000 }), {
+      name: 'GatewayError',
+      code: 'aborted',
+    })
+  })
+}
 
 test('an unreachable host is a network error, not a crash', async () => {
   await assert.rejects(gatewayFor('http://127.0.0.1:1').search('q'), (error) => {
