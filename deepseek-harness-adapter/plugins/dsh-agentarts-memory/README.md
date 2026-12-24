@@ -162,15 +162,20 @@ other plugin's log.
 
 - **Injection happens on `agent/pre-step`, not in a system-prompt section.** A
   section provider is synchronous; AgentArts search is HTTP. `agent/pre-step` is
-  the waterfall that may replace the messages entering a step.
-- **Injected context is a frozen, identified user message.** The `enter` decision
-  carries a complete message batch, so the message is built and frozen locally.
-  Its `source.kind` is `user` because that is the union this DSH build declares;
-  provenance is stated in the text instead.
-- **Repeats are suppressed per agent.** A multi-step turn would otherwise inject
-  the same memories at every step.
-- **Only dialogue is captured.** Tool calls and tool results are dropped: shell
-  output is exactly what should not be uploaded.
+  the waterfall that may replace the messages entering a step. The listener
+  always calls `next()` exactly once and preserves the downstream decision
+  (reject, rewritten messages, `startsRequestSeries`); it only prepends memory
+  when the step is admitted, so later listeners such as turn-control still run.
+- **Injected context is a frozen, identified user-role message attributed to this
+  plugin.** Its `source` is `{ kind: 'dsh-agentarts-memory', form: 'recall' }`,
+  not `user`, so the session-title fallback and capture skip it and the human's
+  own messages stay the only `kind: 'user'` rows.
+- **Repeats are suppressed per turn.** A multi-step turn would otherwise inject
+  the same memories at every step; the dedupe set resets when the turn changes,
+  so a reused Agent can re-inject after compaction dropped an earlier injection.
+- **Only dialogue is captured.** Tool calls, tool results and plugin-injected
+  context (recall, time, …) are dropped: shell output and injected blocks are
+  exactly what should not be uploaded.
 - **Cloud Sessions are namespaced.** The Session id is
   `<sessionIdPrefix><dsh session id>`, never the bare DSH session id, so this
   plugin and the runtime session store can share one Space.

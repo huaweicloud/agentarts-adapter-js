@@ -74,13 +74,17 @@ stays mounted but registers no tools, and the plugin log states why.
   memory exists and when to query it; the model decides whether to pay for the
   round trip. Tools stay available.
 - `auto` (selected by the shipped bundle patch row): on every `agent/pre-step`
-  the incoming user text is used as a search query (skipped below
-  `minQueryChars`), the top hits above `minScore` are rendered into one context
-  block under `maxInjectTokens`, and that block is prepended as an extra user
-  message. Already-injected memory texts are remembered per agent so a
-  multi-step turn does not repeat itself. Searches are cached for `cacheMs`. The
-  shipped row selects `auto` and sets `minQueryChars` to `4`; `minScore` keeps
-  the resolver default.
+  the listener first calls `next()` and keeps the downstream decision (reject,
+  rewritten messages, `startsRequestSeries`); only when the step is admitted does
+  it use the incoming user text as a search query (skipped below `minQueryChars`),
+  render the top hits above `minScore` into one context block under
+  `maxInjectTokens`, and prepend that block as an extra user-role message
+  attributed to this plugin (`source.kind: 'dsh-agentarts-memory'`,
+  `form: 'recall'`) — never to the human user. Already-injected memory texts are
+  remembered per turn, so a multi-step turn does not repeat itself but a reused
+  Agent re-injects in a later turn (e.g. after compaction). Searches are cached
+  for `cacheMs`. The shipped row selects `auto` and sets `minQueryChars` to `4`;
+  `minScore` keeps the resolver default.
 - `off`: neither injection nor hint; tools stay available if `tools.enabled` is
   true. The legacy boolean still works: `recall.enabled: true` maps to `auto` and
   `false` to `off`; with neither key set the mode is `tool`.
@@ -98,7 +102,9 @@ the cloud Session of this plugin's namespace (see below), then the local event
 buffer is cleared. A request-scoped user adds a stable actor-derived namespace
 on top of that cloud id. The idempotency key binds the DSH session id to the
 session's current `seq`, so every capture is a distinct, accepted push within
-the corresponding cloud Session. Tool calls and tool results are not uploaded.
+the corresponding cloud Session. Tool calls, tool results and plugin-injected
+context (any `user/message` whose `source.kind` is not `user`, such as recall or
+time-context) are not uploaded.
 Session creation and every pushed message carry the same resolved `actor_id`
 and `assistant_id`. Messages are the short-term store (`message_ttl_hours`, 7
 days by default); long-term memory is always produced by platform extraction,
