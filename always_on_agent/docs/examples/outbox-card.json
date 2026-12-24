@@ -21,6 +21,7 @@
         "text": "是否允许把待跟进项发送给项目组？",
         "call_id": "call-6",
         "callback_anchor_id": "card-72",
+        "policy_version": 1,
         "authorized_approvers": [
             "user-9"
         ],

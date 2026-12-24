@@ -4,41 +4,51 @@
 
 ## 1. 入站与重复判定
 
-[InboxWriter::enqueue](../../src/inbox/mod.rs) 是 Handler 的持久化边界。返回 `Accepted` 时必须已经提交，返回 `Duplicate` 时必须能确认相同业务事件已提交。内容冲突与存储错误必须可区分。队列不能依赖单实例内存去重。
+[InboxWriter](../../src/async_delivery/inbox.rs) 的两个方法共用 `SourceRecord`。Handler 每次先验证来源、身份、租户、Agent 和可信会话，再调用 `lookup(&source)`。仅已提交且可信主体、会话与业务指纹匹配才返回 `Ok(true)`。此时直接返回重复 202，无需按当前线程重新选择会话。无记录返回 `Ok(false)`，再为新事件解析关联。身份不符返回 403，可信会话或内容冲突返回 409，存储不可确认返回 503。
+
+`enqueue(Admission)` 是持久化边界。返回 `Accepted` 时必须已经提交，返回 `Duplicate` 时必须能确认相同业务事件已提交。内容冲突与存储错误必须可区分。队列不能依赖单实例内存去重。
 
 | 写入路径 | 事务内必须完成 | 事务外动作 |
 | --- | --- | --- |
 | 新事件 | 校验来源唯一性，保存语义比对依据、事件与序号 | 提交后 ACK，非阻塞唤醒 |
 | 已受理事件 | 在相同授权范围验证业务内容及目标，区分重复与冲突 | 同内容 202，不再投放新任务。冲突 409 |
-| 审批答复 | 同时检查来源事件唯一性和挂起调用决定唯一性，写入有效决定与 Inbox 事件 | 提交后更新可恢复的回链消费标记 |
-| Worker 结算 | 校验处理租约，异步产物入 Outbox，完成对应 Inbox 行 | 提交后才释放处理状态，不等待外部投递 |
+| 审批答复 | 核对来源、挂起调用和唯一决定，原子写入消费记录与 Inbox 事件 | 决定和锚点对应关系可从事务库重建 |
+| Worker 结算 | 校验处理租约，保存挂起调用与策略、出站消息和 Inbox 完成状态 | 提交后才释放处理状态，不等待外部投递 |
 
 来源键与字段见 [事件契约](event.md)。事件状态为 `pending → processing → done / failed`。处理租约过期后可再次领取。完成和失败回写必须拒绝过期持有者。不可在数据库事务中等待模型或 Colink 网络调用。
 
 ### 审批决定与入队之间不留空隙
 
-设计建议把挂起调用的唯一决定落在 Inbox 同一事务域，可用条件唯一索引或独立决定表。键至少包括租户、Agent、执行会话及 `call_id`，校验可信请求关联的授权、有效期和实际操作人。回调 ID 仅作为来源重放依据，不足以阻止用户连续点两次产生两个不同 ID。
+挂起调用及其唯一决定保存在 Inbox 同一事务域，可用条件唯一索引或独立决定表。键至少包括租户、Agent、执行会话及 `call_id`，校验可信请求关联的授权、有效期和实际操作人。回调 ID 仅作为来源重放依据，不足以阻止用户连续点两次产生两个不同 ID。
 
-1. Handler 完成身份及回链验证。查找已提交的相同决定时仍须核对调用方、目标和授权范围，不得向无权用户泄露记录。
-2. 新决定须在有效挂起状态下接受。并发的首次请求只允许一个提交。同一已授权调用的同决定重投无新增任务，相反决定返回 409，拒绝越权、过期或已撤销的首次决定。
-3. 提交前失败时，决定和事件一起回滚。提交后回链标记失败时，以持久化决定为准补写。任何情况下都不能先在 Bucket 永久消费锚点，再尝试写 Inbox。重复回调不能导致 Worker 再执行一次工具调用。
+1. Worker 结算时写入执行会话、调用、目标范围、回调锚点、授权人、截止时间和正整数 `policy_version`。Handler 核验卡片映射的可信操作人，提交时 Inbox 复核策略版本、目标、锚点与操作人。查找已提交的相同决定时仍须核对调用方、目标和授权范围，不得向无权用户泄露记录。
+2. 新决定须在有效挂起状态下接受。并发的首次请求只允许一个提交。同一已授权调用的同决定重投只登记新回调 ID 的来源指纹，不新增任务。相反决定返回 409，拒绝越权、过期或已撤销的首次决定。
+3. 提交前失败时，决定和事件一起回滚。Mock 在挂起调用上保存首次决定、操作人、来源键及对应锚点，作为消费记录。即使响应丢失或未更新回链缓存，已提交决定仍可判重。任何情况下都不能先在 Bucket 永久消费锚点，再尝试写 Inbox。重复回调不能导致 Worker 再执行一次工具调用。
 
 ## 2. 出站消息与投递记录
 
-[Message / Target / Delivery](../../src/outbox/mod.rs) 的现有字段不能表达全部路由、重试和审批信息。下面列出需要补齐的**逻辑语义**，字段名为联调建议，数据库物理列和索引由队列模块维护。
+[Message / Target / Delivery](../../src/async_delivery/outbox/mod.rs) 是消费侧类型。`ImRecord` 表示文档中的出站记录，写入方使用[分角色输入](../../src/async_delivery/outbox/writers.rs)。下表是逻辑语义，数据库物理列和索引由队列模块维护。
 
 | 数据 | 要求 |
 | --- | --- |
 | `agent_id, session_id, message_id` | 租户和 Agent 内每个逻辑输出唯一。重放同一输出不得换 ID，相同 ID 不得改内容或改目标 |
-| `target_channel, delivery_metadata` | 写入方选择 `im_message` 或 `im_card`，传入 [可信投递字段](delivery-context.md)，不得由 Dispatcher 重算通知偏好 |
-| `payload, kind` | 业务内容与业务种类分开。审批另有挂起调用、授权审批人、有效期及回调关联 |
+| `target_channel, delivery_metadata` | 由写入类型映射到 `im_message` 或 `im_card`，传入 [可信投递字段](delivery-context.md)，不得由 Dispatcher 重算通知偏好 |
+| `payload, kind` | 业务内容与业务种类分开。审批另有挂起调用、授权审批人、策略版本、有效期及回调关联 |
 | `ordering_key, seq` | 按实际 IM 目标确定队列，目标内持久化单调序号。允许使用 Agent 全局序号后按目标过滤，不要求连续 |
 | `priority, depends_on_message_id` | 默认 `normal`。只有受控写入方可声明 `urgent` 及前置依赖。首期依赖限同一目标更早的消息，禁止自引用和循环 |
-| `status, lease_id, lease_expires_at` | 条件领取与续租，状态回写验证租户、Agent、消息、当前租约及有效期 |
+| `status, lease.id, lease.generation, lease.expires_at` | 条件领取与续租，状态回写验证租户、Agent、消息、当前租约及有效期 |
 | `attempt_count, next_retry_at, last_error` | 区分发送尝试和存储补写。退避时间绝对化并持久化，错误只记录脱敏类别 |
 | `remote_id, receipt_ref` | 远端 ID 或 Ledger 回执引用，便于修复回链。实际字段随存储实现确定 |
 
-`OutboxWriter::enqueue` 使用 Worker 提供的同一个短事务。`NotificationWriter::send` 是 Sender 的受限独立写入路径，按稳定 ID 幂等。两者使用相同的目标校验和排序规则。示例见 [普通结果](../examples/outbox-message.json)、[提醒](../examples/outbox-reminder.json)和[审批卡](../examples/outbox-card.json)。
+Worker 调用 `OutboxWriter::enqueue(tx, WorkerOutput)`，由 `WorkerContent` 区分结果、提醒和审批卡。Sender 单独调用 `NotificationWriter::send(Notification)`，只传 `OutputContext` 和文本。两个入口按租户、Agent 和 `message_id` 共用唯一约束及 `Message::fingerprint`。执行会话、目标、种类、优先级、依赖和业务 JSON 参与比对，重试 trace 与 JSON 对象字段顺序不参与。错误区分 `Invalid`、`Conflict`、`Unavailable`。Worker 须等事务提交成功才算结算成功，提交失败要回滚整批。
+
+| 记录的 `depends_on_message_id` | Rust 类型 | 越序资格 |
+| --- | --- | --- |
+| 缺失 | `Dependency::Unspecified` | 按普通顺序，即使写了 urgent |
+| 显式 null | `Dependency::Independent` | 仅 urgent 提醒或审批卡 |
+| 非空消息 ID | `Dependency::After(id)` | 限同目标更早的消息成功后，且当前是 urgent 提醒或审批卡 |
+
+示例见 [普通结果](../examples/outbox-message.json)、[提醒](../examples/outbox-reminder.json)和[审批卡](../examples/outbox-card.json)。
 
 ## 3. 如何原子领取下一条
 
@@ -52,15 +62,39 @@
 
 **调度算例**中，目标 X 的 101 普通消息退避，102 普通消息就绪，103 是无依赖紧急提醒，104 是依赖 101 的紧急审批卡。可先发 103。101 成功后按 102、104 发送。若 101 结果未知则连 103 也等待核对。目标 Y 不受影响。
 
-## 4. 领取后的接口变化
+## 4. OutboxConsumer 租约和回写
 
-| 操作 | 现有接口与建议增量 |
+| 操作 | 原子操作约束 |
 | --- | --- |
-| 领取 | `claim_next` 返回的 `Delivery` 增加租约期限、实际尝试次数、优先级和依赖语义 |
-| 保持所有权 | 增加条件续租。发送前验证资格，续租失败停止新调用，过期实例不能覆盖新实例结果 |
+| 领取 | `claim_next` 和 `claim_held` 原子递增同一消息的 `generation`，返回 `Delivery` 与新租约。首次代次为 1，重启不能重置 |
+| 保持所有权 | `renew(&Delivery)` 按租约 ID、代次和存储端有效期条件续租，返回同一租约的新期限。发送前验证资格，续租失败停止新调用，过期实例不能覆盖新实例结果 |
 | 已送达 | `mark_delivered` 需以已持久化回执及必要的回链登记为完成条件 |
 | 退避 | `retry` 原子保存下一次允许时间、次数和脱敏原因。重试等待期间不占用工作线程或长期持有租约 |
-| 未知 | 增加待核对状态与专门的恢复领取路径，禁止普通重试直接重发 |
+| 未知 | `hold` 暂停，`claim_held` 按 ID 核对，带 `reconcile_only` 标记，禁止普通重试直接重发 |
 | 终止 | `mark_dead` 记录永久错误或耗尽原因，释放租约，告警及归档。禁止直接删除故障依据 |
 
 逻辑状态覆盖待领、持租约、等待重试、待核对、已完成和死信。持久化字段可与 Ledger 分工，但不能把尚未核对的外部发送当成新任务。详见 [Ledger 状态转换](colink-integration.md)。
+
+
+## 5. 恢复、运维与定时失效反馈
+
+[RecoveryQueue](../../src/async_delivery/outbox/recovery.rs) 扩展常驻调度所需的恢复操作。普通单次投递仍依赖 `OutboxConsumer`。数据库实现必须按同一目标互斥。
+
+| 操作 | 必须满足的约束 |
+| --- | --- |
+| `renew` | 校验租约和期限，原子保存 `max(已记尝试数, delivery.attempt_count)`。发送意图登记后的最后一次续租完成前禁止外发 |
+| `hold` | 记录原因、暂停时间及可能存在的成功回执备份。核对中断后只允许恢复核对，不能转普通首次发送 |
+| `claim_due_held` | 优先原子领取最早到期的待核对项，并递增代次。未达到核对间隔时不领取 |
+| `attention` | 只读列举待核对及死信。Mock 用 Agent 内全局递增序号分页，每页最多 100 条，返回 ID、状态、原因、时间和尝试数 |
+| `pending_feedback`、`confirm_feedback` | 目标明确失效时将定时来源、反馈任务与死信一起写入。管理方按租户、Agent、消息 ID 幂等接收，确认后再移除待报记录 |
+
+Mock 结算根据 `Claim.source_keys` 读取原始入站记录，取得触发事件 ID 和定时任务 ID，禁止使用模型自报的任务关联。绑定失效、路由撤销或平台明确返回目标已消失时，反馈通过独立任务补报，失败不重投原消息、不重复执行任务、不修改未来计划。详见 [Mock 队列恢复实现](../../src/mock/queues/recovery.rs)。
+
+## 6. 接入与结算约束
+
+[队列实现差异](../team-integration.md)需要逐项复验。可靠链路的 Inbox、Outbox、Ledger 和结算库实现 `InstanceBound`。在 lookup、领取和结算前核对完整实例，发现错配禁止触碰其他分区的记录。
+
+- `SourceRecord` 保存实例及可信来源域导出的键。Sender 的 `Notification.source_key` 由宿主给出，新增通知需要匹配活跃运行。结算按原始记录核对租户、Agent、渠道、机器人、会话、线程、发起人和适用的执行会话。定时事件允许新执行会话。审批答复从原挂起调用恢复定时来源。
+- `ExecutionFailure::RetryAt` 以绝对时间重新放行。执行拒绝、非法输出和业务冲突持久化为终止失败并释放执行位。事务提交结果未知时不另写失败，重新读取持久化状态。程序只有在具备 `AtomicSettlement` 的实现上才执行可靠结算。
+- 目标内的完整候选交给 [eligible](../../src/dispatcher/ordering.rs) 判定。后方任意 Blocked 阻止新领取，Recover 先于普通 Ready。运维使用 Agent 内唯一递增的 `Attention.cursor`，独立于目标内 seq。
+- 死信通过 `StopReason::Target(TargetLoss)` 确认绑定停用、机器人移除、路由权限撤销或目标消失。其他错误只记录原因。反馈任务与死信一起持久化。`pending_feedback` 只读，`claim_feedback` 按未尝试及到期时间分批预占，并持久化尝试次数及下次可报时间。默认批量 32，退避从核对间隔起倍增至 32 倍，幂等接收并确认后才移除。重启和迟到确认不得重跑任务。

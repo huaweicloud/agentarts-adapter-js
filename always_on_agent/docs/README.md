@@ -1,8 +1,10 @@
 # 常驻智能体的异步消息与定时投递
 
-这组文档约定每个 Agent 的两个常驻进程如何接收事件、驱动执行、投递到 Colink，以及如何把用户答复接回原任务。**状态为设计基线**。当前 [Rust 工程](../README.md) 仅有模块接口、测试替身和双程序入口。文中的新增字段、运行行为和测试目标均待实现。
+这组文档约定每个 Agent 的两个常驻进程如何接收事件、驱动执行、投递到 Colink，以及如何把用户答复接回原任务。Handler、Dispatcher、回链与投递记录已接入[本地双进程模拟](local-mock.md)。[本地验证记录](verification.md)列出故障复现、耗时与测试边界。真实服务接入和业务验收状态见[联调清单](decisions/external-dependencies.md)与[验收计划](acceptance-tests.md)。
 
-**先读 [API Handler 与 Dispatcher 详细设计](api-handler-dispatcher-design.md)**。联调时沿两条路径选取相同的示例 ID，便于各模块分别实现。
+[团队实现对接与 PR 检视意见复验](team-integration.md)列出当前已验证的接口和真实启用条件。
+
+**先读 [API Handler 与 Dispatcher 详细设计](api-handler-dispatcher-design.md)**。团队接入从[公共接口定版](api-handler-dispatcher-design.md#公共接口定版)开始。联调时沿两条路径选取相同的示例 ID，便于各模块分别实现。
 
 | 场景 | 输入 | 核对结果 |
 | --- | --- | --- |
@@ -23,4 +25,4 @@
 | Dispatcher / Correlation / Ledger | [Colink 与恢复](contracts/colink-integration.md) | 平台回执、回复锚点、投递记录和故障处置 |
 | 联调和验收 | [验收用例](acceptance-tests.md)、[外部依赖清单](decisions/external-dependencies.md) | 按批次区分模拟、真实环境、性能及故障恢复证据 |
 
-[48 项决策记录](decisions/decision-records.md) 区分团队约定、交付流程和外部假设。所有 JSON 都是虚构的逻辑样例，省略真实认证头。外部服务的线上 API 以双方联调确认为准。
+[58 项决策记录](decisions/decision-records.md) 区分团队约定、交付流程和外部假设。所有 JSON 都是虚构的逻辑样例，省略真实认证头。外部服务的线上 API 以双方联调确认为准。
