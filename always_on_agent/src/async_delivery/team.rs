@@ -1,4 +1,4 @@
-//! #59 / #60 的显式对接边界。投影只供契约验证，在真实能力通过前不提供入队或发送实现。
+//! #59 / #60 / #61 的显式对接边界。投影只供契约验证，在真实能力通过前不提供入队或发送实现。
 use super::{
     inbox::{Admission, EventKind},
     outbox::{Message, Target},
@@ -205,10 +205,15 @@ mod tests {
             let db = FakeDb::new();
             let q = PgInbox::new(db, "tenant-demo", "test");
             event.created_at = std::time::UNIX_EPOCH;
+            let expected_kind = event.kind.clone();
             q.enqueue_scoped(event, &a.source.key).await.unwrap();
             let claim = q.claim("agent-a").await.unwrap().unwrap();
-            assert!(claim.events[0].kind.session_id().is_none());
-            assert_eq!(claim.events[0].payload, a.event.payload);
+            // ClaimedEvent.event_id 是平台实例 ID，内层事件保留 Handler 传入的来源 ID。
+            let received = &claim.events[0].event;
+            assert_eq!(received.event_id, a.event.event_id);
+            assert_eq!(received.kind, expected_kind);
+            assert!(received.kind.session_id().is_none());
+            assert_eq!(received.payload, a.event.payload);
             assert!(check_backend("lakebase").is_err());
         }
     }

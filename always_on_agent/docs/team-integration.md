@@ -4,16 +4,16 @@
 
 ## 接入范围
 
-本次基线为 [#59](https://github.com/huaweicloud/agentarts-adapter-js/pull/59) 的 `88f8751` 和 [#60](https://github.com/huaweicloud/agentarts-adapter-js/pull/60) 的 `8d2b086`。保留两个 PR 的公开接口与测试。后续修复由对应模块维护者提交。本页跟踪在 Handler 和 Dispatcher 启用真实依赖前所需的证据。
+本次基线为 [#59](https://github.com/huaweicloud/agentarts-adapter-js/pull/59) 的 `88f8751`、[#60](https://github.com/huaweicloud/agentarts-adapter-js/pull/60) 的 `8d2b086` 和 [#61](https://github.com/huaweicloud/agentarts-adapter-js/pull/61) 的 `4cd0915`。沿用目标分支的公开接口与测试。后续修复由对应模块维护者提交。本页跟踪在 Handler 和 Dispatcher 启用真实依赖前所需的证据。
 
 - 两个二进制入口缺省只接受本地模式并要求显式设置 `AOA_MOCK_DIR`。设置 `AOA_BACKEND=lakebase` 时在绑定网络端口、打开 Mock 目录或访问远程服务之前退出，报告缺少的能力。未知模式也会退出。禁止只改名称或通过环境声明绕过检查。
-- [可靠链路接口](../src/async_delivery/mod.rs) 描述 Handler、Dispatcher 需要的行为。[团队队列](../src/inbox/mod.rs)、[出站存储](../src/outbox/mod.rs) 和 [Worker](../src/worker/mod.rs) 是独立的已合入实现。现有可执行程序运行 [Mock Worker](../src/mock/worker.rs)，没有调用 #60 的消费循环。
-- `inbox_projection` 在绑定范围内把可信的审批主体映射为 #59 的 `operator_id`，保留 `actor_id`，核对调用、决定及回调 ID。定时事件投影不填执行会话。`outbox_projection` 独立传递目标。两者只验证数据转换，不替代受理记录、策略原子写、恢复证据或调度语义。
+- [可靠链路接口](../src/async_delivery/mod.rs) 描述 Handler、Dispatcher 需要的行为。[团队队列](../src/inbox/mod.rs)、[出站存储](../src/outbox/mod.rs) 和 [Worker](../src/worker/mod.rs) 是独立的已合入实现。现有可执行程序运行 [Mock Worker](../src/mock/worker.rs)，没有调用 #61 更新后的消费循环。
+- `inbox_projection` 在绑定范围内把可信的审批主体映射为 #59 的 `operator_id`，保留 `actor_id`，核对调用、决定及回调 ID。定时事件投影不填执行会话。#61 将领取结果封装为 `ClaimedEvent`，外层 `event_id` 是平台事件实例 ID，内层 `event.event_id` 是来源事件 ID。事件类型和正文从内层 `event` 读取。`outbox_projection` 独立传递目标。两者只验证数据转换，不替代受理记录、策略原子写、恢复证据或调度语义。
 - [Data API](../src/lakebase/data_api.rs) 每条语句自动提交，commit 和 rollback 无法提供多语句原子性。可靠链路要求显式实现 [AtomicSettlement](../src/async_delivery/worker/mod.rs)，同一 Tx 类型不等于持久化事务。可选单语句原子结算或真正的事务实现，需验证中途失败、提交结果未知和恢复。
 
 ## 已有检视意见如何复验
 
-两份 PR 下共 14 条原始行内意见，均有后续 PR 修复的回复。下表按合入代码重新核对。旧代码路径发生变化时，以同一业务结果复验。不能仅凭线程回复或迁移文件存在即开放真实接入。
+原 #59 和 #60 下共 14 条行内意见，均有后续 PR 修复的回复。下表按合入代码重新核对。旧代码路径发生变化时，以同一业务结果复验。不能仅凭线程回复或迁移文件存在即开放真实接入。
 
 | 原意见 | 当前处理及负责方 | 后续 PR 必测 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@
 | [59 · 旧句柄死信](https://github.com/huaweicloud/agentarts-adapter-js/pull/59#discussion_r5030569563) | 当前 MARK_DEAD 仍允许 pending | 重试后旧句柄不能标死信，超期拒绝，预算清扫独立执行 |
 | [59 · 稳定消息键](https://github.com/huaweicloud/agentarts-adapter-js/pull/59#discussion_r5030569573) | 合入版改成每次插入新记录，原来静默跳过的行为已变化，仍缺业务唯一性 | Worker 和 Sender 同 ID 同内容只一条，改正文、目标或会话必须报冲突 |
 | [59 · 地址回读](https://github.com/huaweicloud/agentarts-adapter-js/pull/59#discussion_r5030569587) | 适配用例验证独立元数据写入和消息 ID 回读，现有 Delivery 不能独立提供完整投递信息 | 无线程、不同会话同名线程、审批卡都要回读完整 Route，禁用正文猜地址 |
-| [60 · 定时新会话](https://github.com/huaweicloud/agentarts-adapter-js/pull/60#discussion_r5040762105) | 当前 run_once 缺 session_id 会直接失败。本地执行替身按来源键分配会话 | 两类到期各建新会话并读取 callback_event.text，普通消息缺会话仍拒绝，保留原目标 |
+| [60 · 定时新会话](https://github.com/huaweicloud/agentarts-adapter-js/pull/60#discussion_r5040762105) | #61 的 [Worker](../src/worker/mod.rs) 按平台事件实例 ID 派生 `task-{id}` 会话，读取 `callback_event.text`。[单测](../src/worker/tests.rs) 已覆盖两类到期事件 | 联调验证同一实例重放复用会话、不同实例独立、普通消息不占用保留前缀，结果仍回原目标 |
 
 ## 检视意见之外仍需验证的接口要求
 
