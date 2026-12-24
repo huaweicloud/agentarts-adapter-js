@@ -7,18 +7,19 @@
 pub mod invocations;
 
 use crate::inbox::json::Json;
-use crate::inbox::{Claim, ClaimedEvent, EventKind, InboxConsumer, Settlement};
+use crate::inbox::{Claim, ClaimedEvent, EventKind, InboxConsumer, Settlement, is_task_session};
 use crate::lakebase::{LakeBase, Transaction};
 use invocations::{Invocation, InvokeAgent};
 use std::fmt::Display;
 
-/// 任务类事件执行会话 ID 的前缀；完整 ID 为 `{TASK_SESSION_PREFIX}-{平台事件 ID}`。
-pub const TASK_SESSION_PREFIX: &str = "task";
+/// 任务类事件执行会话 ID 的前缀（保留命名空间，定义见 [`crate::inbox`]）。
+pub use crate::inbox::TASK_SESSION_PREFIX;
 
 /// 结算失败后的最大尝试次数。只重试结算，不重复调用执行端。
 const MAX_SETTLE_ATTEMPTS: u32 = 3;
 
 const MISSING_SESSION_ID: &str = "missing session_id";
+const RESERVED_SESSION_ID: &str = "session_id uses reserved task namespace";
 const INVALID_PAYLOAD_TEXT: &str = "payload.text must be a string";
 const INVALID_CALLBACK_TEXT: &str = "payload.callback_event.text must be a string";
 
@@ -124,11 +125,13 @@ fn build_invocation(claimed: &ClaimedEvent) -> Result<Invocation, &'static str> 
     })
 }
 
-/// 解析会话 ID：普通消息与审批必须带非空会话；任务类事件派生独立会话。
+/// 解析会话 ID：普通消息与审批必须带非空会话，且不得占用任务保留命名空间
+/// （入队已拒绝，此处兜底拦截历史遗留或绕过入队的行）；任务类事件派生独立会话。
 fn session_id(claimed: &ClaimedEvent) -> Result<String, &'static str> {
     match claimed.event.kind.session_id() {
-        Some(session_id) if !session_id.trim().is_empty() => Ok(session_id.to_owned()),
-        Some(_) => Err(MISSING_SESSION_ID),
+        Some(session_id) if session_id.trim().is_empty() => Err(MISSING_SESSION_ID),
+        Some(session_id) if is_task_session(session_id) => Err(RESERVED_SESSION_ID),
+        Some(session_id) => Ok(session_id.to_owned()),
         None => Ok(task_session_id(claimed.event_id)),
     }
 }

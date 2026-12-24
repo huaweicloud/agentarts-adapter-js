@@ -1,11 +1,11 @@
 use super::invocations::{Invocation, InvokeAgent};
 use super::{
     INVALID_CALLBACK_TEXT, INVALID_PAYLOAD_TEXT, MAX_SETTLE_ATTEMPTS, MISSING_SESSION_ID,
-    RunResult, Worker, task_session_id,
+    RESERVED_SESSION_ID, RunResult, Worker, session_id, task_session_id,
 };
 use crate::async_test;
 use crate::inbox::enqueue_api::handle_enqueue;
-use crate::inbox::{Event, EventKind, InboxWriter, PgInbox};
+use crate::inbox::{ClaimedEvent, Event, EventKind, InboxWriter, PgInbox};
 use crate::lakebase::Clock;
 use crate::lakebase::fake::{FakeClock, FakeDb};
 use crate::lakebase::time::parse_rfc3339;
@@ -459,3 +459,90 @@ async_test!(sample_fire_events_flow_from_enqueue_to_invocation, {
         assert_eq!(row.status, "done");
     }
 });
+
+async_test!(claim_receipt_loss_does_not_block_subsequent_events, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(user_event("im-1", "session-1", "one"))
+        .await
+        .unwrap();
+    inbox
+        .enqueue(user_event("im-2", "session-1", "two"))
+        .await
+        .unwrap();
+    let ids: Vec<i64> = db.snapshot().inbox.iter().map(|row| row.event_id).collect();
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    // 首次领取的提交回执丢失：回查恢复后照常执行，两条消息各执行一次。
+    db.lose_next_commit_receipt();
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Idle);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].event_id, ids[0].to_string());
+    assert_eq!(seen[0].prompt, "one");
+    assert_eq!(seen[1].event_id, ids[1].to_string());
+    assert_eq!(seen[1].prompt, "two");
+    for row in &db.snapshot().inbox {
+        assert_eq!(row.status, "done");
+        assert_eq!(row.attempts, 1);
+    }
+});
+
+async_test!(replayed_task_keeps_the_same_session_id, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(fire_event(
+            "fire-1",
+            EventKind::ScheduleFire,
+            "timer",
+            "tick",
+        ))
+        .await
+        .unwrap();
+    let event_id = db.snapshot().inbox[0].event_id;
+    // 首次执行失败 -> failed；运维重放后再次执行，会话 ID 保持不变。
+    let (failing, _seen) = FakeAgent::new(Some("upstream failed"), None);
+    let worker = Worker::new(db.clone(), inbox, failing);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Failed);
+
+    let ops = PgInbox::new(db.clone(), "tenant-a", "ops");
+    ops.replay("agent-1", event_id).await.unwrap();
+
+    let (ok, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), default_inbox(&db), ok);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].event_id, event_id.to_string());
+    assert_eq!(seen[0].session_id, task_session_id(event_id));
+    assert_eq!(db.snapshot().inbox[0].status, "done");
+});
+
+#[test]
+fn normal_session_in_task_namespace_is_rejected_before_invocation() {
+    // 入队已拒绝 task- 前缀会话；此处兜底拦截绕过入队的行（直接构造领取结果）。
+    let claimed = ClaimedEvent {
+        event_id: 1,
+        event: user_event("im-1", "task-1", "hello"),
+    };
+    assert_eq!(session_id(&claimed), Err(RESERVED_SESSION_ID));
+    // 任务类事件派生的会话不受影响。
+    let task = ClaimedEvent {
+        event_id: 1,
+        event: fire_event("fire-1", EventKind::ScheduleFire, "timer", "tick"),
+    };
+    assert_eq!(session_id(&task).unwrap(), task_session_id(1));
+    // 普通会话正常放行。
+    let normal = ClaimedEvent {
+        event_id: 2,
+        event: user_event("im-2", "session-1", "hello"),
+    };
+    assert_eq!(session_id(&normal).unwrap(), "session-1");
+}

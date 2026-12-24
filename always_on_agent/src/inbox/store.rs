@@ -12,7 +12,8 @@
 //!   事件级围栏靠条件 UPDATE 的影响行数。`MARK_PROCESSING` 带全有或全无守卫——仅当选中
 //!   的 event_id 全部仍 pending 时才整批标记，affected=0 表示竞争失败返回 None（无部分
 //!   标记残留）。lease_token 为 UUID 围栏令牌；lease_owner 为 worker_id。`claim` 按合并
-//!   规则成批领取，`claim_one` 只领取恰好一条。
+//!   规则成批领取，`claim_one` 只领取恰好一条。领取提交结果未知时按事件 ID 与令牌
+//!   回查：已落库则恢复登记并交出 Claim，未落库则让下一轮重新领取。
 //! - 结算：complete/fail 单条条件 UPDATE（status='processing' AND lease_token 匹配，
 //!   **无 lease_expires_at 过期条件**）；affected!=批大小返回 LeaseFenced。提交结果未知
 //!   时由 `settlement` 按事件 ID 与租约令牌核对库中状态。
@@ -231,10 +232,16 @@ fn validate_event<E>(event: &Event, params: &InboxParams) -> Result<(), InboxErr
     if event.agent_id.is_empty() || event.event_id.is_empty() {
         return Err(InboxError::InvalidEvent("empty agent_id or event_id"));
     }
-    if let Some(session) = event.kind.session_id()
-        && session.is_empty()
-    {
-        return Err(InboxError::InvalidEvent("empty session_id"));
+    if let Some(session) = event.kind.session_id() {
+        if session.is_empty() {
+            return Err(InboxError::InvalidEvent("empty session_id"));
+        }
+        // 任务会话命名空间由 Worker 派生保留；普通会话不得占用，避免执行端串用上下文。
+        if super::is_task_session(session) {
+            return Err(InboxError::InvalidEvent(
+                "session_id uses reserved task namespace",
+            ));
+        }
     }
     // I1：Trigger 经 Handler 路径接受；I2：用户消息/@ 允许 im|web（集合成员判定）。
     if !source_type_allowed(&event.kind, &event.source_type) {
@@ -463,7 +470,13 @@ where
             let (event_id, event) = event_from_row(agent_id, row)?;
             events.push(ClaimedEvent { event_id, event });
         }
-        commit_map(tx.commit().await)?;
+        if tx.commit().await.is_err() {
+            // 提交结果未知：按事件 ID 与租约令牌回查本次标记是否已落库。
+            // 已落库则恢复登记并照常交出 Claim；未落库则让下一轮重新领取。
+            if !self.claim_landed(agent_id, &event_ids, &lease_id).await? {
+                return Ok(None);
+            }
+        }
 
         {
             let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
@@ -480,6 +493,33 @@ where
             lease_id,
             events,
         }))
+    }
+
+    /// 领取提交结果未知时回查：选中事件是否全部已置 `processing` 且令牌归本次领取。
+    /// 只读核对，不产生提交副作用；回查本身失败则向调用方报存储错误。
+    async fn claim_landed(
+        &self,
+        agent_id: &str,
+        event_ids: &[i64],
+        lease_id: &str,
+    ) -> Result<bool, InboxError<Db::Error>> {
+        let mut tx = self.db.begin().await.map_err(InboxError::Storage)?;
+        let rows = tx
+            .query(Statement::new(
+                "inbox.select_settlement",
+                SELECT_SETTLEMENT,
+                vec![
+                    Value::text(agent_id),
+                    Value::BigIntArray(event_ids.to_vec()),
+                ],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        let _ = tx.rollback().await;
+        Ok(rows.len() == event_ids.len()
+            && rows
+                .iter()
+                .all(|row| row.text(1) == Some("processing") && row.text(2) == Some(lease_id)))
     }
 
     async fn enqueue_inner(

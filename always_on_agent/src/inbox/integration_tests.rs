@@ -527,6 +527,76 @@ async_test!(claim_one_never_merges, {
     assert!(writer.claim_one("agent-1").await.unwrap().is_none());
 });
 
+async_test!(enqueue_rejects_reserved_task_session_namespace, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    // 普通会话不得占用任务保留命名空间（task- 前缀），避免与派生的任务会话重名。
+    for session in ["task-1", "task-999", "task-"] {
+        let mut event = user_event("im-1", "hello");
+        event.kind = EventKind::UserMessage {
+            session_id: session.into(),
+        };
+        assert!(matches!(
+            writer.enqueue(event).await.unwrap_err(),
+            InboxError::InvalidEvent(_)
+        ));
+    }
+    // 相近但不在命名空间内的会话仍可入队。
+    for session in ["task", "tasking-1", "my-task-1", "session-1"] {
+        let mut event = user_event("im-ok", "hello");
+        event.event_id = format!("im-{session}");
+        event.kind = EventKind::UserMessage {
+            session_id: session.into(),
+        };
+        assert_eq!(
+            writer.enqueue(event).await.unwrap(),
+            EnqueueResult::Accepted
+        );
+    }
+});
+
+async_test!(claim_one_recovers_when_commit_receipt_is_lost, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+    writer.enqueue(user_event("im-2", "world")).await.unwrap();
+
+    // 领取提交已生效但回执丢失：回查确认仍归本次领取，恢复登记并交出 Claim。
+    db.lose_next_commit_receipt();
+    let first = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].event.event_id, "im-1");
+    assert_eq!(db.snapshot().inbox[0].status, "processing");
+    // 恢复的 Claim 可正常结算（进程内租约已登记）。
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(db.snapshot().inbox[0].status, "done");
+
+    // 第二条不受影响，照常领取并结算。
+    let second = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(second.events[0].event.event_id, "im-2");
+    let mut tx = db.begin().await.unwrap();
+    writer.complete(&mut tx, &second).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(db.snapshot().inbox[1].status, "done");
+});
+
+async_test!(claim_one_returns_none_when_commit_did_not_land, {
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    writer.enqueue(user_event("im-1", "hello")).await.unwrap();
+
+    // 领取提交失败（未落库）：回查确认未提交，返回 None，事件保持 pending。
+    db.fail_next_commit();
+    assert!(writer.claim_one("agent-1").await.unwrap().is_none());
+    assert_eq!(db.snapshot().inbox[0].status, "pending");
+    assert_eq!(db.snapshot().inbox[0].attempts, 0);
+    // 下一轮重新领取成功。
+    let claim = writer.claim_one("agent-1").await.unwrap().unwrap();
+    assert_eq!(claim.events[0].event.event_id, "im-1");
+});
+
 async_test!(settlement_reports_ownership_and_completion, {
     let db = FakeDb::new();
     let writer = inbox(&db, "w-1");

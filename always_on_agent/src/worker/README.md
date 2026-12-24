@@ -18,10 +18,11 @@
 | 项目 | 结论 |
 | --- | --- |
 | 领取数量 | 通过 `InboxConsumer::claim_one` 每次恰好领取 1 条，不合并；默认构造的 `PgInbox` 也适用 |
+| 领取提交结果未知 | 按事件 ID 与租约令牌回查：已落库则恢复登记并交出本次 Claim；确认未落库才返回 `None` 供下一轮重新领取 |
 | `eventId` | 使用 Inbox 平台事件实例 ID：`inbox_events.event_id`（`ClaimedEvent.event_id`），转换为十进制字符串 |
 | 来源事件 ID | 保留在 `Event.event_id`（来自 `extra_metadata.source_event_id`），不作为 `/invocations` 的 `eventId` |
 | `prompt` | 普通消息、@、trigger、审批答复读 `payload.text`；`schedule_fire`、`followup_fire` 读 `payload.callback_event.text`。缺失或不是字符串时不调用执行端，直接标记 `failed` |
-| `sessionId` | 普通消息与审批答复必须带非空会话，空白会话直接标记 `failed`；任务类事件使用 `task-{平台事件 ID}`，每次到期独立会话，重放同一事件时不变 |
+| `sessionId` | 普通消息与审批答复必须带非空会话，空白会话直接标记 `failed`；任务类事件使用 `task-{平台事件 ID}`，每次到期独立会话，重放同一事件时不变。`task-` 前缀为保留命名空间：入队拒绝普通会话占用，Worker 执行前兜底拦截 |
 | 调用方式 | 同步 `POST /invocations`，非流式 |
 | 接口地址 | 已定义路径常量 `/invocations`；完整地址值待联调确认 |
 | 领取顺序 | `priority ASC, available_at ASC, event_id ASC`（值越小越优先：到期事件 0、trigger 5、审批 8、用户消息 10） |
@@ -49,7 +50,8 @@
 - 结算（`settle`）：在调用者事务中 `complete` 并提交；失败后调用 `settlement` 核对库中状态，
   只重试结算，不重复调用执行端。
 - `RunResult` 取值：`Idle`、`Done`、`Failed`。
-- `task_session_id(event_id)`：任务类事件的会话 ID，前缀常量 `TASK_SESSION_PREFIX = "task"`。
+- `task_session_id(event_id)`：任务类事件的会话 ID，前缀常量 `TASK_SESSION_PREFIX = "task"`
+  （定义在 `crate::inbox`，Worker 重新导出）。普通会话占用 `task-` 前缀时在执行前拒绝。
 
 ### `src/worker/invocations.rs`
 
@@ -71,16 +73,20 @@
 - 调用失败时标记 `failed`，写入错误原因与 `processed_at`；
 - 结算提交失败时只重试结算并成功；提交已生效但回执丢失时直接结束；两者都不重复调用执行端；
 - 结算连续失败达到上限时返回错误，事件保持 `processing`；
+- 领取提交回执丢失时回查恢复，同一 Agent 的两条消息各执行一次，后续事件不被阻塞；
+- 同一任务事件失败后经运维重放再次执行，会话 ID 保持不变；
+- 普通会话占用 `task-` 保留命名空间时在执行前拒绝；
 - 仓内 `schedule-fire.json`、`followup-fire.json` 两个样例从入队到调用的完整路径。
 
 ### Inbox 对接改动
 
 - `Claim.events` 的元素为 `ClaimedEvent { event_id, event }`，向 Worker 暴露平台事件 ID。
 - `InboxConsumer` 新增：
-  - `claim_one`：只领取队首一条，不做合并；
+  - `claim_one`：只领取队首一条，不做合并；提交结果未知时按事件 ID 与令牌回查恢复；
   - `settlement`：按事件 ID 与租约令牌核对库中状态，返回 `Settlement::{Owned, Completed, Lost}`。
 - `PgInbox` 领取按 `priority ASC, available_at ASC, event_id ASC`，过滤 `attempts < max_attempts`，
   领取时 `attempts` 加一；`claim` 的合并行为不变。
+- 入队校验拒绝普通会话占用任务保留命名空间（`task-` 前缀，`is_task_session`）。
 - `replay` 增加剩余次数校验，新增 `InboxError::BudgetExhausted`。
 - `PgInbox` 保留现有租约、Agent 级单活与事务结算语义。
 - LakeBase 侧同步：FakeDb 的排序与重放条件、新查询语句（`inbox.select_settlement`、
@@ -101,6 +107,6 @@
 
 在当前代码状态下：
 
-- `cargo test --locked`：147 个测试全部通过。
+- `cargo test --locked`：153 个测试全部通过。
 - `cargo clippy --all-targets --locked -- -D warnings`：通过。
 - `cargo fmt --all -- --check`：通过。

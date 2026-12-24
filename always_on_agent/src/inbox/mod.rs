@@ -15,6 +15,19 @@ pub use store::{InboxError, PgInbox, ScopedInboxWriter};
 use crate::lakebase::Transaction;
 use std::time::SystemTime;
 
+/// 任务类事件执行会话的保留命名空间前缀；完整 ID 为 `{TASK_SESSION_PREFIX}-{平台事件 ID}`。
+///
+/// 普通消息与审批答复的会话 ID 不得使用该命名空间（入队校验拒绝），避免网关分配的
+/// 会话与 Worker 派生的任务会话重名、在执行端串用上下文。
+pub const TASK_SESSION_PREFIX: &str = "task";
+
+/// 会话 ID 是否落在任务保留命名空间（`task-` 前缀）。
+pub fn is_task_session(session_id: &str) -> bool {
+    session_id
+        .strip_prefix(TASK_SESSION_PREFIX)
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
     UserMessage { session_id: String },
@@ -98,6 +111,9 @@ pub trait InboxConsumer {
         agent_id: &str,
     ) -> impl Future<Output = Result<Option<Claim>, Self::Error>> + Send;
     /// 领取恰好一条待处理事件，不做合并。
+    ///
+    /// 领取提交结果未知时按事件 ID 与租约令牌回查：已落库则恢复登记并返回本次
+    /// Claim；确认未落库才返回 `None` 供下一轮重新领取。
     fn claim_one(
         &self,
         agent_id: &str,
