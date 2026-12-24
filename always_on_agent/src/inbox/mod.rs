@@ -63,10 +63,18 @@ pub trait InboxWriter {
     ) -> impl Future<Output = Result<EnqueueResult, Self::Error>> + Send;
 }
 
+/// 一条已领取事件及其平台事件实例 ID。
+#[derive(Debug, Clone)]
+pub struct ClaimedEvent {
+    /// `inbox.inbox_events.event_id`，平台事件实例 ID。
+    pub event_id: i64,
+    pub event: Event,
+}
+
 pub struct Claim {
     pub agent_id: String,
     pub lease_id: String,
-    pub events: Vec<Event>,
+    pub events: Vec<ClaimedEvent>,
 }
 
 pub trait InboxConsumer {

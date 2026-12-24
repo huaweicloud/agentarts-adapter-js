@@ -380,12 +380,12 @@ async_test!(fail_then_replay_preserves_attempts, {
     });
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
 
-    // B9：无过期回收。领取后直接 fail -> failed（本期不自增 attempts）。
+    // B9：无过期回收。领取时 attempts+1，fail 后为 1。
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
     writer.fail(&claim, "handler_error").await.unwrap();
     let snapshot = db.snapshot();
     assert_eq!(snapshot.inbox[0].status, "failed");
-    assert_eq!(snapshot.inbox[0].attempts, 0);
+    assert_eq!(snapshot.inbox[0].attempts, 1);
     // 单活以 status='processing' 判定（SELECT_ACTIVE_LEASE）；failed 行不阻塞后续领取，
     // 故无需清除 lease_token（B9 保留归属围栏令牌）。
 
@@ -394,7 +394,7 @@ async_test!(fail_then_replay_preserves_attempts, {
     writer.replay("agent-1", event_id).await.unwrap();
     let row = &db.snapshot().inbox[0];
     assert_eq!(row.status, "pending");
-    assert_eq!(row.attempts, 0);
+    assert_eq!(row.attempts, 1);
     // 重放非 failed 行 -> NotFound。
     assert!(matches!(
         writer.replay("agent-1", event_id).await.unwrap_err(),
@@ -448,7 +448,7 @@ async_test!(tenant_isolation_between_databases, {
     );
 });
 
-async_test!(fire_events_priority_and_batch_claim, {
+async_test!(priority_desc_claims_higher_value_first, {
     let db = FakeDb::new();
     let writer = inbox(&db, "w-1");
     let mut fire = user_event("fire-1", "tick");
@@ -458,14 +458,17 @@ async_test!(fire_events_priority_and_batch_claim, {
     fire.payload = b"{}".to_vec();
     writer.enqueue(fire).await.unwrap();
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
-    // fire 优先级 0 先于普通消息优先级 10；不可合并的队首产生单事件批。
+    // priority DESC：普通消息优先级 10 先于 fire 的 0。
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
-    assert_eq!(claim.events[0].event_id, "fire-1");
-    assert!(matches!(claim.events[0].kind, EventKind::ScheduleFire));
+    assert_eq!(claim.events[0].event.event_id, "im-1");
     assert_eq!(claim.events.len(), 1);
     let mut tx = db.begin().await.unwrap();
     writer.complete(&mut tx, &claim).await.unwrap();
     tx.commit().await.unwrap();
     let claim2 = writer.claim("agent-1").await.unwrap().unwrap();
-    assert_eq!(claim2.events[0].event_id, "im-1");
+    assert_eq!(claim2.events[0].event.event_id, "fire-1");
+    assert!(matches!(
+        claim2.events[0].event.kind,
+        EventKind::ScheduleFire
+    ));
 });

@@ -14,6 +14,7 @@
 
 use super::{LakeBase, Row, SqlTransaction, Statement, Transaction, Value};
 use crate::inbox::json::Json;
+use std::cmp::Reverse;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -535,10 +536,13 @@ impl FakeTx {
                     .inbox
                     .iter()
                     .filter(|row| {
-                        row.agent_id == agent && row.status == "pending" && row.available_at <= now
+                        row.agent_id == agent
+                            && row.status == "pending"
+                            && row.available_at <= now
+                            && row.attempts < row.max_attempts
                     })
                     .collect();
-                rows.sort_by_key(|row| (row.priority, row.event_id));
+                rows.sort_by_key(|row| (Reverse(row.priority), row.available_at, row.event_id));
                 rows.truncate(limit.max(0) as usize);
                 // I5 最小候选列：event_id, event_type, session_id, source_metadata。
                 let rows = rows
@@ -562,7 +566,7 @@ impl FakeTx {
                     .iter()
                     .filter(|row| row.agent_id == agent && event_ids.contains(&row.event_id))
                     .collect();
-                rows.sort_by_key(|row| (row.priority, row.event_id));
+                rows.sort_by_key(|row| (Reverse(row.priority), row.available_at, row.event_id));
                 let rows = rows
                     .into_iter()
                     .map(|row| {
@@ -592,6 +596,7 @@ impl FakeTx {
                         row.agent_id == agent
                             && event_ids.contains(&row.event_id)
                             && row.status == "pending"
+                            && row.attempts < row.max_attempts
                     })
                     .count() as i64;
                 if pending_count != batch_size {
@@ -600,10 +605,11 @@ impl FakeTx {
                 }
                 let mut affected = 0;
                 for row in self.inbox_rows_mut(&agent, &event_ids) {
-                    if row.status == "pending" {
+                    if row.status == "pending" && row.attempts < row.max_attempts {
                         row.status = "processing".into();
                         row.lease_owner = Some(worker.clone());
                         row.lease_token = Some(token.clone());
+                        row.attempts += 1;
                         // B9：不写 lease_expires_at。
                         row.updated_at = now;
                         affected += 1;

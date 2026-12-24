@@ -1,20 +1,32 @@
 //! 同步调用执行端 `/invocations` 的接口。
 //!
-//! 传输和非流式响应解析由调用客户端负责。客户端把事件转换为
-//! `POST /invocations` 请求：`sessionId` 取事件的 `session_id`，
-//! `eventId` 取 `event_id`，`prompt` 取 `payload` 中的 `text`。
-
-use crate::inbox::Event;
+//! 调用客户端负责非流式 HTTP 传输。请求字段来自 [`Invocation`]：
+//! `eventId` 取 Inbox 平台事件 ID 的十进制字符串，`sessionId` 取解析后的会话 ID，
+//! `prompt` 取事件 `payload.text`。
 
 /// 执行端接口路径。
 ///
 /// 完整地址待联调确认后由调用客户端以常量定义。
 pub const INVOCATIONS_PATH: &str = "/invocations";
 
+/// 一轮同步 `/invocations` 调用需要的字段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// Inbox 平台事件实例 ID（`inbox_events.event_id`）。
+    pub event_id: String,
+    /// 本次执行使用的会话 ID；任务类事件暂用固定占位值。
+    pub session_id: String,
+    /// 从事件 `payload.text` 提取的提示词。
+    pub prompt: String,
+}
+
 pub trait InvokeAgent {
     type Error;
 
     /// 同步调用 `/invocations`。`Ok(())` 表示调用成功，
     /// worker 随后把对应的 Inbox 事件置为 `done`。
-    fn invoke(&self, event: &Event) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn invoke(
+        &self,
+        invocation: &Invocation,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }

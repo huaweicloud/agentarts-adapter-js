@@ -18,14 +18,16 @@
 //! 实现说明：
 //!   * event_id 为平台事件实例 ID（`BIGINT GENERATED ALWAYS AS IDENTITY` 主键）；冻结的
 //!     Event.event_id 仍承载来源 ID，存于 extra_metadata.source_event_id 且可恢复。
+//!     ClaimedEvent 同时暴露平台 event_id 与 Event。
 //!   * 无 seq 列/序列：排序与领取均以 identity event_id 为准（同 Agent 内单调）。
-//!   * priority：值越小越优先——timer 类 0 / trigger 5 / approval 8 / 用户消息|@ 10。
+//!   * priority：按 `priority DESC, available_at ASC, event_id ASC` 领取。
 //!   * content_hash 存于 extra_metadata.content_hash（无专列）。
 //!   * B9/C1：本期不做租约过期/续租/回收。lease_expires_at 列保留但不写（inbox 无相关
 //!     CHECK）；renew 仅校验归属不再写库；进程内 claims 映射无 TTL 淘汰。
 //!
-//! 维护进程内 lease_id → event_id 映射（冻结的 Claim 签名不含 event_id）；complete 不删除
-//! 条目（提交结果未知时可重试），fail 删除。无过期回收——跨进程崩溃恢复本期不做（B9）。
+//! 维护进程内 lease_id → event_id 映射（Claim 结算按租约围栏，内部使用平台事件 ID）；
+//! complete 不删除条目（提交结果未知时可重试），fail 删除。无过期回收——跨进程崩溃恢复
+//! 本期不做（B9）。
 
 use super::approval::{ApprovalDecision, parse_approval};
 use super::content::{
@@ -34,7 +36,7 @@ use super::content::{
 };
 use super::json::Json;
 use super::lease::{BatchCandidate, InboxParams, next_lease_id, select_batch};
-use super::{Claim, EnqueueResult, Event, EventKind, InboxConsumer, InboxWriter};
+use super::{Claim, ClaimedEvent, EnqueueResult, Event, EventKind, InboxConsumer, InboxWriter};
 use crate::lakebase::time::micros_since_epoch;
 use crate::lakebase::{
     Clock, LakeBase, Row, SqlTransaction, Statement, SystemClock, Transaction, Value,
@@ -179,22 +181,25 @@ const SELECT_ACTIVE_LEASE: &str =
 /// 0=event_id,1=event_type,2=session_id,3=source_metadata。
 const SELECT_PENDING: &str = "SELECT event_id, event_type, session_id, source_metadata \
 FROM inbox.inbox_events \
-WHERE agent_id=$1 AND status='pending' AND available_at <= $2 ORDER BY priority, event_id LIMIT $3";
+WHERE agent_id=$1 AND status='pending' AND available_at <= $2 AND attempts < max_attempts \
+ORDER BY priority DESC, available_at ASC, event_id ASC LIMIT $3";
 
 /// 命中行全量解码（I5：仅对 select_batch 选中的 event_id 解码）。列序：
 /// 0=event_id,1=event_type,2=session_id,3=source_type,4=source_metadata,5=payload,
 /// 6=created_at,7=extra_metadata。
 const SELECT_EVENTS_BY_ID: &str = "SELECT event_id, event_type, session_id, source_type, \
 source_metadata, payload, created_at, extra_metadata FROM inbox.inbox_events \
-WHERE agent_id=$1 AND event_id = ANY($2) ORDER BY priority, event_id";
+WHERE agent_id=$1 AND event_id = ANY($2) ORDER BY priority DESC, available_at ASC, event_id ASC";
 
-/// 全有或全无领取：仅当选中 event_id 全部仍 pending 时整批标记（计数守卫 $6=批大小）。
-/// affected=批大小→成功；affected=0→竞争失败（无部分标记残留）。不写 lease_expires_at（B9）。
+/// 全有或全无领取：仅当选中 event_id 全部仍 pending 且 attempts < max_attempts 时整批标记
+/// （计数守卫 $6=批大小）。领取时 attempts 加一；affected=批大小→成功；affected=0→竞争
+/// 失败（无部分标记残留）。不写 lease_expires_at（B9）。
 const MARK_PROCESSING: &str = "UPDATE inbox.inbox_events \
-SET status='processing', lease_owner=$2, lease_token=$3::uuid, updated_at=$4 \
-WHERE agent_id=$1 AND event_id = ANY($5) AND status='pending' \
+SET status='processing', lease_owner=$2, lease_token=$3::uuid, attempts=attempts+1, updated_at=$4 \
+WHERE agent_id=$1 AND event_id = ANY($5) AND status='pending' AND attempts < max_attempts \
 AND (SELECT count(*) FROM inbox.inbox_events \
-WHERE agent_id=$1 AND event_id = ANY($5) AND status='pending') = $6";
+WHERE agent_id=$1 AND event_id = ANY($5) AND status='pending' \
+AND attempts < max_attempts) = $6";
 
 const COMPLETE_EVENTS: &str = "UPDATE inbox.inbox_events \
 SET status='done', processed_at=$3, updated_at=$3 \
@@ -245,7 +250,7 @@ fn validate_event<E>(event: &Event, params: &InboxParams) -> Result<(), InboxErr
     Ok(())
 }
 
-/// 优先级映射（值越小越优先）：timer 类 0 / trigger 5 / approval 8 / 用户消息|@ 10。
+/// 优先级映射（按 priority DESC 排序）。
 fn priority_of(kind: &EventKind) -> i32 {
     match kind {
         EventKind::ScheduleFire | EventKind::FollowUpFire => 0,
@@ -592,8 +597,8 @@ where
             .map_err(InboxError::Storage)?;
         let mut events = Vec::with_capacity(hit_rows.len());
         for row in &hit_rows {
-            let (_, event) = event_from_row(agent_id, row)?;
-            events.push(event);
+            let (event_id, event) = event_from_row(agent_id, row)?;
+            events.push(ClaimedEvent { event_id, event });
         }
         commit_map(tx.commit().await)?;
 

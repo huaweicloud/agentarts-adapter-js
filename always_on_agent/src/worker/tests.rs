@@ -1,95 +1,26 @@
-use super::invocations::InvokeAgent;
-use super::{InboxTasks, RunResult, Worker};
-use crate::inbox::{Event, EventKind};
+use super::invocations::{Invocation, InvokeAgent};
+use super::{INVALID_CLAIM_BATCH, INVALID_PAYLOAD_TEXT, RunResult, TASK_SESSION_ID, Worker};
+use crate::async_test;
+use crate::inbox::{Event, EventKind, InboxParams, InboxWriter, PgInbox};
+use crate::lakebase::fake::FakeDb;
 use std::future::{Future, ready};
-use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
-
-#[derive(Default)]
-struct InboxState {
-    claimed_for: Mutex<Vec<String>>,
-    completed: Mutex<Vec<String>>,
-    failed: Mutex<Vec<(String, String)>>,
-}
-
-struct FakeInbox {
-    next: Mutex<Option<Event>>,
-    state: Arc<InboxState>,
-}
-
-impl FakeInbox {
-    fn new(next: Option<Event>) -> (Self, Arc<InboxState>) {
-        let state = Arc::new(InboxState::default());
-        (
-            Self {
-                next: Mutex::new(next),
-                state: Arc::clone(&state),
-            },
-            state,
-        )
-    }
-}
-
-impl InboxTasks for FakeInbox {
-    type Error = String;
-
-    fn claim(
-        &self,
-        agent_id: &str,
-    ) -> impl Future<Output = Result<Option<Event>, Self::Error>> + Send {
-        self.state
-            .claimed_for
-            .lock()
-            .unwrap()
-            .push(agent_id.to_owned());
-        let next = self.next.lock().unwrap().take();
-        ready(Ok(next))
-    }
-
-    fn complete(&self, event: &Event) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.state
-            .completed
-            .lock()
-            .unwrap()
-            .push(event.event_id.clone());
-        ready(Ok(()))
-    }
-
-    fn fail(
-        &self,
-        event: &Event,
-        reason: &str,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.state
-            .failed
-            .lock()
-            .unwrap()
-            .push((event.event_id.clone(), reason.to_owned()));
-        ready(Ok(()))
-    }
-}
-
-#[derive(Default)]
-struct AgentState {
-    seen: Mutex<Vec<String>>,
-}
 
 struct FakeAgent {
     failure: Option<String>,
-    state: Arc<AgentState>,
+    seen: Arc<Mutex<Vec<Invocation>>>,
 }
 
 impl FakeAgent {
-    fn new(failure: Option<&str>) -> (Self, Arc<AgentState>) {
-        let state = Arc::new(AgentState::default());
+    fn new(failure: Option<&str>) -> (Self, Arc<Mutex<Vec<Invocation>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
                 failure: failure.map(str::to_owned),
-                state: Arc::clone(&state),
+                seen: Arc::clone(&seen),
             },
-            state,
+            seen,
         )
     }
 }
@@ -97,8 +28,11 @@ impl FakeAgent {
 impl InvokeAgent for FakeAgent {
     type Error = String;
 
-    fn invoke(&self, event: &Event) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.state.seen.lock().unwrap().push(event.event_id.clone());
+    fn invoke(
+        &self,
+        invocation: &Invocation,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.seen.lock().unwrap().push(invocation.clone());
         let result = match &self.failure {
             Some(reason) => Err(reason.clone()),
             None => Ok(()),
@@ -107,124 +41,173 @@ impl InvokeAgent for FakeAgent {
     }
 }
 
-fn event(event_id: &str, kind: EventKind) -> Event {
+fn im_metadata() -> Vec<u8> {
+    br#"{"provider":"im","channel_id":"c-1","bot_id":"b-1","conversation_id":"g-1","sender_id":"u-1"}"#
+        .to_vec()
+}
+
+fn user_event(event_id: &str, session_id: &str, text: &str) -> Event {
     Event {
         agent_id: "agent-1".into(),
         event_id: event_id.into(),
-        kind,
-        source_type: "im".into(),
-        source_metadata: b"{}".to_vec(),
-        created_at: SystemTime::UNIX_EPOCH,
-        payload: br#"{"text":"hello"}"#.to_vec(),
-    }
-}
-
-fn session_event(event_id: &str, session_id: &str) -> Event {
-    event(
-        event_id,
-        EventKind::UserMessage {
+        kind: EventKind::UserMessage {
             session_id: session_id.into(),
         },
-    )
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    match future.as_mut().poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("worker future did not complete on first poll"),
+        source_type: "im".into(),
+        source_metadata: im_metadata(),
+        created_at: SystemTime::UNIX_EPOCH,
+        payload: format!("{{\"text\":\"{text}\"}}").into_bytes(),
     }
 }
 
-#[test]
-fn idle_when_no_event_is_available() {
-    let (inbox, inbox_state) = FakeInbox::new(None);
-    let (agent, agent_state) = FakeAgent::new(None);
-    let worker = Worker::new(inbox, agent);
-
-    let result = block_on(worker.run_once("agent-1"));
-
-    assert_eq!(result.unwrap(), RunResult::Idle);
-    assert_eq!(
-        *inbox_state.claimed_for.lock().unwrap(),
-        vec!["agent-1".to_owned()]
-    );
-    assert!(agent_state.seen.lock().unwrap().is_empty());
-    assert!(inbox_state.completed.lock().unwrap().is_empty());
-    assert!(inbox_state.failed.lock().unwrap().is_empty());
+fn fire_event(event_id: &str, text: &str) -> Event {
+    Event {
+        agent_id: "agent-1".into(),
+        event_id: event_id.into(),
+        kind: EventKind::ScheduleFire,
+        source_type: "timer".into(),
+        source_metadata: b"{}".to_vec(),
+        created_at: SystemTime::UNIX_EPOCH,
+        payload: format!("{{\"text\":\"{text}\"}}").into_bytes(),
+    }
 }
 
-#[test]
-fn successful_invocation_completes_the_event() {
-    let (inbox, inbox_state) = FakeInbox::new(Some(session_event("event-1", "session-1")));
-    let (agent, agent_state) = FakeAgent::new(None);
-    let worker = Worker::new(inbox, agent);
-
-    let result = block_on(worker.run_once("agent-1"));
-
-    assert_eq!(result.unwrap(), RunResult::Done);
-    assert_eq!(
-        *agent_state.seen.lock().unwrap(),
-        vec!["event-1".to_owned()]
-    );
-    assert_eq!(
-        *inbox_state.completed.lock().unwrap(),
-        vec!["event-1".to_owned()]
-    );
-    assert!(inbox_state.failed.lock().unwrap().is_empty());
+fn single_inbox(db: &FakeDb) -> PgInbox<FakeDb> {
+    PgInbox::new(db.clone(), "tenant-a", "worker-1").with_params(InboxParams {
+        claim_batch_limit: 1,
+        merge_limit: 1,
+        ..InboxParams::default()
+    })
 }
 
-#[test]
-fn failed_invocation_marks_the_event_failed() {
-    let (inbox, inbox_state) = FakeInbox::new(Some(session_event("event-2", "session-2")));
-    let (agent, agent_state) = FakeAgent::new(Some("upstream failed"));
-    let worker = Worker::new(inbox, agent);
+async_test!(idle_when_no_event_is_available, {
+    let db = FakeDb::new();
+    let (agent, seen) = FakeAgent::new(None);
+    let worker = Worker::new(db.clone(), single_inbox(&db), agent);
 
-    let result = block_on(worker.run_once("agent-1"));
+    let result = worker.run_once("agent-1").await.unwrap();
 
-    assert_eq!(result.unwrap(), RunResult::Failed);
+    assert_eq!(result, RunResult::Idle);
+    assert!(seen.lock().unwrap().is_empty());
+});
+
+async_test!(successful_invocation_completes_the_event, {
+    let db = FakeDb::new();
+    let inbox = single_inbox(&db);
+    inbox
+        .enqueue(user_event("im-1", "session-1", "hello"))
+        .await
+        .unwrap();
+    let event_id = db.snapshot().inbox[0].event_id;
+    let (agent, seen) = FakeAgent::new(None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Done);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0],
+            Invocation {
+                event_id: event_id.to_string(),
+                session_id: "session-1".into(),
+                prompt: "hello".into(),
+            }
+        );
+    }
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "done");
+    assert_eq!(snapshot.inbox[0].attempts, 1);
+    assert!(snapshot.inbox[0].processed_at.is_some());
+});
+
+async_test!(task_events_use_the_placeholder_session_id, {
+    let db = FakeDb::new();
+    let inbox = single_inbox(&db);
+    inbox.enqueue(fire_event("fire-1", "tick")).await.unwrap();
+    let event_id = db.snapshot().inbox[0].event_id;
+    let (agent, seen) = FakeAgent::new(None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Done);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].event_id, event_id.to_string());
+    assert_eq!(seen[0].session_id, TASK_SESSION_ID);
+    assert_eq!(seen[0].prompt, "tick");
+});
+
+async_test!(failed_invocation_marks_the_event_failed, {
+    let db = FakeDb::new();
+    let inbox = single_inbox(&db);
+    inbox
+        .enqueue(user_event("im-2", "session-1", "hello"))
+        .await
+        .unwrap();
+    let (agent, seen) = FakeAgent::new(Some("upstream failed"));
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Failed);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "failed");
+    assert_eq!(snapshot.inbox[0].attempts, 1);
     assert_eq!(
-        *agent_state.seen.lock().unwrap(),
-        vec!["event-2".to_owned()]
+        snapshot.inbox[0].last_error.as_deref(),
+        Some("upstream failed")
     );
-    assert!(inbox_state.completed.lock().unwrap().is_empty());
+    assert!(snapshot.inbox[0].processed_at.is_some());
+});
+
+async_test!(payload_without_text_is_failed_before_invocation, {
+    let db = FakeDb::new();
+    let inbox = single_inbox(&db);
+    let mut event = user_event("im-3", "session-1", "ignored");
+    event.payload = b"{}".to_vec();
+    inbox.enqueue(event).await.unwrap();
+    let (agent, seen) = FakeAgent::new(None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Failed);
+    assert!(seen.lock().unwrap().is_empty());
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "failed");
     assert_eq!(
-        *inbox_state.failed.lock().unwrap(),
-        vec![("event-2".to_owned(), "upstream failed".to_owned())]
+        snapshot.inbox[0].last_error.as_deref(),
+        Some(INVALID_PAYLOAD_TEXT)
     );
-}
+});
 
-#[test]
-fn missing_session_id_is_failed_before_invocation() {
-    let (inbox, inbox_state) = FakeInbox::new(Some(event("event-3", EventKind::Trigger)));
-    let (agent, agent_state) = FakeAgent::new(None);
-    let worker = Worker::new(inbox, agent);
+async_test!(a_merged_claim_is_rejected_without_invoking, {
+    let db = FakeDb::new();
+    let inbox = PgInbox::new(db.clone(), "tenant-a", "worker-1");
+    inbox
+        .enqueue(user_event("im-4", "session-1", "one"))
+        .await
+        .unwrap();
+    inbox
+        .enqueue(user_event("im-5", "session-1", "two"))
+        .await
+        .unwrap();
+    let (agent, seen) = FakeAgent::new(None);
+    let worker = Worker::new(db.clone(), inbox, agent);
 
-    let result = block_on(worker.run_once("agent-1"));
+    let result = worker.run_once("agent-1").await.unwrap();
 
-    assert_eq!(result.unwrap(), RunResult::Failed);
-    assert!(agent_state.seen.lock().unwrap().is_empty());
-    assert!(inbox_state.completed.lock().unwrap().is_empty());
-    assert_eq!(
-        *inbox_state.failed.lock().unwrap(),
-        vec![("event-3".to_owned(), "missing session_id".to_owned())]
-    );
-}
-
-#[test]
-fn blank_session_id_is_failed_before_invocation() {
-    let (inbox, inbox_state) = FakeInbox::new(Some(session_event("event-4", "   ")));
-    let (agent, agent_state) = FakeAgent::new(None);
-    let worker = Worker::new(inbox, agent);
-
-    let result = block_on(worker.run_once("agent-1"));
-
-    assert_eq!(result.unwrap(), RunResult::Failed);
-    assert!(agent_state.seen.lock().unwrap().is_empty());
-    assert_eq!(
-        *inbox_state.failed.lock().unwrap(),
-        vec![("event-4".to_owned(), "missing session_id".to_owned())]
-    );
-}
+    assert_eq!(result, RunResult::Failed);
+    assert!(seen.lock().unwrap().is_empty());
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox.len(), 2);
+    for row in &snapshot.inbox {
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.last_error.as_deref(), Some(INVALID_CLAIM_BATCH));
+    }
+});
