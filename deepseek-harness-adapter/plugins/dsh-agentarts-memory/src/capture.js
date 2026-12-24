@@ -35,8 +35,28 @@ export function flattenBlocks(blocks) {
 }
 
 /**
+ * Whether a `user/message` event is the human's own dialogue rather than
+ * plugin-injected context.
+ *
+ * DSH attributes every message with a `source.kind`. The human's messages carry
+ * `kind: 'user'` (including `user-rpc`, which is still `kind: 'user'`); recall,
+ * time-context and other producers carry their own kind. Capture uploads only
+ * the human's words, so any non-`user` producer is skipped. Events without a
+ * source (legacy fixtures) are treated as dialogue.
+ *
+ * @param {unknown} event - a session event
+ * @returns {boolean}
+ */
+export function isHumanUserMessage(event) {
+  if (event === null || typeof event !== 'object' || event.type !== 'user/message') return false
+  const kind = event.data?.source?.kind
+  return kind === undefined || kind === 'user'
+}
+
+/**
  * Render the conversational turns of session events, keeping only the newest
- * `maxMessages` of them.
+ * `maxMessages` of them. Plugin-injected context (recall, time, …) is dropped:
+ * only the human's own user messages and the assistant's replies are dialogue.
  *
  * @param {ReadonlyArray<{type: string, data?: any}>} events - session events, oldest first
  * @param {number} maxMessages - cap on returned turns
@@ -49,6 +69,7 @@ export function renderTurns(events, maxMessages) {
   for (const event of events) {
     if (event === null || typeof event !== 'object') continue
     if (event.type === 'user/message') {
+      if (!isHumanUserMessage(event)) continue
       const content = flattenBlocks(event.data?.content)
       if (content !== '') turns.push({ role: 'user', content: content.slice(0, TURN_CHAR_LIMIT) })
       continue
@@ -81,6 +102,9 @@ export function applyCapture(ctx, gateway, config, readiness, log, actorFor = ()
     if (!readiness.ok || !config.capture.enabled) return
     if (session === null || typeof session !== 'object') return
     if (event?.type !== 'user/message' && event?.type !== 'assistant/message') return
+    // Injected context (recall, time, …) is not dialogue: keep it out of the
+    // bounded buffer so it neither uploads nor evicts real turns.
+    if (event.type === 'user/message' && !isHumanUserMessage(event)) return
 
     const events = liveEvents.get(session) ?? []
     events.push(event)

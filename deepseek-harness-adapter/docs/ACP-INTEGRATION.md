@@ -122,7 +122,7 @@ sequenceDiagram
     R->>C: session/prompt(acpSessionId, [{text: prompt}])
     C->>D: NDJSON session/prompt
     D-->>C: session/update（token/tool/usage）
-    Note over D: 记忆：模型主动 huawei_memory_search（tool 模式）<br/>技能：dsh-agentarts-skill 已下载到 $AGENTRUN_DIR/skills<br/>MCP：mcp__...__12306_query_train_tickets
+    Note over D: 记忆：每轮前自动注入长期记忆（auto 模式）<br/>技能：dsh-agentarts-skill 已下载到 $AGENTRUN_DIR/skills<br/>MCP：mcp__...__12306_query_train_tickets
     C->>R: 转发 update → text_delta/tool_call/usage
     R-->>A: 事件流
     A-->>P: Managed Chat SSE（chat.final）
@@ -146,7 +146,7 @@ mcp_config[i] → { name: name ?? id, type: 'http', url: endpoint,
 
 | 插件 | 职责 | 挂载方式 |
 |---|---|---|
-| `@agentarts/dsh-agentarts-memory` | 记忆召回（`huawei_memory_search` 查长期记忆）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
+| `@agentarts/dsh-agentarts-memory` | 记忆召回（auto 模式每轮自动注入长期记忆，仍可调 `huawei_memory_search`）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
 | `@agentarts/dsh-agentarts-skill` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
 | `@agentarts/dsh-agentarts-browser` | 驱动 AgentArts 浏览器沙箱（`agentarts_browser`）并管理资源/profile（`agentarts_browser_admin`） | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；读取 `browser_config` 映射的插件环境，未配置资源名时不激活 |
 | `@agentarts/dsh-agentarts-code-interpreter` | 驱动 `agentarts_code_interpreter` 执行代码、命令及文件操作，按 DSH 会话复用沙箱 | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；读取 `code_interpreter_config` 映射的插件环境，Playground 中停用 |
@@ -161,7 +161,7 @@ mcp_config[i] → { name: name ?? id, type: 'http', url: endpoint,
 | 验证项 | 预期 |
 |---|---|
 | 模型路线 | `set_config_option` 为 `["agentarts-model","<model_name>"]`（不再回退 `deepseek-official`） |
-| 记忆召回 | 模型主动调 `huawei_memory_search`，能答出记忆中的人名/项目代号 |
+| 记忆召回 | 每轮前自动注入长期记忆（auto 模式），能答出记忆中的人名/项目代号 |
 | OBS 技能 | `<AGENTRUN_DIR>/skills/` 下有 `json-processor/`、`markdown-formatter/`，模型能列出 |
 | 浏览器沙箱（可选） | 配了 `browser_config` 时模型可调 `agentarts_browser` 打开网页、截图；未配置时两个浏览器工具都不出现 |
 | 代码解释器（可选） | 配了 `code_interpreter_config` 时模型可执行 Python / TypeScript 和文件操作；未配置时工具不出现 |

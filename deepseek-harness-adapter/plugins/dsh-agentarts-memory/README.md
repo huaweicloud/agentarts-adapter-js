@@ -2,9 +2,11 @@
 
 Adds Huawei Cloud **AgentArts Memory** to DeepSeek Harness: a shared, cross-session
 long-term memory behind a semantic search API. No npm dependencies, no build
-step. Recall has three modes (automatic, model-driven, off) and defaults to
-model-driven (`tool`): no injection, and the agent decides when to search, so
-the blocking round trip only happens when it is actually needed.
+step. Recall has three modes (automatic, model-driven, off). The bundle patch
+row shipped here selects `auto`: before each turn's first step the plugin
+searches cloud memory with the incoming user text and prepends the best hits.
+Set `recall.mode: tool` to inject nothing and let the agent decide when to
+search; a row that omits the mode falls back to `tool`.
 
 ## What it can do
 
@@ -12,7 +14,7 @@ the blocking round trip only happens when it is actually needed.
 | --- | --- | --- |
 | Whole plugin | `enabled` | `false` registers nothing at all — identical to not having the plugin |
 | Tools | `tools.enabled` | `huawei_memory_search` and `huawei_memory_save` (queues a fact as short-term memory; the platform extracts the long-term record) |
-| Recall | `recall.mode` | Default `tool`: inject nothing, but tell the agent the memory exists so it can decide. `auto`: also search before each turn's first step and prepend the best hits. `off`: no recall and no hint |
+| Recall | `recall.mode` | Shipped row: `auto` — search before each turn's first step and prepend the best hits. `tool`: inject nothing, but tell the agent the memory exists so it can decide. `off`: no recall and no hint |
 | Capture | `capture.enabled` | after a session ends, push its dialogue turns so the platform extracts memories |
 
 `recall` and `capture` are best-effort by construction: every failure path returns
@@ -102,13 +104,13 @@ environment variables (environment wins whenever it is set):
     timeoutMs: 5000
     rerank: true                 # fallback; prefer $AGENTARTS_MEMORY_RERANK
     recall:
-      mode: tool                 # auto | tool | off (legacy: enabled: true == auto, false == off)
+      mode: auto                 # auto | tool | off (legacy: enabled: true == auto, false == off)
       timeoutMs: 1000            # search deadline in front of the model
       topK: 5
       minScore: 0.35
       maxInjectTokens: 600
       cacheMs: 60000
-      minQueryChars: 8
+      minQueryChars: 4
     tools:
       enabled: true
     capture:
@@ -160,15 +162,20 @@ other plugin's log.
 
 - **Injection happens on `agent/pre-step`, not in a system-prompt section.** A
   section provider is synchronous; AgentArts search is HTTP. `agent/pre-step` is
-  the waterfall that may replace the messages entering a step.
-- **Injected context is a frozen, identified user message.** The `enter` decision
-  carries a complete message batch, so the message is built and frozen locally.
-  Its `source.kind` is `user` because that is the union this DSH build declares;
-  provenance is stated in the text instead.
-- **Repeats are suppressed per agent.** A multi-step turn would otherwise inject
-  the same memories at every step.
-- **Only dialogue is captured.** Tool calls and tool results are dropped: shell
-  output is exactly what should not be uploaded.
+  the waterfall that may replace the messages entering a step. The listener
+  always calls `next()` exactly once and preserves the downstream decision
+  (reject, rewritten messages, `startsRequestSeries`); it only prepends memory
+  when the step is admitted, so later listeners such as turn-control still run.
+- **Injected context is a frozen, identified user-role message attributed to this
+  plugin.** Its `source` is `{ kind: 'dsh-agentarts-memory', form: 'recall' }`,
+  not `user`, so the session-title fallback and capture skip it and the human's
+  own messages stay the only `kind: 'user'` rows.
+- **Repeats are suppressed per turn.** A multi-step turn would otherwise inject
+  the same memories at every step; the dedupe set resets when the turn changes,
+  so a reused Agent can re-inject after compaction dropped an earlier injection.
+- **Only dialogue is captured.** Tool calls, tool results and plugin-injected
+  context (recall, time, …) are dropped: shell output and injected blocks are
+  exactly what should not be uploaded.
 - **Cloud Sessions are namespaced.** The Session id is
   `<sessionIdPrefix><dsh session id>`, never the bare DSH session id, so this
   plugin and the runtime session store can share one Space.
