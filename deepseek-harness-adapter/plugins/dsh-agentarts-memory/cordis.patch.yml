@@ -48,10 +48,10 @@
           mode: auto                 # auto | tool | off (shipped: auto)
           timeoutMs: 1000            # search deadline in front of the model
           topK: 5
-          minScore: 0                # keep every hit; the resolver default 0.35 filters weak ones
+          minScore: 0.35
           maxInjectTokens: 600
           cacheMs: 60000
-          minQueryChars: 0           # send short prompts too; the resolver default 8 skips them
+          minQueryChars: 4
         tools:
           enabled: true
         capture:

@@ -79,8 +79,8 @@ stays mounted but registers no tools, and the plugin log states why.
   block under `maxInjectTokens`, and that block is prepended as an extra user
   message. Already-injected memory texts are remembered per agent so a
   multi-step turn does not repeat itself. Searches are cached for `cacheMs`. The
-  shipped row sets `minQueryChars` and `minScore` to `0`, so short first prompts
-  and weak hits still reach the model.
+  shipped row selects `auto` and sets `minQueryChars` to `4`; `minScore` keeps
+  the resolver default.
 - `off`: neither injection nor hint; tools stay available if `tools.enabled` is
   true. The legacy boolean still works: `recall.enabled: true` maps to `auto` and
   `false` to `off`; with neither key set the mode is `tool`.

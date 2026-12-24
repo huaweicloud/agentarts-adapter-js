@@ -532,19 +532,15 @@ describe('profile rendering', () => {
     expect(memoryPatch).toContain('id: dsh-agentarts-memory');
     expect(memoryPatch).toContain("name: '@agentarts/dsh-agentarts-memory'");
     expect(memoryPatch).not.toContain('memory-secret');
-    // The shipped row recalls automatically before every turn and keeps every
-    // hit, including short first prompts that the resolver defaults would skip.
+    // The shipped row recalls automatically before every turn; only the
+    // query-length gate is lowered, and the score gate keeps its default.
     const memoryRows = parse(memoryPatch) as Array<{
       insert?: Array<{ id?: string; config?: { recall?: Record<string, unknown> } }>;
     }>;
     const memoryRow = memoryRows
       .flatMap((entry) => entry.insert ?? [])
       .find((row) => row.id === 'dsh-agentarts-memory');
-    expect(memoryRow?.config?.recall).toMatchObject({
-      mode: 'auto',
-      minScore: 0,
-      minQueryChars: 0,
-    });
+    expect(memoryRow?.config?.recall).toMatchObject({ mode: 'auto', minQueryChars: 4 });
     const browserPatch = readFileSync(
       join(rendered.profileDir, 'vendor', 'dsh-agentarts-browser', 'cordis.patch.yml'),
       'utf8',

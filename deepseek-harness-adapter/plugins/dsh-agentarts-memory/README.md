@@ -107,10 +107,10 @@ environment variables (environment wins whenever it is set):
       mode: auto                 # auto | tool | off (legacy: enabled: true == auto, false == off)
       timeoutMs: 1000            # search deadline in front of the model
       topK: 5
-      minScore: 0
+      minScore: 0.35
       maxInjectTokens: 600
       cacheMs: 60000
-      minQueryChars: 0
+      minQueryChars: 4
     tools:
       enabled: true
     capture:
