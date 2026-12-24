@@ -13,10 +13,23 @@
 | 渠道边界 | [连接器](../tests/flows/colink.rs) | 未授权目标或失效产物不发出。相互矛盾的回执不登记。只有可信终态未送达才能重试 |
 | 恢复与工单 | [故障注入](../tests/flows/operations.rs) | 已成功但 Ledger 写失败时按有效租约暂存。待核对只查证，补证后不再次外发。人工证据须匹配当前消息、尝试和目标 |
 | 定时与进程 | [注册样例重放和反馈](../tests/flows/operations.rs)、[双进程](../tests/flows/processes.rs) | 两类定时样例重新加载后回原目标，丢 ACK 不重复执行。目标失效补报可跨重启。双程序能消费积压、共享审批锚点 |
-| 三阶段回归 | [17 个回归用例](../tests/flows/regressions.rs) | 外发前撤销、超时与停机保留回执、回复锚点隔离、租户和来源隔离、错误目标回滚、审批续办保留定时来源、失败反馈不阻塞后续任务 |
+| 三阶段回归 | [组合回归用例](../tests/flows/regressions.rs) | 外发前撤销、超时与停机保留回执、回复锚点隔离、租户和来源隔离、错误目标回滚、审批续办保留定时来源、失败反馈不阻塞后续任务 |
 | 团队实现对接 | [字段转换](../src/async_delivery/team.rs)、[启动检查](../tests/flows/processes.rs) | 使用 #59 的 PgInbox、PgOutbox 和 FakeDb 检查映射。两个进程都拒绝未验证的真实后端。未用真实数据库或 #60 的执行循环跑端到端 |
 
-常规检查包含 141 个单元测试、69 个集成测试和 1 个编译期反例，合计 211 项。默认特性的 Debug、全特性的 Debug 和 Release 均通过。另用 Release 运行两个耗时用例，去重后共 213 项。格式、Clippy、全目标检查和 Release 构建均通过。
+常规检查包含 142 个单元测试、76 个集成测试和 1 个编译期反例，合计 219 项。默认特性的 Debug、全特性的 Debug 和 Release 均通过。格式和全目标、全特性严格 Clippy 检查通过。另以 Release 单独执行真实时钟退避和 ACK 采样，两项均通过，去重后共 221 项。
+
+## PR #62 检视回归
+
+| 原意见 | 测试与预期 |
+| --- | --- |
+| [待核对时线程回退](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042835789) | [重新加载后复验](../tests/flows/regressions.rs)。精确命中有效，待登记过期后同会话可回退，跨会话拒绝，重复核对不重置等待时间 |
+| [心跳续租](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042835984) | [慢渠道](../tests/flows/leases.rs)。一次调用持续 1.4 秒，超过首个 1 秒租约，成功、重试和死信三条路径均核对 Outbox 与 Ledger |
+| [结算失败](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042836169) | [故障注入](../src/mock/worker.rs)。覆盖开始事务、写入输出、完成输入、提交、回滚、未知结果及失租。确定失败后可领取其他事件 |
+| [限流等待上限](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042836330) | [回环 HTTP](../tests/flows/colink.rs)。正常 120 秒退避不缩短，超长等待、整数溢出及远期日期进入可见死信 |
+| [重领后迟到的通知](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042889565) | [通知回放](../tests/flows/regressions.rs)。旧租约无法提交新消息，原样回放幂等，改动内容冲突，新租约可继续写入 |
+| [并发登记精确回链](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042889573) | [读取间隙故障注入](../tests/flows/regressions.rs)。首次精确读取后完成新会话的绑定并清除预留，优先命中新会话 |
+| [定时通知与结果会话](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042889580) | [两类定时触发](../tests/flows/regressions.rs)。拒绝首次通知自报的会话和错误的最终会话，重启重领沿用同一执行会话 |
+| [无线程引用](https://github.com/huaweicloud/agentarts-adapter-js/pull/62#discussion_r5042889585) | [HTTP 回复重投](../tests/flows/regressions.rs)。预留期返回可重试 503，补链后相同事件返回 202，未关联的消息仍返回 409 |
 
 ## 四轮复审问题与本次修复
 
@@ -35,18 +48,18 @@ Handler 从完整请求体读完开始计时，包含认证、反查、提交和
 
 | 路径 | 计时范围 | 样本数 | 失败数 | P50 | P95 | P99 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 首次入队 | Handler | 100 | 0 | 62.63 | 186.86 | 224.09 |
-| 首次入队 | 回环 HTTP | 100 | 0 | 63.27 | 187.41 | 224.58 |
-| 已受理重投 | Handler | 100 | 0 | 1.01 | 1.76 | 6.92 |
-| 已受理重投 | 回环 HTTP | 100 | 0 | 1.30 | 2.08 | 8.07 |
-| 引用回复反查 | Handler | 100 | 0 | 36.66 | 64.64 | 68.03 |
-| 引用回复反查 | 回环 HTTP | 100 | 0 | 37.06 | 65.07 | 68.42 |
+| 首次入队 | Handler | 100 | 0 | 47.12 | 128.56 | 210.35 |
+| 首次入队 | 回环 HTTP | 100 | 0 | 47.62 | 129.04 | 210.97 |
+| 已受理重投 | Handler | 100 | 0 | 1.97 | 3.03 | 8.43 |
+| 已受理重投 | 回环 HTTP | 100 | 0 | 2.32 | 3.53 | 9.65 |
+| 引用回复反查 | Handler | 100 | 0 | 46.72 | 109.80 | 409.49 |
+| 引用回复反查 | 回环 HTTP | 100 | 0 | 47.16 | 110.27 | 410.75 |
 
-本次样本用于本机回归。首次入队的 Handler P95 距 200 毫秒目标仅余 13.14 毫秒，P99 已达 224.09 毫秒。生产验收还需明确正常负载、冷启动与网络开销，在目标环境验证 Gateway、真实数据库、Bucket、Worker 和渠道依赖接入后的 P95、P99 与失败率。
+本次样本用于本机回归。三条路径的 Handler P95 均低于 200 毫秒。首次入队和引用回复反查的 P99 分别为 210.35 和 409.49 毫秒。每组只有 100 次样本，仍需在目标环境复验尾部延迟。生产验收还需明确正常负载、冷启动与网络开销，在目标环境验证 Gateway、真实数据库、Bucket、Worker 和渠道依赖接入后的 P95、P99 与失败率。
 
 ## 故障演练
 
-使用真实时钟运行明确未送达的重试路径。每次重新构造 Dispatcher 并从共享目录恢复，检查退避期内无法提前领取。最终 Release 复验中，四次尝试在累计约 0.06、10.11、40.19 和 100.22 秒完成。第四次失败进入死信，后续轮询不再发送。
+使用真实时钟运行明确未送达的重试路径。每次重新构造 Dispatcher 并从共享目录恢复，检查退避期内无法提前领取。最终 Release 复验中，四次尝试在累计约 0.06、10.09、40.13 和 100.19 秒完成。第四次失败进入死信，后续轮询不再发送。
 
 回链测试在精确记录和线程摘要的不同写入阶段注入故障。并发读写、恢复重放、摘要未完成与多候选场景分别验证。单机文件条件写只能验证替身行为。跨沙箱一致性、真实进程在各个外发窗口被终止、平台查询的终态保证、工单鉴权、归档和指标接入仍需联调。Unix SIGTERM 分支需要在 Linux 运行时验证。
 

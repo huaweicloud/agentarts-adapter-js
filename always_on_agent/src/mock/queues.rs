@@ -58,6 +58,8 @@ struct State {
     #[serde(default)]
     failures: BTreeMap<String, crate::async_delivery::inbox::ExecutionFailure>,
     sources: BTreeMap<String, SourceRecord>,
+    #[serde(default)]
+    timer_sessions: BTreeMap<String, String>,
     calls: BTreeMap<String, admission::PendingCall>,
     active: Option<transaction::Active>,
     claims: u64,
@@ -331,6 +333,7 @@ impl Queues {
 impl NotificationWriter for Queues {
     async fn send(&self, n: Notification) -> Result<(), WriteError> {
         let origin = n.source_key.clone();
+        let lease_id = n.lease_id.clone();
         let m = Message::try_from(n)?;
         if self.instance.agent_id != m.agent_id
             || self.instance.tenant_id != m.delivery_metadata.tenant_id
@@ -343,7 +346,7 @@ impl NotificationWriter for Queues {
                 .rows
                 .iter()
                 .any(|row| row.message.message_id == m.message_id)
-                && !s.is_active(&origin)
+                && !s.is_active(&origin, &lease_id)
             {
                 return Err(WriteError::Invalid);
             }

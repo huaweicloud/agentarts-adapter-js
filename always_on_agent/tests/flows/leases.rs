@@ -286,3 +286,59 @@ impl always_on_agent::delivery::InstanceBound for Handoff {
         self.inner.instance()
     }
 }
+
+struct SlowChannel(Step);
+impl Connector for SlowChannel {
+    type Error = Failure;
+    async fn deliver(&self, m: &Message) -> Result<Receipt, Failure> {
+        // 超过首次授权的期限，至少有一次后台续租后才能完成。
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        match self.0 {
+            Step::Retry => Err(Failure::Retry("unavailable", Duration::ZERO)),
+            Step::Dead => Err(Failure::Permanent("denied")),
+            Step::Delivered => Ok(Receipt {
+                remote_id: "slow".into(),
+                anchor: Some(always_on_agent::correlation::Anchor {
+                    anchor_id: "slow".into(),
+                    scope: m.ordering_key(),
+                    channel: m.delivery_metadata.provider.clone(),
+                }),
+            }),
+            _ => unreachable!(),
+        }
+    }
+}
+impl Channel for SlowChannel {}
+
+#[tokio::test]
+async fn heartbeat_renewals_reach_link_retry_and_dead_after_initial_lease_expires() {
+    use always_on_agent::mock::Status;
+    async fn check(outcome: Step) {
+        let f = Fixture::new();
+        let m = message(example!("outbox-message"));
+        f.queue.seed_output(&m).await.unwrap();
+        let mut d = f.dispatcher(SlowChannel(outcome));
+        d.outbox.lease = Duration::from_secs(1);
+        d.config.renew_every = Duration::from_millis(120);
+        assert_eq!(d.step().await.unwrap(), d.channel.0);
+        let row = f.queue.rows().await.unwrap().remove(0);
+        assert_eq!(row.generation, 1);
+        let state = d.ledger.inspect(&m.message_id).await.unwrap().unwrap();
+        assert_eq!(state.sends, 1);
+        match (d.channel.0, row.status, state.evidence) {
+            (Step::Delivered, Status::Done, Evidence::Sent(_)) => assert!(state.linked),
+            (Step::Retry, Status::Waiting(when), Evidence::Retry { at, .. }) => {
+                assert_eq!(when, at)
+            }
+            (Step::Dead, Status::Dead(code), Evidence::Dead(reason)) => {
+                assert_eq!(code, reason.code())
+            }
+            other => panic!("inconsistent settlement: {other:?}"),
+        }
+    }
+    tokio::join!(
+        check(Step::Delivered),
+        check(Step::Retry),
+        check(Step::Dead)
+    );
+}

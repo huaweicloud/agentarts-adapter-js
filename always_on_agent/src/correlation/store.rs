@@ -3,6 +3,7 @@ use crate::bucket::{Bucket, StoreError, change, load};
 use crate::delivery::{key, valid_id};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::time::SystemTime;
 
 use crate::async_delivery::worker::invocations::ApprovalPolicy;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +33,7 @@ pub trait ReplyLookup: Send + Sync {
     ) -> impl Future<Output = Result<Binding, ResolveError>> + Send;
 }
 pub trait ReplyRegistry: Send + Sync {
-    /// 外发前暂停缺失精确锚点的线程回退。只有同条消息的当前持有者能结束登记。
+    /// 普通消息在外发前预留精确锚点登记窗口，未分线程的会话也需要预留。只有同条消息的当前持有者能结束登记。
     fn track_message(
         &self,
         delivery: &crate::async_delivery::outbox::Delivery,
@@ -142,8 +143,30 @@ impl<B: Bucket> Bindings<B> {
         Ok(())
     }
 }
+// Held 可能持续多轮核对。只在首次登记的租约期限内要求重投，核对本身不延长等待。
+// 超过期限也不能把“可能已发送到另一个会话”解释成“明确未发送”。
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Reservation {
+    Timed {
+        generation: u64,
+        until: SystemTime,
+        session_id: String,
+    },
+    // 旧持久化记录只有代次，不能证明回退安全。按已超时且会话未知处理。
+    Unscoped(u64),
+}
+
+impl Reservation {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Timed { generation, .. } | Self::Unscoped(generation) => *generation,
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
-struct PendingMessages(std::collections::BTreeMap<String, u64>);
+struct PendingMessages(std::collections::BTreeMap<String, Reservation>);
 
 fn pending_slot(scope: &str, channel: &str) -> String {
     key(("pending-messages", scope, channel))
@@ -156,24 +179,29 @@ impl<B: Bucket> ReplyRegistry for Bindings<B> {
         pending: bool,
     ) -> Result<(), ResolveError> {
         let m = &d.message;
-        if m.delivery_metadata.thread_id.is_none()
-            || m.kind == crate::async_delivery::outbox::Kind::Approval
-        {
+        if m.kind == crate::async_delivery::outbox::Kind::Approval {
             return Ok(());
         }
         let slot = pending_slot(&m.ordering_key(), &m.delivery_metadata.provider);
         change(&self.0, &slot, |before: Option<PendingMessages>| {
             let mut entries = before.unwrap_or_default();
-            if d.lease.expires_at <= std::time::SystemTime::now()
+            if d.lease.expires_at <= SystemTime::now()
                 || entries
                     .0
                     .get(&m.message_id)
-                    .is_some_and(|g| *g > d.lease.generation)
+                    .is_some_and(|r| r.generation() > d.lease.generation)
             {
                 return Err(ResolveError::Conflict);
             }
             if pending {
-                entries.0.insert(m.message_id.clone(), d.lease.generation);
+                entries.0.insert(
+                    m.message_id.clone(),
+                    Reservation::Timed {
+                        generation: d.lease.generation,
+                        until: d.lease.expires_at,
+                        session_id: m.session_id.clone(),
+                    },
+                );
             } else {
                 entries.0.remove(&m.message_id);
             }
@@ -259,21 +287,42 @@ impl<B: Bucket> ReplyLookup for Bindings<B> {
                 _ => Err(ResolveError::Missing),
             };
         }
-        if let Some(b) = load::<Binding>(&self.0, &exact(a, false)).await?.1 {
+        let slot = exact(a, false);
+        if let Some(b) = load::<Binding>(&self.0, &slot).await?.1 {
             return Ok(b);
         }
-        if !thread_fallback {
-            return Err(ResolveError::Missing);
-        }
-        if load::<PendingMessages>(&self.0, &pending_slot(&a.scope, &a.channel))
+        let pending = load::<PendingMessages>(&self.0, &pending_slot(&a.scope, &a.channel))
             .await?
             .1
-            .is_some_and(|p| !p.0.is_empty())
+            .unwrap_or_default();
+        let summary = if thread_fallback {
+            load::<Thread>(&self.0, &thread(a)).await?.1
+        } else {
+            None
+        };
+        // bind 先登记精确映射，再解除预留。跨对象读取时若登记恰好完成，精确结果优先。
+        if let Some(b) = load::<Binding>(&self.0, &slot).await?.1 {
+            return Ok(b);
+        }
+        let now = SystemTime::now();
+        if pending
+            .0
+            .values()
+            .any(|r| matches!(r, Reservation::Timed { until, .. } if *until > now))
         {
             return Err(ResolveError::Pending);
         }
-        match load::<Thread>(&self.0, &thread(a)).await?.1 {
-            Some(Thread::Unique(b)) => Ok(b),
+        match summary {
+            Some(Thread::Unique(b)) => {
+                if pending.0.values().all(|r| {
+                    matches!(r, Reservation::Timed { session_id, .. }
+                    if *session_id == b.target.session_id)
+                }) {
+                    Ok(b)
+                } else {
+                    Err(ResolveError::Conflict)
+                }
+            }
             Some(Thread::Ambiguous) => Err(ResolveError::Conflict),
             Some(Thread::Pending { .. }) => Err(ResolveError::Pending),
             None => Err(ResolveError::Missing),

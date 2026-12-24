@@ -35,11 +35,7 @@ impl InvokeAgent for Runtime {
         let [id] = claim.source_keys.as_slice() else {
             return Err(StoreError);
         };
-        let session_id = e
-            .kind
-            .session_id()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("new-{id}"));
+        let session_id = claim.execution_session_id.clone();
         let timed = matches!(e.kind, EventKind::ScheduleFire | EventKind::FollowUpFire);
         let body: serde_json::Value = serde_json::from_slice(&e.payload).map_err(|_| StoreError)?;
         if matches!(
@@ -274,7 +270,7 @@ mod tests {
         let output = WorkerOutput {
             context: OutputContext {
                 agent_id: "agent-a".into(),
-                session_id: "new-execution".into(),
+                session_id: claim.execution_session_id.clone(),
                 message_id: "m".into(),
                 delivery_metadata: serde_json::from_slice(&claim.events[0].source_metadata)
                     .unwrap(),
@@ -289,5 +285,178 @@ mod tests {
         deps.settle(&claim, Some(output)).await.unwrap();
         assert!(q.claim("agent-a").await.unwrap().is_none());
         assert_eq!(q.rows().await.unwrap().len(), 1);
+    }
+
+    // 只注入结算阶段的错误，fail 和下一次 claim 仍然走持久化队列。
+    #[derive(Clone, Copy, Debug)]
+    enum Fault {
+        Begin,
+        Enqueue,
+        Complete,
+        Commit,
+        Rollback,
+        Unknown,
+        Stale,
+    }
+
+    impl crate::lakebase::Transaction for Fault {
+        type Error = SettlementError;
+        async fn commit(self) -> Result<(), Self::Error> {
+            Err(match self {
+                Self::Commit => StoreError.into(),
+                Self::Unknown => SettlementError::CommitUnknown,
+                Self::Stale => SettlementError::Stale,
+                _ => panic!("unexpected commit: {self:?}"),
+            })
+        }
+        async fn rollback(self) -> Result<(), Self::Error> {
+            match self {
+                Self::Rollback => Err(StoreError.into()),
+                Self::Enqueue | Self::Complete => Ok(()),
+                _ => panic!("unexpected rollback: {self:?}"),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct FailingStore<'a>(&'a Queues, Fault);
+    impl InstanceBound for FailingStore<'_> {
+        fn instance(&self) -> &Instance {
+            self.0.instance()
+        }
+    }
+    impl LakeBase for FailingStore<'_> {
+        type Error = SettlementError;
+        type Tx = Fault;
+        async fn begin(&self) -> Result<Fault, SettlementError> {
+            match self.1 {
+                Fault::Begin => Err(StoreError.into()),
+                stage => Ok(stage),
+            }
+        }
+    }
+    impl AtomicSettlement for FailingStore<'_> {}
+    impl OutboxWriter for FailingStore<'_> {
+        type Tx = Fault;
+        async fn enqueue(&self, tx: &mut Fault, _: WorkerOutput) -> Result<(), WriteError> {
+            match tx {
+                Fault::Enqueue => Err(WriteError::Unavailable),
+                Fault::Rollback => Err(WriteError::Conflict),
+                _ => Ok(()),
+            }
+        }
+    }
+    impl InboxConsumer for FailingStore<'_> {
+        type Tx = Fault;
+        type Error = StoreError;
+        async fn claim(&self, id: &str) -> Result<Option<Claim>, StoreError> {
+            self.0.claim(id).await
+        }
+        async fn renew(&self, c: &Claim) -> Result<(), StoreError> {
+            self.0.renew(c).await
+        }
+        async fn complete(&self, tx: &mut Fault, _: &Claim) -> Result<(), StoreError> {
+            if matches!(tx, Fault::Complete) {
+                Err(StoreError)
+            } else {
+                Ok(())
+            }
+        }
+        async fn fail(&self, c: &Claim, reason: ExecutionFailure) -> Result<(), StoreError> {
+            self.0.fail(c, reason).await
+        }
+    }
+
+    #[tokio::test]
+    async fn settlement_releases_only_definite_failures_even_when_rollback_fails() {
+        for fault in [
+            Fault::Begin,
+            Fault::Enqueue,
+            Fault::Complete,
+            Fault::Commit,
+            Fault::Rollback,
+            Fault::Unknown,
+            Fault::Stale,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bucket = FileBucket::open(dir.path()).unwrap();
+            let instance = Instance {
+                tenant_id: "tenant-demo".into(),
+                agent_id: "agent-a".into(),
+            };
+            let q = Queues::new(bucket.clone(), instance.clone());
+            let handler = Handler {
+                instance: instance.clone(),
+                deps: HandlerDependencies {
+                    inbox: q.clone(),
+                    correlation: Bindings(bucket),
+                    wake: WorkerSignal::default(),
+                },
+            };
+            for domain in ["first", "second"] {
+                handler
+                    .handle((
+                        Caller::Timer {
+                            instance: instance.clone(),
+                            registration_domain: domain.into(),
+                        },
+                        serde_json::from_str(include_str!(
+                            "../../docs/examples/followup-fire.json"
+                        ))
+                        .unwrap(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            let store = FailingStore(&q, fault);
+            let deps = WorkerDependencies {
+                database: store,
+                inbox: store,
+                outbox: store,
+                sessions: Runtime,
+                agent: Runtime,
+            };
+            let first = q.claim("agent-a").await.unwrap().unwrap();
+            let output = WorkerOutput {
+                context: OutputContext {
+                    agent_id: first.agent_id.clone(),
+                    session_id: first.execution_session_id.clone(),
+                    message_id: "m".into(),
+                    delivery_metadata: serde_json::from_slice(&first.events[0].source_metadata)
+                        .unwrap(),
+                    trace_id: "t".into(),
+                },
+                content: WorkerContent::Reminder {
+                    text: "test".into(),
+                },
+                priority: Priority::Normal,
+                dependency: Dependency::Unspecified,
+            };
+            let start = SystemTime::now();
+            let err = deps.settle(&first, Some(output)).await.unwrap_err();
+            let reason = q.failure(&first.source_keys[0]).await.unwrap();
+            match fault {
+                Fault::Unknown | Fault::Stale => {
+                    assert!(matches!(
+                        (fault, err),
+                        (Fault::Unknown, SettlementError::CommitUnknown)
+                            | (Fault::Stale, SettlementError::Stale)
+                    ));
+                    assert!(reason.is_none());
+                    assert!(q.claim("agent-a").await.unwrap().is_none());
+                    continue;
+                }
+                Fault::Rollback => {
+                    assert!(matches!(err, SettlementError::Output(WriteError::Conflict)));
+                    assert_eq!(reason, Some(ExecutionFailure::Conflict));
+                }
+                _ => {
+                    assert!(matches!(reason, Some(ExecutionFailure::RetryAt(at))
+                        if at >= start + Duration::from_secs(10) && at <= SystemTime::now() + Duration::from_secs(10)));
+                }
+            }
+            let next = q.claim("agent-a").await.unwrap().unwrap();
+            assert_ne!(first.source_keys, next.source_keys, "{fault:?}");
+        }
     }
 }

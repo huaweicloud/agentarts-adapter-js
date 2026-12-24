@@ -46,6 +46,8 @@ pub enum WorkerContent {
 pub struct Notification {
     /// 由受信运行上下文提供，永远不从模型正文读取。
     pub source_key: String,
+    /// 由宿主从当前 Claim 注入。每次重领更新，不参与已受理通知的业务指纹。
+    pub lease_id: String,
     pub context: OutputContext,
     pub text: String,
 }

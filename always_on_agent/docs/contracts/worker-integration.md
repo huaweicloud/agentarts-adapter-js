@@ -32,9 +32,11 @@ Worker 解析可信身份与目标，将必要字段作为宿主上下文传给 
 
 ## 结算及恢复
 
-[WorkerDependencies](../../src/async_delivery/worker/mod.rs) 要求数据库、收件与发件组件关联同一事务类型。领取的 `Claim.source_keys` 和 `events` 逐项对应，重领不变。参见[本地结算](../../src/mock/worker.rs)与[事务替身](../../src/mock/queues/transaction.rs)。模拟器每次只处理一条事件，合并和真实执行留给 Worker。
+[WorkerDependencies](../../src/async_delivery/worker/mod.rs) 要求数据库、收件与发件组件关联同一事务类型。领取的 `Claim.source_keys` 和 `events` 逐项对应，重领不变。可信执行侧为每次定时到期分配并持久化 `Claim.execution_session_id`，重领仅更换 `lease_id`。定时事件本身不携带执行会话。参见[本地结算](../../src/mock/worker.rs)与[事务替身](../../src/mock/queues/transaction.rs)。模拟器每次只处理一条事件，合并和真实执行留给 Worker。
 
-Worker 使用同一事务实例验证领取租约、幂等写出本轮异步结果、完成本轮所有输入。任一步失败回滚，重领依据持久化终态和输出 ID 判重。Sender 的过程通知可先于事务完成，重放时由自身稳定 ID 防重。审批挂起上下文需要先持久化可恢复的调用，最终回调到达时再恢复，等待用户期间不占 Worker 执行位。
+Worker 使用同一事务实例验证领取租约、幂等写出本轮异步结果、完成本轮所有输入。任一步失败回滚，重领依据持久化终态和输出 ID 判重。Sender 的过程通知可先于事务完成。宿主传递当前 `Claim.lease_id`、对应的 `source_key` 和执行会话，模型不可指定这些字段。旧租约只能幂等重放已经写入的相同通知。审批挂起上下文需要先持久化可恢复的调用，最终回调到达时再恢复，等待用户期间不占 Worker 执行位。
+
+`settle` 在实例校验通过后按事务结果释放执行位。开始事务、写入、完成输入或提交过程出现明确未提交的临时故障时，调用 `InboxConsumer::fail` 记录 10 秒后的 `RetryAt`，其他事件可以先执行。非法输出、业务冲突及不完整事务记录终止原因。未请求提交时，回滚失败单独告警并保留原始错误分类。失租不回写，提交结果未知必须返回 `CommitUnknown` 并核对持久化状态，不能当作普通存储故障重试。若失败标记本身无法写入，仍需依靠队列的失租回收能力。
 
 Sender 及插件由 DSH 集成模块负责。跨进程通知入口需对齐鉴权、上下文绑定、稳定 ID、受理回执及重投规则。当前 Rust `NotificationWriter` 是服务内部接口，本设计未给 API Handler 新增一条公开的 Sender 路由。
 

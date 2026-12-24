@@ -124,6 +124,8 @@ pub trait InboxWriter: crate::delivery::InstanceBound + Send + Sync {
 pub struct Claim {
     pub agent_id: String,
     pub lease_id: String,
+    /// 由可信执行侧分配。定时触发首次领取时持久化，重领复用，不回填入站报文。
+    pub execution_session_id: String,
     pub events: Vec<Event>,
     /// 与 events 顺序一致的稳定来源键，跨重领保持不变。
     pub source_keys: Vec<String>,
@@ -153,6 +155,7 @@ pub trait InboxConsumer: crate::delivery::InstanceBound {
         tx: &mut Self::Tx,
         claim: &Claim,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    /// 仅允许当前有效持有者释放执行位。RetryAt 在到期前不参与领取，其他事件可以先执行。
     fn fail(
         &self,
         claim: &Claim,

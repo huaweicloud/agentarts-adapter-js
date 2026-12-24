@@ -12,6 +12,7 @@ use crate::lakebase::{LakeBase, Transaction};
 use crate::async_delivery::outbox::OutboxWriter;
 use crate::session_log::SessionReader;
 use invocations::InvokeAgent;
+use std::time::{Duration, SystemTime};
 
 /// 收发件接口共用同一事务类型。结算时应传入同一个事务实例。
 pub struct WorkerDependencies<Db, I, O, S, A>
@@ -34,6 +35,7 @@ where
 pub enum SettlementError {
     #[error("incomplete_transaction")]
     Invalid,
+    /// 提交可能已经生效（包括提交响应丢失），此时不得返回 Store。
     #[error("commit_unknown")]
     CommitUnknown,
     #[error("stale_claim")]
@@ -68,6 +70,33 @@ where
         {
             return Err(SettlementError::Invalid);
         }
+        let result = self.commit_claim(claim, output).await;
+        // 所有确定未提交的失败都要释放执行位，包括 begin、写入和 commit 的失败。
+        // 失租后归新持有者处理。提交结果不明时先查持久化状态，禁止另写失败。
+        let failure = match &result {
+            Ok(()) | Err(SettlementError::Stale | SettlementError::CommitUnknown) => return result,
+            Err(SettlementError::Output(WriteError::Conflict)) => ExecutionFailure::Conflict,
+            Err(SettlementError::Output(WriteError::Invalid)) => ExecutionFailure::InvalidOutput,
+            Err(SettlementError::Invalid) => ExecutionFailure::ExecutionRejected,
+            Err(SettlementError::Output(WriteError::Unavailable) | SettlementError::Store(_)) => {
+                ExecutionFailure::RetryAt(SystemTime::now() + Duration::from_secs(10))
+            }
+        };
+        self.inbox.fail(claim, failure).await.map_err(Into::into)?;
+        result
+    }
+
+    async fn commit_claim(
+        &self,
+        claim: &Claim,
+        output: Option<WorkerOutput>,
+    ) -> Result<(), SettlementError> {
+        if output
+            .as_ref()
+            .is_some_and(|o| o.context.session_id != claim.execution_session_id)
+        {
+            return Err(WriteError::Invalid.into());
+        }
         let mut tx = self.database.begin().await?;
         let result = async {
             if let Some(message) = output {
@@ -79,24 +108,15 @@ where
                 .map_err(Into::into)
         }
         .await;
-        let result = match result {
+        match result {
             Ok(()) => tx.commit().await,
             Err(e) => {
-                tx.rollback().await?;
+                // 没有请求过 commit。回滚异常单独告警，不掩盖原始错误或跳过 fail。
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::error!(error=%rollback, cause=%e, "settlement rollback failed");
+                }
                 Err(e)
             }
-        };
-        // 提交结果未知时禁止另写失败，须按持久化完成状态恢复。业务冲突不占用执行位。
-        let terminal = match &result {
-            Err(SettlementError::Output(WriteError::Conflict)) => Some(ExecutionFailure::Conflict),
-            Err(SettlementError::Output(WriteError::Invalid)) => {
-                Some(ExecutionFailure::InvalidOutput)
-            }
-            _ => None,
-        };
-        if let Some(failure) = terminal {
-            self.inbox.fail(claim, failure).await.map_err(Into::into)?;
         }
-        result
     }
 }

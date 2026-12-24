@@ -70,10 +70,10 @@ impl Transaction for MockTx {
     }
 }
 impl State {
-    pub(super) fn is_active(&self, source: &str) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.key == source && a.until > SystemTime::now())
+    pub(super) fn is_active(&self, source: &str, lease_id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| {
+            a.key == source && a.lease_id == lease_id && a.until > SystemTime::now()
+        })
     }
     /// 重新读取持久化来源。不能信任调用方拼装的 Claim.events 或模型给出的目标。
     pub(super) fn push_for(&mut self, source: &str, m: &Message) -> Result<(), WriteError> {
@@ -89,7 +89,11 @@ impl State {
         if event.agent_id != m.agent_id
             || route.ordering_key(&event.agent_id) != m.ordering_key()
             || route.sender_id != m.delivery_metadata.sender_id
-            || event.kind.session_id().is_some_and(|id| id != m.session_id)
+            || event
+                .kind
+                .session_id()
+                .or_else(|| self.timer_sessions.get(source).map(String::as_str))
+                != Some(m.session_id.as_str())
         {
             return Err(WriteError::Invalid);
         }
@@ -138,6 +142,10 @@ impl State {
         if a.lease_id != c.lease_id
             || a.until <= SystemTime::now()
             || c.source_keys.as_slice() != std::slice::from_ref(&a.key)
+            || self
+                .timer_sessions
+                .get(&a.key)
+                .is_some_and(|s| *s != c.execution_session_id)
         {
             return Err(StoreError);
         }
@@ -175,6 +183,12 @@ impl InboxConsumer for Queues {
             }) else {
                 return Ok((s, None));
             };
+            // 本地宿主在领取事务中分配执行会话，不信任后到的 Sender 或模型输出。
+            let execution_session_id = match item.event.kind.session_id() {
+                Some(id) => id.to_owned(),
+                None => s.timer_sessions.entry(item.source.key.clone())
+                    .or_insert_with(|| format!("new-{}", item.source.key)).clone(),
+            };
             s.claims += 1;
             let lease_id = format!("worker-{}", s.claims);
             s.active = Some(Active {
@@ -185,6 +199,7 @@ impl InboxConsumer for Queues {
             let claim = Claim {
                 agent_id: agent.to_owned(),
                 lease_id,
+                execution_session_id,
                 source_keys: vec![item.source.key.clone()],
                 events: vec![item.event.clone()],
             };

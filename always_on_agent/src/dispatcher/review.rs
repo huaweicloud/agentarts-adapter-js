@@ -2,7 +2,7 @@
 use super::{
     Channel, DispatchError, Dispatcher, Evidence, Ledger, LedgerError, Receipt, RouteCheck, Step,
     Transition,
-    service::{backoff, expected_anchor},
+    service::{InFlight, backoff, expected_anchor},
 };
 use crate::{
     async_delivery::outbox::{Message, OutboxConsumer},
@@ -139,10 +139,11 @@ impl<O: OutboxConsumer, C: ReplyRegistry, L: Ledger, T: Channel, R: RouteCheck>
         self.ledger
             .advance(&mut a, Transition::Reviewed(audit))
             .await?;
+        let mut d = InFlight::new(d);
         match a.progress.evidence.clone() {
-            Evidence::Sent(receipt) => self.link(&d, &mut a, receipt).await,
-            Evidence::Retry { at, reason } => self.retry(&d, at, &reason).await,
-            Evidence::Dead(reason) => self.dead(&d, reason).await,
+            Evidence::Sent(receipt) => self.link(&mut d, &mut a, receipt).await,
+            Evidence::Retry { at, reason } => self.retry(&mut d, at, &reason).await,
+            Evidence::Dead(reason) => self.dead(&mut d, reason).await,
             _ => Err(LedgerError::Invalid.into()),
         }
     }

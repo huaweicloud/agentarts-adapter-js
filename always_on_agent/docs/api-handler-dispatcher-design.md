@@ -186,13 +186,13 @@ sequenceDiagram
 | Handler → [Inbox](../src/async_delivery/inbox.rs) | `InboxWriter::lookup(SourceRecord)`、`enqueue(Admission)` | 先鉴权查受理记录，已受理重投无需再次选线程。原子提交复查来源、调用状态、策略版本与决定 |
 | Handler → [回链](../src/correlation/store.rs) | `ReplyLookup::resolve(anchor, card, thread_fallback)` | 区分精确命中、登记中、未命中、冲突和存储故障。审批不按线程回退 |
 | Handler → Worker | `Wake::try_wake(agent_id)` | 提交后提示，失败时由 Worker 补拉 |
-| Worker → [事务库与队列](../src/async_delivery/worker/mod.rs) | `InboxConsumer::claim/renew/complete/fail`、`OutboxWriter::enqueue(tx, WorkerOutput)` | 领取返回稳定来源键。挂起策略、卡片与 Inbox 完成在同一个事务实例提交，提交时复核租约 |
-| Sender → [通知](../src/async_delivery/outbox/writers.rs) | `NotificationWriter::send(Notification)` | 独立写普通文本，与 Worker 共用逻辑消息 ID、指纹及错误分类 |
+| Worker → [事务库与队列](../src/async_delivery/worker/mod.rs) | `InboxConsumer::claim/renew/complete/fail`、`OutboxWriter::enqueue(tx, WorkerOutput)` | 领取返回稳定来源键、当前租约和 `execution_session_id`。同次到期重领复用执行会话。挂起策略、卡片与 Inbox 完成在同一个事务实例提交，提交时复核租约 |
+| Sender → [通知](../src/async_delivery/outbox/writers.rs) | `NotificationWriter::send(Notification)` | 独立写普通文本。新增通知核对 `source_key`、`lease_id`、执行会话及原目标，与 Worker 共用逻辑消息 ID、指纹及错误分类 |
 | Dispatcher → [Outbox](../src/async_delivery/outbox/mod.rs) | `OutboxConsumer::claim_next/claim_held`、`renew(delivery) → Lease`、`authorize_send` | 按目标互斥。重领递增代次，续租返回同一代次与新期限 |
 | 常驻调度 → [RecoveryQueue](../src/async_delivery/outbox/recovery.rs) | `claim_due_held`、`attention`、`claim_feedback`、`pending_feedback`、`confirm_feedback` | 分批核对与失败反馈，续租同步尝试计数，`hold` 保存可用的回执备份 |
 | Dispatcher → [Ledger](../src/dispatcher/ledger.rs) | `begin(delivery) → Attempt<Token>`、`advance(attempt, Transition)`、`inspect(message_id)` | 存储实现自行定义 Token，校验代次和版本。已发证据只允许补全，工单审计与结论一起更新 |
 | Dispatcher → [权限与渠道](../src/dispatcher/service.rs) | `RouteCheck::check/check_artifact`、`Connector::deliver`、`Channel::reconcile` | 权限暂不可用单独退避。只读核对不得触发投递 |
-| Dispatcher → 回链 | `ReplyRegistry::track_message`、`reserve_card`、`bind` | 普通消息发送前保护线程回退，卡片预留锚点，回执落盘后确认映射 |
+| Dispatcher → 回链 | `ReplyRegistry::track_message`、`reserve_card`、`bind` | 普通消息含未分线程的会话均在发送前预留登记窗口，卡片预留锚点，回执落盘后确认映射 |
 | Dispatcher → Outbox | `mark_delivered`、`retry(delivery, retry_at, reason)`、`hold`、`mark_dead` | 所有回写复核当前租约，待核对消息隔离于普通重试 |
 
 [Mock Worker](../src/mock/worker.rs) 展示同一事务的装配方式。[入站与结算测试](../tests/flows/contracts.rs)和[交接测试](../tests/flows/leases.rs)覆盖这些约束的本地验证。

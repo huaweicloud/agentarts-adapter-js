@@ -9,6 +9,27 @@ use reqwest::{Client, StatusCode, Url};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+// 不能把平台规定的等待时间截短后提前重发。超过自动等待预算的限流进入可见死信。
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
+
+fn rate_limit(value: Option<&str>) -> Failure {
+    let raw = value.unwrap_or_default().trim();
+    let wait = if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+        // 超过 u64 范围的十进制秒数也属于超限，不能按缺少头部重试。
+        Duration::from_secs(raw.parse().unwrap_or(u64::MAX))
+    } else {
+        chrono::DateTime::parse_from_rfc2822(raw)
+            .ok()
+            .and_then(|dt| (dt.to_utc() - chrono::Utc::now()).to_std().ok())
+            .unwrap_or_default()
+    };
+    if wait > MAX_RETRY_AFTER {
+        Failure::Permanent("retry_after_exceeds_limit")
+    } else {
+        Failure::Retry("channel_rate_limit", wait)
+    }
+}
+
 pub struct Colink {
     base: Url,
     client: Client,
@@ -213,21 +234,11 @@ impl Connector for Colink {
             })?;
         match res.status() {
             code if code.is_success() => Self::receipt(m, res, false).await,
-            StatusCode::TOO_MANY_REQUESTS => {
-                let wait = res
-                    .headers()
+            StatusCode::TOO_MANY_REQUESTS => Err(rate_limit(
+                res.headers()
                     .get("retry-after")
-                    .and_then(|x| x.to_str().ok())
-                    .and_then(|s| {
-                        s.parse::<u64>().map(Duration::from_secs).ok().or_else(|| {
-                            chrono::DateTime::parse_from_rfc2822(s)
-                                .ok()
-                                .and_then(|dt| (dt.to_utc() - chrono::Utc::now()).to_std().ok())
-                        })
-                    })
-                    .unwrap_or_default();
-                Err(Failure::Retry("channel_rate_limit", wait))
-            }
+                    .and_then(|x| x.to_str().ok()),
+            )),
             StatusCode::GONE => Err(Failure::Target(
                 crate::async_delivery::outbox::TargetLoss::TargetGone,
             )),

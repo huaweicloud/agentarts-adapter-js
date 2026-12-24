@@ -367,3 +367,38 @@ async fn revoked_or_wrong_audience_artifacts_and_withdrawn_cards_never_send() {
     );
     assert_eq!(attention[2].reason, "approval_not_pending");
 }
+
+#[tokio::test]
+async fn excessive_rate_limit_is_visible_without_retrying_before_the_platform_deadline() {
+    use always_on_agent::async_delivery::outbox::RecoveryQueue;
+    for wait in [
+        "315360000",
+        "18446744073709551615",
+        "18446744073709551616",
+        "Thu, 31 Dec 2099 23:59:59 GMT",
+    ] {
+        let f = Fixture::new();
+        let c = client(
+            Router::new().route(
+                "/messages",
+                route_post(move || async move {
+                    (StatusCode::TOO_MANY_REQUESTS, [("retry-after", wait)])
+                }),
+            ),
+            false,
+        )
+        .await;
+        let d = f.dispatcher(c);
+        let m = message(example!("outbox-message"));
+        f.queue.seed_output(&m).await.unwrap();
+        assert_eq!(d.step().await.unwrap(), Step::Dead, "{wait}");
+        assert_eq!(d.step().await.unwrap(), Step::Idle);
+        let rows = f.queue.attention("agent-a", 0, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].reason, "retry_after_exceeds_limit");
+        let progress = d.ledger.inspect(&m.message_id).await.unwrap().unwrap();
+        assert!(
+            matches!(progress.evidence, Evidence::Dead(reason) if reason.code() == rows[0].reason)
+        );
+    }
+}

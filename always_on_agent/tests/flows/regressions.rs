@@ -369,7 +369,7 @@ use always_on_agent::{
 };
 async fn finish_with(
     f: &Fixture,
-    session: &str,
+    session: Option<&str>,
     content: WorkerContent,
     new_chat: Option<&str>,
 ) -> Result<(), always_on_agent::mock::SettlementError> {
@@ -383,7 +383,7 @@ async fn finish_with(
     let out = WorkerOutput {
         context: OutputContext {
             agent_id: e.agent_id.clone(),
-            session_id: session.into(),
+            session_id: session.unwrap_or(&claim.execution_session_id).into(),
             message_id: "worker-output".into(),
             delivery_metadata: route,
             trace_id: e.trace_id.clone(),
@@ -405,7 +405,7 @@ async fn approval_resumption_keeps_timer_provenance() {
     let m = card();
     finish_with(
         &f,
-        "new-fire-session",
+        None,
         WorkerContent::Approval {
             text: "confirm?".into(),
             call_id: "call-6".into(),
@@ -423,7 +423,7 @@ async fn approval_resumption_keeps_timer_provenance() {
     d.routes.channel = "revoked".into();
     assert_eq!(d.step().await.unwrap(), Step::Dead);
     let rows = f.queue.rows().await.unwrap();
-    assert_eq!(rows[1].message.session_id, "new-fire-session");
+    assert_eq!(rows[1].message.session_id, rows[0].message.session_id);
     assert_eq!(rows[1].status, Status::Dead("binding_disabled".into()));
     assert_eq!(
         f.queue.pending_feedback("agent-a", 10).await.unwrap()[0].timer_id,
@@ -442,7 +442,7 @@ async fn mismatched_worker_output_rolls_back() {
             text: "reply".into(),
             artifact_ref: None,
         };
-        assert!(finish_with(&f, session, output, chat).await.is_err());
+        assert!(finish_with(&f, Some(session), output, chat).await.is_err());
         assert!(f.queue.rows().await.unwrap().is_empty());
     }
 }
@@ -593,22 +593,12 @@ async fn ordinary_retry_releases_only_its_own_registration() {
 
 #[tokio::test]
 async fn sender_notification_inherits_timer_and_rejects_target_swap() {
-    use always_on_agent::async_delivery::outbox::{Notification, NotificationWriter};
+    use always_on_agent::async_delivery::outbox::NotificationWriter;
     let f = Fixture::new();
     let input = example!("followup-fire");
     post(&f.start().await, &input, 202).await;
     let c = f.queue.claim("agent-a").await.unwrap().unwrap();
-    let mut n = Notification {
-        source_key: c.source_keys[0].clone(),
-        context: OutputContext {
-            agent_id: "agent-a".into(),
-            session_id: "new-session".into(),
-            message_id: "notice".into(),
-            delivery_metadata: serde_json::from_value(input["source_metadata"].clone()).unwrap(),
-            trace_id: "trace".into(),
-        },
-        text: "working".into(),
-    };
+    let mut n = notice(&c);
     n.context.delivery_metadata.thread_id = None;
     assert!(f.queue.send(n.clone()).await.is_err());
     n.context.delivery_metadata.thread_id = Some("thread-3".into());
@@ -620,4 +610,306 @@ async fn sender_notification_inherits_timer_and_rejects_target_swap() {
         f.queue.pending_feedback("agent-a", 1).await.unwrap()[0].timer_id,
         "followup-41"
     );
+}
+
+#[tokio::test]
+async fn held_thread_wait_is_bounded_and_never_resolves_a_different_session() {
+    use always_on_agent::correlation::ReplyLookup;
+    async fn check(same_session: bool) {
+        let f = Fixture::new();
+        let first = message(example!("outbox-message"));
+        let mut next = message(example!("outbox-reminder"));
+        if same_session {
+            next.session_id = first.session_id.clone();
+        }
+        let sent = f.dispatcher(MockColink(f.bucket()));
+        f.queue.seed_output(&first).await.unwrap();
+        assert_eq!(sent.step().await.unwrap(), Step::Delivered);
+        let exact = sent
+            .channel
+            .reconcile(&first)
+            .await
+            .unwrap()
+            .anchor
+            .unwrap();
+        let missing = Anchor {
+            anchor_id: "unregistered".into(),
+            ..exact.clone()
+        };
+        f.queue.seed_output(&next).await.unwrap();
+        let mut d = f.dispatcher(Partial);
+        d.outbox.lease = Duration::from_secs(1);
+        d.config.renew_every = Duration::from_millis(100);
+        assert_eq!(d.step().await.unwrap(), Step::Held);
+        assert!(matches!(
+            d.correlation.resolve(&missing, false, true).await,
+            Err(ResolveError::Pending)
+        ));
+        tokio::time::sleep(d.outbox.lease).await;
+        // 定期核对没有补齐锚点，不能无限延长期限。已登记的精确命中仍然有效。
+        assert_eq!(
+            d.reconcile_held(&next.message_id).await.unwrap(),
+            Step::Held
+        );
+        let lookup = Bindings(f.bucket());
+        assert_eq!(
+            lookup
+                .resolve(&exact, false, true)
+                .await
+                .unwrap()
+                .target
+                .session_id,
+            first.session_id
+        );
+        let resolved = lookup.resolve(&missing, false, true).await;
+        if same_session {
+            assert_eq!(resolved.unwrap().target.session_id, first.session_id);
+        } else {
+            assert!(matches!(resolved, Err(ResolveError::Conflict)));
+        }
+    }
+    tokio::join!(check(true), check(false));
+}
+
+// 精确读返回旧快照前，另一进程刚好完成绑定并撤销预留。无须靠 sleep 制造竞争。
+#[derive(Clone)]
+struct FinishDuringLookup {
+    store: FileBucket,
+    delivery: Delivery,
+    anchor: Anchor,
+    first: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Bucket for FinishDuringLookup {
+    async fn read(&self, key: &str) -> Result<Option<Object>, StoreError> {
+        let old = self.store.read(key).await?;
+        if self.first.swap(false, Ordering::SeqCst) {
+            assert!(old.is_none());
+            let registry = Bindings(self.store.clone());
+            registry
+                .bind(
+                    self.anchor.clone(),
+                    Binding {
+                        target: always_on_agent::correlation::ReplyTarget {
+                            agent_id: self.delivery.message.agent_id.clone(),
+                            session_id: self.delivery.message.session_id.clone(),
+                            call_id: None,
+                        },
+                        policy: None,
+                    },
+                )
+                .await
+                .unwrap();
+            registry.track_message(&self.delivery, false).await.unwrap();
+        }
+        Ok(old)
+    }
+    async fn compare_exchange(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        panic!("lookup must be read-only")
+    }
+}
+
+#[tokio::test]
+async fn exact_binding_completed_during_lookup_wins_over_ambiguous_thread() {
+    use always_on_agent::{async_delivery::outbox::OutboxConsumer, correlation::ReplyLookup};
+    let f = Fixture::new();
+    let first = message(example!("outbox-message"));
+    let next = message(example!("outbox-reminder"));
+    assert_ne!(first.session_id, next.session_id);
+    let d = f.dispatcher(MockColink(f.bucket()));
+    f.queue.seed_output(&first).await.unwrap();
+    assert_eq!(d.step().await.unwrap(), Step::Delivered);
+    f.queue.seed_output(&next).await.unwrap();
+    let delivery = f.queue.claim_next("agent-a").await.unwrap().unwrap();
+    d.correlation.track_message(&delivery, true).await.unwrap();
+    let anchor = Anchor {
+        scope: next.ordering_key(),
+        channel: "colink".into(),
+        anchor_id: "remote-B".into(),
+    };
+    let lookup = Bindings(FinishDuringLookup {
+        store: f.bucket(),
+        delivery,
+        anchor: anchor.clone(),
+        first: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    });
+    assert_eq!(
+        lookup
+            .resolve(&anchor, false, true)
+            .await
+            .unwrap()
+            .target
+            .session_id,
+        next.session_id
+    );
+}
+
+#[tokio::test]
+async fn unthreaded_reply_waits_for_exact_registration_and_never_guesses_a_session() {
+    let f = Fixture::new();
+    let mut output = example!("outbox-message");
+    output["delivery_metadata"]["thread_id"] = Value::Null;
+    output["payload"] = json!({"text":"hello"});
+    let m = message(output);
+    f.queue.seed_output(&m).await.unwrap();
+    let d = f.dispatcher(MockColink(f.bucket()));
+    // 成功外发后模拟 Ledger 回执落盘故障，直到只读核对完成才有精确回链。
+    let broken = Dispatcher {
+        config: DispatchConfig::new(f.platform.instance.clone()),
+        ledger: LedgerStore {
+            instance: f.platform.instance.clone(),
+            bucket: fault(&f, 2),
+        },
+        channel: d.channel.clone(),
+        routes: d.routes.clone(),
+        outbox: d.outbox.clone(),
+        correlation: d.correlation.clone(),
+    };
+    assert_eq!(broken.step().await.unwrap(), Step::Held);
+    let base = f.start().await;
+    let mut reply = example!("thread-reply");
+    reply["source_metadata"]["thread_id"] = Value::Null;
+    reply["payload"]["reply_to_message_id"] =
+        json!(d.channel.reconcile(&m).await.unwrap().remote_id);
+    let err = post(&base, &reply, 503).await;
+    assert_eq!(err["code"], "anchor_pending");
+    assert_eq!(err["retryable"], true);
+    assert_eq!(
+        d.reconcile_held(&m.message_id).await.unwrap(),
+        Step::Delivered
+    );
+    assert_eq!(post(&base, &reply, 202).await["duplicate"], false);
+    reply["event_id"] = json!("unknown-anchor");
+    reply["payload"]["reply_to_message_id"] = json!("missing");
+    post(&base, &reply, 409).await;
+}
+
+fn notice(
+    claim: &always_on_agent::async_delivery::inbox::Claim,
+) -> always_on_agent::async_delivery::outbox::Notification {
+    let event = &claim.events[0];
+    always_on_agent::async_delivery::outbox::Notification {
+        source_key: claim.source_keys[0].clone(),
+        lease_id: claim.lease_id.clone(),
+        context: OutputContext {
+            agent_id: claim.agent_id.clone(),
+            session_id: claim.execution_session_id.clone(),
+            message_id: "progress".into(),
+            delivery_metadata: serde_json::from_slice(&event.source_metadata).unwrap(),
+            trace_id: event.trace_id.clone(),
+        },
+        text: "working".into(),
+    }
+}
+
+#[tokio::test]
+async fn requeued_event_rejects_late_notices_but_keeps_accepted_replays_idempotent() {
+    use always_on_agent::async_delivery::{
+        inbox::ExecutionFailure,
+        outbox::{NotificationWriter, WriteError},
+    };
+    let f = Fixture::new();
+    post(&f.start().await, &example!("async-mention"), 202).await;
+    let first = f.queue.claim("agent-a").await.unwrap().unwrap();
+    let accepted = notice(&first);
+    f.queue.send(accepted.clone()).await.unwrap();
+    f.queue
+        .fail(&first, ExecutionFailure::RetryAt(SystemTime::now()))
+        .await
+        .unwrap();
+    let mut late = notice(&first);
+    late.context.message_id = "late".into();
+    assert!(matches!(
+        f.queue.send(late.clone()).await,
+        Err(WriteError::Invalid)
+    ));
+    let second = f.queue.claim("agent-a").await.unwrap().unwrap();
+    assert_eq!(first.source_keys, second.source_keys);
+    assert_ne!(first.lease_id, second.lease_id);
+    assert!(matches!(
+        f.queue.send(late.clone()).await,
+        Err(WriteError::Invalid)
+    ));
+    f.queue.send(accepted.clone()).await.unwrap();
+    f.queue.send(notice(&second)).await.unwrap();
+    let mut changed = accepted;
+    changed.text = "changed".into();
+    assert!(matches!(
+        f.queue.send(changed).await,
+        Err(WriteError::Conflict)
+    ));
+    assert_eq!(f.queue.rows().await.unwrap().len(), 1);
+    late.lease_id = second.lease_id;
+    f.queue.send(late).await.unwrap();
+    assert_eq!(f.queue.rows().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn timer_session_is_bound_before_notification_and_survives_reclaim_and_restart() {
+    use always_on_agent::async_delivery::{
+        inbox::ExecutionFailure,
+        outbox::{NotificationWriter, WriteError},
+    };
+    for input in [example!("followup-fire"), example!("schedule-fire")] {
+        let f = Fixture::new();
+        post(&f.start().await, &input, 202).await;
+        let first = f.queue.claim("agent-a").await.unwrap().unwrap();
+        assert!(first.events[0].kind.session_id().is_none());
+        let mut wrong = notice(&first);
+        wrong.context.session_id = "injected-session".into();
+        assert!(matches!(
+            f.queue.send(wrong).await,
+            Err(WriteError::Invalid)
+        ));
+        f.queue.send(notice(&first)).await.unwrap();
+        f.queue
+            .fail(&first, ExecutionFailure::RetryAt(SystemTime::now()))
+            .await
+            .unwrap();
+        let q = Queues::new(f.bucket(), f.platform.instance.clone());
+        let next = q.claim("agent-a").await.unwrap().unwrap();
+        assert_eq!(next.execution_session_id, first.execution_session_id);
+        assert_ne!(next.lease_id, first.lease_id);
+        let mut context = notice(&next).context;
+        context.message_id = "reminder".into();
+        for valid in [false, true] {
+            let mut out = WorkerOutput {
+                context: context.clone(),
+                content: WorkerContent::Reminder {
+                    text: "result".into(),
+                },
+                priority: Priority::Normal,
+                dependency: Dependency::Unspecified,
+            };
+            if !valid {
+                out.context.session_id = "unrelated".into();
+            }
+            let mut tx = q.begin().await.unwrap();
+            OutboxWriter::enqueue(&q, &mut tx, out).await.unwrap();
+            q.complete(&mut tx, &next).await.unwrap();
+            let result = tx.commit().await;
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(always_on_agent::mock::SettlementError::Output(
+                        WriteError::Invalid
+                    ))
+                ));
+                assert_eq!(q.rows().await.unwrap().len(), 1);
+            }
+        }
+        let rows = q.rows().await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|r| r.message.session_id == first.execution_session_id)
+        );
+        assert!(q.events().await.unwrap()[0].kind.session_id().is_none());
+    }
 }

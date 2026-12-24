@@ -73,6 +73,25 @@ pub enum Step {
     Held,
 }
 
+/// 仅在本次投递内共享同一代租约的最新期限。回执和尝试号始终由处理流程独占。
+pub(super) struct InFlight {
+    row: Delivery,
+    deadline: tokio::sync::watch::Sender<SystemTime>,
+}
+
+impl InFlight {
+    pub(super) fn new(row: Delivery) -> Self {
+        let (deadline, _) = tokio::sync::watch::channel(row.lease.expires_at);
+        Self { row, deadline }
+    }
+
+    // 心跳与最终授权的响应可能乱序。只接收通过 id、generation 校验的续租结果。
+    fn current(&mut self) -> &mut Delivery {
+        self.row.lease.expires_at = self.row.lease.expires_at.max(*self.deadline.borrow());
+        &mut self.row
+    }
+}
+
 pub struct DispatchConfig {
     pub instance: Instance,
     pub concurrency: usize,
@@ -268,7 +287,7 @@ where
         metrics::claim(queued_ms);
         // 总预算中断时也保留已收到的回执。取消内部 future 后使用同一租约，
         // 只允许条件写入备份，不续占已经移交的记录。
-        let mut active = d.clone();
+        let mut active = InFlight::new(d.clone());
         let result = tokio::select! {
             biased;
             step=tokio::time::timeout(self.config.attempt_timeout, self.with_heartbeat(&mut active))=>
@@ -276,10 +295,11 @@ where
             _=stop=>Err(DispatchError::Timeout)
         };
         let result =
-            if result.is_err() && active.receipt_backup.is_some() && d.receipt_backup.is_none() {
+            if result.is_err() && active.row.receipt_backup.is_some() && d.receipt_backup.is_none()
+            {
                 tokio::time::timeout(
                     self.config.io_timeout,
-                    self.hold(&active, "receipt_store_failed"),
+                    self.hold(active.current(), "receipt_store_failed"),
                 )
                 .await
                 .unwrap_or(Err(DispatchError::Timeout))
@@ -301,8 +321,9 @@ where
         result
     }
 
-    async fn with_heartbeat(&self, d: &mut Delivery) -> Result<Step, DispatchError> {
-        let mut copy = d.clone();
+    async fn with_heartbeat(&self, d: &mut InFlight) -> Result<Step, DispatchError> {
+        let mut copy = d.row.clone();
+        let deadline = d.deadline.clone();
         let process = self.process(d);
         tokio::pin!(process);
         loop {
@@ -324,7 +345,10 @@ where
                     tokio::select!{
                         biased;
                         result=&mut process=>return result,
-                        renewed=self.refresh(&mut copy)=>renewed?,
+                        renewed=self.refresh(&mut copy)=>{
+                            renewed?;
+                            deadline.send_replace(copy.lease.expires_at);
+                        },
                     }
                 }
             }
@@ -361,31 +385,31 @@ where
 
     pub(super) async fn retry(
         &self,
-        d: &Delivery,
+        d: &mut InFlight,
         at: SystemTime,
         reason: &str,
     ) -> Result<Step, DispatchError> {
-        self.correlation.track_message(d, false).await?;
+        self.correlation.track_message(d.current(), false).await?;
         self.outbox
-            .retry(d, at, reason)
+            .retry(d.current(), at, reason)
             .await
             .map_err(|_| DispatchError::Queue)?;
-        tracing::warn!(message_id=%d.message.message_id,reason,?at,"delivery deferred");
+        tracing::warn!(message_id=%d.row.message.message_id,reason,?at,"delivery deferred");
         Ok(Step::Retry)
     }
 
     pub(super) async fn dead(
         &self,
-        d: &Delivery,
+        d: &mut InFlight,
         reason: impl Into<StopReason>,
     ) -> Result<Step, DispatchError> {
         let reason = reason.into();
-        self.correlation.track_message(d, false).await?;
+        self.correlation.track_message(d.current(), false).await?;
         self.outbox
-            .mark_dead(d, &reason)
+            .mark_dead(d.current(), &reason)
             .await
             .map_err(|_| DispatchError::Queue)?;
-        tracing::error!(message_id=%d.message.message_id,reason=reason.code(),"dead letter");
+        tracing::error!(message_id=%d.row.message.message_id,reason=reason.code(),"dead letter");
         Ok(Step::Dead)
     }
 
@@ -413,10 +437,10 @@ where
 
     async fn check_route(
         &self,
-        d: &Delivery,
+        d: &mut InFlight,
         a: &mut Attempt<L::Token>,
     ) -> Result<Option<Step>, DispatchError> {
-        let m = &d.message;
+        let m = &d.row.message;
         let check = match binding(m) {
             Err(e) => Err(e),
             Ok(b)
@@ -505,21 +529,23 @@ where
         Ok(true)
     }
 
-    async fn process(&self, d: &mut Delivery) -> Result<Step, DispatchError> {
-        if d.message.agent_id != self.config.instance.agent_id
-            || d.message.delivery_metadata.tenant_id != self.config.instance.tenant_id
+    async fn process(&self, d: &mut InFlight) -> Result<Step, DispatchError> {
+        if d.row.message.agent_id != self.config.instance.agent_id
+            || d.row.message.delivery_metadata.tenant_id != self.config.instance.tenant_id
         {
             return Err(DispatchError::Queue);
         }
-        let mut a = match self.ledger.begin(d).await {
+        let mut a = match self.ledger.begin(d.current()).await {
             Ok(a) => a,
-            Err(LedgerError::Missing) => return self.hold(d, "missing_delivery_evidence").await,
+            Err(LedgerError::Missing) => {
+                return self.hold(d.current(), "missing_delivery_evidence").await;
+            }
             Err(LedgerError::Conflict) => return self.dead(d, "message_id_conflict").await,
             Err(e) => return Err(e.into()),
         };
-        d.attempt_count = a.progress.sends;
-        if !self.restore_backup(d, &mut a).await? {
-            return self.hold(d, "receipt_conflict").await;
+        d.row.attempt_count = a.progress.sends;
+        if !self.restore_backup(&d.row, &mut a).await? {
+            return self.hold(d.current(), "receipt_conflict").await;
         }
         let result = match a.progress.evidence.clone() {
             Evidence::Sent(receipt) => return self.repair(d, &mut a, receipt).await,
@@ -527,34 +553,36 @@ where
                 return self.retry(d, at, &reason).await;
             }
             Evidence::Dead(reason) => return self.dead(d, reason).await,
-            Evidence::Sending | Evidence::Unknown => self.query(&d.message).await,
+            Evidence::Sending | Evidence::Unknown => self.query(&d.row.message).await,
             Evidence::Prepared => {
-                if d.reconcile_only {
-                    return self.hold(d, "missing_delivery_evidence").await;
+                if d.row.reconcile_only {
+                    return self.hold(d.current(), "missing_delivery_evidence").await;
                 }
                 if let Some(step) = self.check_route(d, &mut a).await? {
                     return Ok(step);
                 }
-                self.correlation.track_message(d, true).await?;
-                self.refresh(d).await?;
+                self.correlation.track_message(d.current(), true).await?;
+                self.refresh(d.current()).await?;
                 self.ledger
                     .advance(&mut a, Transition::StartSending)
                     .await?;
                 // Bucket 写入期间 Outbox 可能发生交接。失租后保留发送意图，交由新持有者核对。
-                d.attempt_count = a.progress.sends;
+                d.row.attempt_count = a.progress.sends;
                 // 续租同时保存尝试号。Ledger 缺失时，有过外发资格的记录不能当作新消息。
-                let permit =
-                    tokio::time::timeout(self.config.io_timeout, self.outbox.authorize_send(d))
-                        .await
-                        .map_err(|_| DispatchError::Timeout)?
-                        .map_err(|_| DispatchError::Queue)?;
+                let permit = tokio::time::timeout(
+                    self.config.io_timeout,
+                    self.outbox.authorize_send(d.current()),
+                )
+                .await
+                .map_err(|_| DispatchError::Timeout)?
+                .map_err(|_| DispatchError::Queue)?;
                 match permit {
                     SendPermit::Granted(lease)
-                        if lease.id == d.lease.id
-                            && lease.generation == d.lease.generation
+                        if lease.id == d.row.lease.id
+                            && lease.generation == d.row.lease.generation
                             && lease.expires_at > SystemTime::now() =>
                     {
-                        d.lease = lease
+                        d.row.lease = lease
                     }
                     SendPermit::Granted(_) => return Err(DispatchError::Queue),
                     SendPermit::Withdrawn => {
@@ -564,7 +592,7 @@ where
                         return self.dead(d, "approval_not_pending").await;
                     }
                 }
-                if let Ok(b) = binding(&d.message)
+                if let Ok(b) = binding(&d.row.message)
                     && b.policy.is_some_and(|p| p.expires_at <= chrono::Utc::now())
                 {
                     self.ledger
@@ -575,7 +603,7 @@ where
                 inc(&METRICS.channel_requests_total);
                 match tokio::time::timeout(
                     self.config.channel_timeout,
-                    self.channel.deliver(&d.message),
+                    self.channel.deliver(&d.row.message),
                 )
                 .await
                 .unwrap_or(Err(Failure::Unknown))
@@ -583,21 +611,21 @@ where
                     Err(Failure::Unknown | Failure::NotDelivered) => {
                         inc(&METRICS.unknown_total);
                         self.ledger.advance(&mut a, Transition::Unknown).await?;
-                        self.query(&d.message).await
+                        self.query(&d.row.message).await
                     }
                     other => other,
                 }
             }
         };
-        tracing::info!(message_id=%d.message.message_id,trace_id=%d.message.trace_id,attempt=d.attempt_count,"outbound attempt");
+        tracing::info!(message_id=%d.row.message.message_id,trace_id=%d.row.message.trace_id,attempt=d.row.attempt_count,"outbound attempt");
         match result {
             Ok(mut receipt) if valid_id(&receipt.remote_id) => {
                 if receipt.anchor.as_ref()
-                    != Some(&expected_anchor(&d.message, &receipt.remote_id)?)
+                    != Some(&expected_anchor(&d.row.message, &receipt.remote_id)?)
                 {
                     receipt.anchor = None;
                 }
-                d.receipt_backup = Some(receipt.clone());
+                d.row.receipt_backup = Some(receipt.clone());
                 match tokio::time::timeout(
                     self.config.io_timeout,
                     self.ledger
@@ -605,9 +633,9 @@ where
                 )
                 .await
                 {
-                    Ok(Ok(())) => d.receipt_backup = None,
+                    Ok(Ok(())) => d.row.receipt_backup = None,
                     Ok(Err(LedgerError::Store(_))) | Err(_) => {
-                        return self.hold(d, "receipt_store_failed").await;
+                        return self.hold(d.current(), "receipt_store_failed").await;
                     }
                     Ok(Err(e)) => return Err(e.into()),
                 }
@@ -617,10 +645,10 @@ where
                 if a.progress.evidence != Evidence::Unknown {
                     self.ledger.advance(&mut a, Transition::Unknown).await?;
                 }
-                self.hold(d, "unknown").await
+                self.hold(d.current(), "unknown").await
             }
-            Err(Failure::Retry(reason, minimum)) if d.attempt_count < 4 => {
-                let delay = backoff(d.attempt_count, minimum).ok_or(DispatchError::Queue)?;
+            Err(Failure::Retry(reason, minimum)) if d.row.attempt_count < 4 => {
+                let delay = backoff(d.row.attempt_count, minimum).ok_or(DispatchError::Queue)?;
                 let at = SystemTime::now()
                     .checked_add(delay)
                     .ok_or(DispatchError::Queue)?;
@@ -653,20 +681,21 @@ where
 
     async fn repair(
         &self,
-        d: &Delivery,
+        d: &mut InFlight,
         a: &mut Attempt<L::Token>,
         mut receipt: Receipt,
     ) -> Result<Step, DispatchError> {
         // 已有成功证据。只接受同一 remote_id 的完整回链，查询失败或矛盾不得重新投递。
         if receipt.anchor.is_none() {
-            let Ok(found) = self.query(&d.message).await else {
+            let Ok(found) = self.query(&d.row.message).await else {
                 inc(&METRICS.link_failed_total);
-                return self.hold(d, "missing_anchor").await;
+                return self.hold(d.current(), "missing_anchor").await;
             };
             if found.remote_id != receipt.remote_id
-                || found.anchor.as_ref() != Some(&expected_anchor(&d.message, &receipt.remote_id)?)
+                || found.anchor.as_ref()
+                    != Some(&expected_anchor(&d.row.message, &receipt.remote_id)?)
             {
-                return self.hold(d, "receipt_conflict").await;
+                return self.hold(d.current(), "receipt_conflict").await;
             }
             self.ledger
                 .advance(a, Transition::Receipt(found.clone()))
@@ -678,16 +707,16 @@ where
 
     pub(super) async fn link(
         &self,
-        d: &Delivery,
+        d: &mut InFlight,
         a: &mut Attempt<L::Token>,
         receipt: Receipt,
     ) -> Result<Step, DispatchError> {
         if !a.progress.linked {
-            let (Ok(target), Some(anchor)) = (binding(&d.message), receipt.anchor) else {
-                return self.hold(d, "missing_anchor").await;
+            let (Ok(target), Some(anchor)) = (binding(&d.row.message), receipt.anchor) else {
+                return self.hold(d.current(), "missing_anchor").await;
             };
-            if anchor != expected_anchor(&d.message, &receipt.remote_id)? {
-                return self.hold(d, "receipt_conflict").await;
+            if anchor != expected_anchor(&d.row.message, &receipt.remote_id)? {
+                return self.hold(d.current(), "receipt_conflict").await;
             }
             let linked = self.correlation.bind(anchor, target).await;
             if linked.is_err() {
@@ -695,17 +724,19 @@ where
             }
             match linked {
                 Ok(()) => {}
-                Err(ResolveError::Conflict) => return self.hold(d, "anchor_conflict").await,
+                Err(ResolveError::Conflict) => {
+                    return self.hold(d.current(), "anchor_conflict").await;
+                }
                 Err(e) => {
-                    tracing::error!(message_id=%d.message.message_id,"receipt stored, correlation repair required");
+                    tracing::error!(message_id=%d.row.message.message_id,"receipt stored, correlation repair required");
                     return Err(e.into());
                 }
             }
             self.ledger.advance(a, Transition::Linked).await?;
         }
-        self.correlation.track_message(d, false).await?;
+        self.correlation.track_message(d.current(), false).await?;
         self.outbox
-            .mark_delivered(d)
+            .mark_delivered(d.current())
             .await
             .map_err(|_| DispatchError::Queue)?;
         Ok(Step::Delivered)

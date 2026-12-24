@@ -68,6 +68,7 @@ async fn sender_replays_are_idempotent_without_combining_distinct_messages() {
     let claim = f.queue.claim("agent-a").await.unwrap().unwrap();
     let mut n = Notification {
         source_key: claim.source_keys[0].clone(),
+        lease_id: claim.lease_id.clone(),
         context: OutputContext {
             agent_id: final_result.agent_id.clone(),
             session_id: final_result.session_id.clone(),

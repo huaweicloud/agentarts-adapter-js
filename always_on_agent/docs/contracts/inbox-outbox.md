@@ -94,7 +94,7 @@ Mock 结算根据 `Claim.source_keys` 读取原始入站记录，取得触发事
 
 [队列实现差异](../team-integration.md)需要逐项复验。可靠链路的 Inbox、Outbox、Ledger 和结算库实现 `InstanceBound`。在 lookup、领取和结算前核对完整实例，发现错配禁止触碰其他分区的记录。
 
-- `SourceRecord` 保存实例及可信来源域导出的键。Sender 的 `Notification.source_key` 由宿主给出，新增通知需要匹配活跃运行。结算按原始记录核对租户、Agent、渠道、机器人、会话、线程、发起人和适用的执行会话。定时事件允许新执行会话。审批答复从原挂起调用恢复定时来源。
+- `SourceRecord` 保存实例及可信来源域导出的键。Sender 的 `Notification.source_key` 和 `Notification.lease_id` 由可信宿主从当前领取记录注入。新增通知在同一次条件写中核对来源、租约 ID 和有效期。重领后旧租约不能写入新通知。已受理的同来源、同 ID、同业务指纹通知可以幂等重放，租约不进入业务指纹。结算按原始记录核对租户、Agent、渠道、机器人、会话、线程、发起人和适用的执行会话。定时事件在首次领取时按稳定来源键持久化 `Claim.execution_session_id`，同一次到期重领复用。过程通知、审批卡和最终输出都要匹配该执行会话。审批答复从原挂起调用恢复定时来源。
 - `ExecutionFailure::RetryAt` 以绝对时间重新放行。执行拒绝、非法输出和业务冲突持久化为终止失败并释放执行位。事务提交结果未知时不另写失败，重新读取持久化状态。程序只有在具备 `AtomicSettlement` 的实现上才执行可靠结算。
 - 目标内的完整候选交给 [eligible](../../src/dispatcher/ordering.rs) 判定。后方任意 Blocked 阻止新领取，Recover 先于普通 Ready。运维使用 Agent 内唯一递增的 `Attention.cursor`，独立于目标内 seq。
 - 死信通过 `StopReason::Target(TargetLoss)` 确认绑定停用、机器人移除、路由权限撤销或目标消失。其他错误只记录原因。反馈任务与死信一起持久化。`pending_feedback` 只读，`claim_feedback` 按未尝试及到期时间分批预占，并持久化尝试次数及下次可报时间。默认批量 32，退避从核对间隔起倍增至 32 倍，幂等接收并确认后才移除。重启和迟到确认不得重跑任务。
