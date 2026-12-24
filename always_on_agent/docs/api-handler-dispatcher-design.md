@@ -50,12 +50,12 @@ flowchart TB
 | 模块 | 负责 | 协作接口 |
 | --- | --- | --- |
 | Channel Gateway / Agent Gateway | 机器人注册、长连接、解包、分流、用户身份与普通会话分配 | 将可信事件转发给绑定的 Handler，处理 ACK、冲突及重投 |
-| API Handler | 认证与授权、归一化、回链、可靠入队、快速 ACK、唤醒 | `InboxWriter`、`CorrelationReader`、`Wake` |
+| API Handler | 认证与授权、归一化、回链、可靠入队、快速 ACK、唤醒 | `InboxWriter`、`ReplyLookup`、`Wake` |
 | Worker / LakeBase | 单活消费、合并、执行、租约和短事务，连接与公共迁移 | `InboxConsumer`、`InvokeAgent`、`OutboxWriter` |
 | Inbox / Outbox | 表与索引、事件唯一性、领取与状态迁移 | 为 Handler、Worker、Sender 和 Dispatcher 提供原子操作 |
 | DSH / Sender / 定时插件 | 运行上下文、主动通知、定时注册 | 受限通知写入、可信目标继承。Sender 的跨进程协议由其负责方对齐 |
 | Timer | 注册、计划时刻、独立触发记录、补投 | 只经 Handler 入队，按 202 确认受理 |
-| Dispatcher / Connector | 按目标领取、调用平台、重试、死信及回写 | `OutboxConsumer`、`Connector`、`Ledger`、`CorrelationWriter` |
+| Dispatcher / Connector | 按目标领取、调用平台、重试、死信及回写 | `OutboxConsumer`、`Connector`、`Ledger`、`ReplyRegistry` |
 | 回链与投递记录 | 由收发组件维护者负责接口、实现、存储适配和恢复 | 两个进程共享回复映射，Dispatcher 持久化投递进展 |
 
 ## 3. 异步长任务与审批续办
@@ -147,7 +147,7 @@ sequenceDiagram
 
 每个实例只查询自己的 Agent。启动时立即查询，有到期且可执行的消息则继续领取，空闲查询间隔逐步增加至 5 秒并随机错峰。可用并发槽已满时先等待释放。已知下一条重试时间时可以提前安排查询，但不允许早于重试时刻发送。
 
-同一 IM 目的地共享顺序，跨目的地有界并发。只有明确标为紧急且独立的提醒或审批卡可以越过正在退避的普通消息。正在发送、结果未知和依赖未满足均不适用该例外。Dispatcher 不解析正文推断优先级，不聚合多条通知。详见 [选取算法和算例](contracts/inbox-outbox.md)。
+同一 IM 目的地共享顺序，跨目的地有界并发。只有标为紧急且已声明独立或依赖已满足的提醒或审批卡可以越过正在退避的普通消息。正在发送、结果未知和依赖未满足均不适用该例外。Dispatcher 不解析正文推断优先级，不聚合多条通知。详见 [选取算法和算例](contracts/inbox-outbox.md)。
 
 | 故障位置 | 恢复动作 |
 | --- | --- |
@@ -162,18 +162,9 @@ sequenceDiagram
 
 ## 7. Rust 模块与运行方式
 
-当前为 Rust 2024 单包双程序。下表列出实现时要补齐的内容。`Cargo.toml` 和 `Cargo.lock` 位于 `always_on_agent/`，本次设计没有新增运行依赖。
+项目采用 Rust 2024 单包双程序。`Cargo.toml` 和 `Cargo.lock` 位于 `always_on_agent/`。[本地运行说明](local-mock.md)给出两个程序的配置和模拟边界。
 
-| 模块入口 | 建议实施切分 | 需要补齐的接口能力 |
-| --- | --- | --- |
-| [api_handler](../src/api_handler/mod.rs) | `server`、`auth`、`sources`、`normalize`、`response` | 接入 Axum，保留 `ApiHandler::handle` 和 `Wake` 的语义，映射冲突与重试错误 |
-| [inbox](../src/inbox/mod.rs) | 事件模型、来源唯一键、审批唯一键、租约 | 兼容 `Accepted / Duplicate`，错误类型增加内容冲突，持久化授权结果所需关联 |
-| [worker](../src/worker/invocations.rs) | 合并、会话选择、调用与事务结算 | `RunOutcome::Question` 关联授权审批人和有效期，调用上下文保留可信目标 |
-| [outbox](../src/outbox/mod.rs) | 业务消息、领取策略、租约和重试 | 补齐路由、优先级、依赖、续租、未知结果及对账状态 |
-| [dispatcher](../src/dispatcher/mod.rs) | `poller`、`scheduler`、`connectors/colink`、`retry`、`ledger` | `Receipt` 支持精确锚点和回执恢复，Ledger 增加发送前状态和条件更新 |
-| [correlation](../src/correlation/mod.rs) | 反查、精确锚点、线程索引、存储适配 | 复用 `Anchor`、`ReplyTarget`，补充范围、到期、授权与歧义结果 |
-
-两个入口独立加载配置，公共类型由数据所属模块维护，只有确实共享的基础类型才提取。Tokio 负责运行时和通知，Axum 接收入站，Reqwest 调用渠道，Serde 与 serde_json 转换报文，tracing 采集事件，thiserror 定义模块错误。数据库驱动由 LakeBase 模块统一选择。接口变更先补兼容入口和测试，再迁移调用方。
+两个入口独立加载配置，公共类型由数据所属模块维护，只有确实共享的基础类型才提取。Tokio 负责运行时和通知，Axum 接收入站，Reqwest 调用渠道，Serde 与 serde_json 转换报文，tracing 采集事件，thiserror 定义模块错误。数据库驱动由 LakeBase 模块统一选择。变更公共接口时同步更新调用方、契约和测试。
 
 | 配置组 | agent-runtime | dispatcher |
 | --- | --- | --- |
@@ -182,22 +173,29 @@ sequenceDiagram
 | 运行参数 | 监听地址、请求大小、并发、时效、响应预算、补拉周期 | 空闲 1～5 秒、并发上限、请求超时、租约和续租、退避 10/30/60 秒 |
 | 观测 | 环境、日志级别、追踪出口、受理指标 | 同左，增加投递、积压与对账指标 |
 
-默认配置可由环境变量覆盖。身份、存储和可信来源配置缺失时禁止进入就绪状态。超时、并发、租约和补拉周期的具体值需在实际负载下验证。建议提供独立存活和就绪检查，存储暂不可用时摘除就绪，不能让探针产生业务消息。退出时停止新受理或领取，限时完成已开始的短事务和回执保存，剩余工作依靠租约恢复。
+默认配置可由环境变量覆盖。身份、存储和可信来源配置缺失时禁止进入就绪状态。超时、并发、租约和补拉周期的具体值需在实际负载下验证。Handler 提供独立存活和就绪检查，存储暂不可用时摘除就绪，不能让探针产生业务消息。退出时停止新受理或领取，限时完成已开始的短事务和回执保存，剩余工作依靠租约恢复。
 
-### 实现时的接口评审清单
+### 公共接口定版
 
-以下为便于并行开发的签名草案，省略异步、泛型和生命周期。现有方法沿用各模块的关联错误类型和 `Future + Send` 约定。新增操作名可以随实现调整，关键是保留可区分的结果及其原子边界。
+[J 组决策](decisions/decision-records.md)确认可靠链路继续遵循下列接口。已合入实现与此处有差异，详见[适配与复验清单](team-integration.md)。入口和出站启动时共同检查运行模式。当前只有显式配置本地目录的模拟模式可用。
 
-| 组合 | 调用语义 | 契约测试应能区分 |
+下表省略异步、借用和泛型参数，签名以链接的 Rust 模块为准。团队实现使用同一组接口，外部 HTTP 报文仍需按[联调清单](decisions/external-dependencies.md)核实。
+
+| 调用方与提供方 | 方法与类型 | 必须满足的约束 |
 | --- | --- | --- |
-| Handler → Inbox | `enqueue(event) -> Result<EnqueueResult, Error>` | 已提交、重复、同键冲突、状态未知 |
-| Handler → Worker | `wake(agent_id) -> Result<(), Error>` | 通知成功、通道已满、通道断开。通知结果不影响已提交事件 |
-| Handler → Correlation | `lookup(anchor) -> Result<Option<ReplyTarget>, Error>` | 唯一、未命中、歧义、过期、暂不可用。授权资料独立校验 |
-| Dispatcher → Outbox | `claim_next(agent_id) -> Result<Option<Delivery>, Error>`，新增 `renew(delivery)` | 当前无可发消息、已领取、租约失效、存储异常 |
-| Dispatcher → Ledger | 建议 `begin_attempt(key, version)`、`save_receipt(key, version, receipt)`、`mark_unknown(key, version)` | 版本冲突、已有成功回执、核对中、允许新尝试 |
-| Dispatcher → Connector | `deliver(message) -> Result<Receipt, Error>`，按能力提供 `query(message_id)` | 已发、明确未发、永久失败、结果未知 |
-| Dispatcher → Correlation | `register(anchor, target) -> Result<(), Error>` | 首次、相同映射重放、冲突、存储失败 |
-| Dispatcher → Outbox | `mark_delivered(delivery)`、`retry(delivery, retry_at)`、`mark_dead(delivery, reason)`，新增待核对操作 | 所有更新必须验证租约，过期更新不能改变状态 |
+| Handler → [Inbox](../src/async_delivery/inbox.rs) | `InboxWriter::lookup(SourceRecord)`、`enqueue(Admission)` | 先鉴权查受理记录，已受理重投无需再次选线程。原子提交复查来源、调用状态、策略版本与决定 |
+| Handler → [回链](../src/correlation/store.rs) | `ReplyLookup::resolve(anchor, card, thread_fallback)` | 区分精确命中、登记中、未命中、冲突和存储故障。审批不按线程回退 |
+| Handler → Worker | `Wake::try_wake(agent_id)` | 提交后提示，失败时由 Worker 补拉 |
+| Worker → [事务库与队列](../src/async_delivery/worker/mod.rs) | `InboxConsumer::claim/renew/complete/fail`、`OutboxWriter::enqueue(tx, WorkerOutput)` | 领取返回稳定来源键、当前租约和 `execution_session_id`。同次到期重领复用执行会话。挂起策略、卡片与 Inbox 完成在同一个事务实例提交，提交时复核租约 |
+| Sender → [通知](../src/async_delivery/outbox/writers.rs) | `NotificationWriter::send(Notification)` | 独立写普通文本。新增通知核对 `source_key`、`lease_id`、执行会话及原目标，与 Worker 共用逻辑消息 ID、指纹及错误分类 |
+| Dispatcher → [Outbox](../src/async_delivery/outbox/mod.rs) | `OutboxConsumer::claim_next/claim_held`、`renew(delivery) → Lease`、`authorize_send` | 按目标互斥。重领递增代次，续租返回同一代次与新期限 |
+| 常驻调度 → [RecoveryQueue](../src/async_delivery/outbox/recovery.rs) | `claim_due_held`、`attention`、`claim_feedback`、`pending_feedback`、`confirm_feedback` | 分批核对与失败反馈，续租同步尝试计数，`hold` 保存可用的回执备份 |
+| Dispatcher → [Ledger](../src/dispatcher/ledger.rs) | `begin(delivery) → Attempt<Token>`、`advance(attempt, Transition)`、`inspect(message_id)` | 存储实现自行定义 Token，校验代次和版本。已发证据只允许补全，工单审计与结论一起更新 |
+| Dispatcher → [权限与渠道](../src/dispatcher/service.rs) | `RouteCheck::check/check_artifact`、`Connector::deliver`、`Channel::reconcile` | 权限暂不可用单独退避。只读核对不得触发投递 |
+| Dispatcher → 回链 | `ReplyRegistry::track_message`、`renew_message`、`reserve_card`、`bind` | 普通消息含未分线程的会话均在发送前预留登记窗口。刷新租约后用 `renew_message` 确认已持久化且未过期的期限，返回 `None` 时禁止发送。后台心跳只续期同代次、同会话的已有预留。卡片预留锚点，回执落盘后确认映射 |
+| Dispatcher → Outbox | `mark_delivered`、`retry(delivery, retry_at, reason)`、`hold`、`mark_dead` | 所有回写复核当前租约，待核对消息隔离于普通重试 |
+
+[Mock Worker](../src/mock/worker.rs) 展示同一事务的装配方式。[入站与结算测试](../tests/flows/contracts.rs)和[交接测试](../tests/flows/leases.rs)覆盖这些约束的本地验证。
 
 ## 8. 观测、交付和演进
 
@@ -207,7 +205,7 @@ sequenceDiagram
 
 | 顺序 | 主要工作 | 可验证结果 |
 | --- | --- | --- |
-| 1 | 类型兼容、队列原子性和共享样例 | Inbox 能区分重复与冲突，Outbox 可按目标领取，旧调用方仍能构建 |
+| 1 | 公共类型、队列原子性和共享样例 | Inbox 能区分重复与冲突，Outbox 可按目标领取，公共接口可完整装配 |
 | 2a | Handler、可信身份适配、Worker 通知 | 模拟入口能稳定受理，覆盖 T01～T07 的入站场景 |
 | 2b | Dispatcher、Ledger 和回链存储适配 | 覆盖 T12～T19 的调度和崩溃窗口，确认存储选型 |
 | 3 | Colink 文本与一次性定时联调 | 第一批真实链路及 ACK 压测，长报告链接权限验证 |

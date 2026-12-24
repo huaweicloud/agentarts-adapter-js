@@ -1,9 +1,23 @@
 //! 按既定目标执行投递，维护重试、投递记录和回链。
 
-use crate::correlation::{Anchor, CorrelationWriter};
-use crate::outbox::{Message, OutboxConsumer};
+use crate::async_delivery::outbox::Message;
+use crate::correlation::Anchor;
 
-#[derive(Debug, Clone)]
+pub mod colink;
+mod ledger;
+pub mod ordering;
+mod review;
+mod runtime;
+pub use review::{Audit, ReviewSource, Verdict, VerifiedReview};
+mod service;
+pub use ledger::{
+    Attempt, Evidence, Ledger, LedgerError, LedgerStore, Progress, StoreToken, Transition,
+};
+pub use service::{
+    Channel, DispatchConfig, DispatchError, Dispatcher, Failure, RouteCheck, RouteError, Step,
+};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct Receipt {
     pub remote_id: String,
     pub anchor: Option<Anchor>,
@@ -16,28 +30,6 @@ pub trait Connector {
         &self,
         message: &Message,
     ) -> impl Future<Output = Result<Receipt, Self::Error>> + Send;
-}
-
-pub trait Ledger {
-    type Error;
-
-    fn lookup(
-        &self,
-        agent_id: &str,
-        message_id: &str,
-    ) -> impl Future<Output = Result<Option<Receipt>, Self::Error>> + Send;
-    fn record(
-        &self,
-        agent_id: &str,
-        message_id: &str,
-        receipt: Receipt,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-}
-
-pub struct DispatcherDependencies<O: OutboxConsumer, C: CorrelationWriter, L: Ledger> {
-    pub outbox: O,
-    pub correlation: C,
-    pub ledger: L,
 }
 
 #[cfg(test)]
