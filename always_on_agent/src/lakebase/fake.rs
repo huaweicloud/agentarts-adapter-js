@@ -2,7 +2,8 @@
 //!
 //! 实现每个具名 Inbox/Outbox/Ledger 语句的条件语义（条件 UPDATE 的影响行数、
 //! RETURNING 的显式列序、identity 主键自增）。事务采用「begin 克隆快照、commit 整体
-//! 替换、rollback 丢弃」模型；`fail_next_commit` 注入一次提交失败以演练 commit-unknown。
+//! 替换、rollback 丢弃」模型；`fail_next_commit` 注入一次提交失败以演练 commit-unknown，
+//! `lose_next_commit_receipt` 注入一次提交已生效但回执丢失。
 //! 它验证存储契约行为，而非 SQL 文本本身。
 //!
 //! schema 说明（架构师 DDL 基线）：inbox.event_id / outbox.outbox_id 为 BIGINT IDENTITY
@@ -14,9 +15,8 @@
 
 use super::{LakeBase, Row, SqlTransaction, Statement, Transaction, Value};
 use crate::inbox::json::Json;
-use std::cmp::Reverse;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// 极简无依赖 block_on：测试 future 不含真实 I/O，单线程 poll 到完成即可。
@@ -179,7 +179,8 @@ fn merge_json(base: &[u8], patch: &[u8]) -> Vec<u8> {
 #[derive(Clone)]
 pub struct FakeDb {
     state: Arc<Mutex<FakeState>>,
-    fail_next_commit: Arc<AtomicBool>,
+    fail_commits: Arc<AtomicUsize>,
+    lose_next_commit_receipt: Arc<AtomicBool>,
 }
 
 impl Default for FakeDb {
@@ -192,13 +193,24 @@ impl FakeDb {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeState::default())),
-            fail_next_commit: Arc::new(AtomicBool::new(false)),
+            fail_commits: Arc::new(AtomicUsize::new(0)),
+            lose_next_commit_receipt: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// 注入下一次提交失败（演练 commit-unknown）。
     pub fn fail_next_commit(&self) {
-        self.fail_next_commit.store(true, Ordering::SeqCst);
+        self.fail_next_commits(1);
+    }
+
+    /// 注入接下来 `count` 次提交失败。
+    pub fn fail_next_commits(&self, count: usize) {
+        self.fail_commits.store(count, Ordering::SeqCst);
+    }
+
+    /// 注入一次「提交已生效但回执丢失」：状态落库后返回错误。
+    pub fn lose_next_commit_receipt(&self) {
+        self.lose_next_commit_receipt.store(true, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> FakeState {
@@ -247,7 +259,8 @@ impl LakeBase for FakeDb {
         Ok(FakeTx {
             state: snapshot,
             shared: Arc::clone(&self.state),
-            fail_next_commit: Arc::clone(&self.fail_next_commit),
+            fail_commits: Arc::clone(&self.fail_commits),
+            lose_next_commit_receipt: Arc::clone(&self.lose_next_commit_receipt),
         })
     }
 }
@@ -255,17 +268,22 @@ impl LakeBase for FakeDb {
 pub struct FakeTx {
     state: FakeState,
     shared: Arc<Mutex<FakeState>>,
-    fail_next_commit: Arc<AtomicBool>,
+    fail_commits: Arc<AtomicUsize>,
+    lose_next_commit_receipt: Arc<AtomicBool>,
 }
 
 impl Transaction for FakeTx {
     type Error = FakeError;
 
     async fn commit(self) -> Result<(), Self::Error> {
-        if self.fail_next_commit.swap(false, Ordering::SeqCst) {
+        if self.fail_commits.load(Ordering::SeqCst) > 0 {
+            self.fail_commits.fetch_sub(1, Ordering::SeqCst);
             return Err(FakeError("injected commit failure".into()));
         }
         *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = self.state;
+        if self.lose_next_commit_receipt.swap(false, Ordering::SeqCst) {
+            return Err(FakeError("injected lost commit receipt".into()));
+        }
         Ok(())
     }
 
@@ -542,7 +560,7 @@ impl FakeTx {
                             && row.attempts < row.max_attempts
                     })
                     .collect();
-                rows.sort_by_key(|row| (Reverse(row.priority), row.available_at, row.event_id));
+                rows.sort_by_key(|row| (row.priority, row.available_at, row.event_id));
                 rows.truncate(limit.max(0) as usize);
                 // I5 最小候选列：event_id, event_type, session_id, source_metadata。
                 let rows = rows
@@ -566,7 +584,7 @@ impl FakeTx {
                     .iter()
                     .filter(|row| row.agent_id == agent && event_ids.contains(&row.event_id))
                     .collect();
-                rows.sort_by_key(|row| (Reverse(row.priority), row.available_at, row.event_id));
+                rows.sort_by_key(|row| (row.priority, row.available_at, row.event_id));
                 let rows = rows
                     .into_iter()
                     .map(|row| {
@@ -655,7 +673,8 @@ impl FakeTx {
                 let (agent, now, event_id) = (text(p, 0), micros(p, 1), int(p, 2));
                 let mut affected = 0;
                 for row in self.inbox_rows_mut(&agent, &[event_id]) {
-                    if row.status == "failed" {
+                    // 次数耗尽的事件不得回到 pending（否则永远无法再被领取）。
+                    if row.status == "failed" && row.attempts < row.max_attempts {
                         row.status = "pending".into();
                         row.lease_owner = None;
                         row.lease_token = None;
@@ -666,6 +685,42 @@ impl FakeTx {
                     }
                 }
                 Ok((affected, Vec::new()))
+            }
+            "inbox.select_replay_state" => {
+                let (agent, event_id) = (text(p, 0), int(p, 1));
+                // 列序：status, attempts, max_attempts。
+                let rows = self
+                    .state
+                    .inbox
+                    .iter()
+                    .filter(|row| row.agent_id == agent && row.event_id == event_id)
+                    .map(|row| {
+                        Row(vec![
+                            Value::text(&row.status),
+                            Value::Int(i32::try_from(row.attempts).unwrap_or(i32::MAX)),
+                            Value::Int(i32::try_from(row.max_attempts).unwrap_or(i32::MAX)),
+                        ])
+                    })
+                    .collect();
+                Ok((0, rows))
+            }
+            "inbox.select_settlement" => {
+                let (agent, event_ids) = (text(p, 0), id_array(p, 1));
+                // 列序：event_id, status, lease_token。
+                let rows = self
+                    .state
+                    .inbox
+                    .iter()
+                    .filter(|row| row.agent_id == agent && event_ids.contains(&row.event_id))
+                    .map(|row| {
+                        Row(vec![
+                            Value::BigInt(row.event_id),
+                            Value::text(&row.status),
+                            opt_text_value(&row.lease_token),
+                        ])
+                    })
+                    .collect();
+                Ok((0, rows))
             }
             "inbox.list_events" => {
                 let agent = text(p, 0);

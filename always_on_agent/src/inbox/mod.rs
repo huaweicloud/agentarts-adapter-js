@@ -77,11 +77,28 @@ pub struct Claim {
     pub events: Vec<ClaimedEvent>,
 }
 
+/// 结算提交结果未知时，本次领取在库中的归属状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    /// 事件仍为 `processing` 且租约仍归本次领取，可以安全重试结算。
+    Owned,
+    /// 事件已是 `done`，提交已生效，无需再次结算。
+    Completed,
+    /// 事件已不属于本次领取（租约被取代或状态被改写），不得再写。
+    Lost,
+}
+
 pub trait InboxConsumer {
     type Error;
     type Tx: Transaction;
 
+    /// 按合并规则领取一批待处理事件。
     fn claim(
+        &self,
+        agent_id: &str,
+    ) -> impl Future<Output = Result<Option<Claim>, Self::Error>> + Send;
+    /// 领取恰好一条待处理事件，不做合并。
+    fn claim_one(
         &self,
         agent_id: &str,
     ) -> impl Future<Output = Result<Option<Claim>, Self::Error>> + Send;
@@ -97,6 +114,11 @@ pub trait InboxConsumer {
         claim: &Claim,
         reason: &str,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    /// 按事件 ID 与租约令牌核对库中状态，用于结算提交结果未知时决定后续动作。
+    fn settlement(
+        &self,
+        claim: &Claim,
+    ) -> impl Future<Output = Result<Settlement, Self::Error>> + Send;
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ impl Default for InboxParams {
     }
 }
 
-/// 参与批选择的候选（已按 priority DESC, available_at ASC, event_id ASC 有序）。
+/// 参与批选择的候选（已按 priority, available_at, event_id 升序）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchCandidate {
     /// 平台事件实例 ID（identity 主键）。

@@ -1,23 +1,33 @@
 //! 每次领取一条 Inbox 事件，同步调用执行端并回写 Inbox 状态。
 //!
-//! Worker 通过 `InboxConsumer` 的领取、结算接口与 LakeBase 事务对接；不合并、不审批、
-//! 不直接写 Outbox。调用执行端期间不持有数据库事务。
+//! Worker 通过 `InboxConsumer` 的单条领取与结算接口对接 Inbox，成功结算使用 LakeBase
+//! 事务；不合并、不审批、不直接写 Outbox。调用执行端期间不持有数据库事务；结算提交
+//! 结果未知时只重试结算，不会再次调用执行端。
 
 pub mod invocations;
 
 use crate::inbox::json::Json;
-use crate::inbox::{ClaimedEvent, InboxConsumer};
+use crate::inbox::{Claim, ClaimedEvent, EventKind, InboxConsumer, Settlement};
 use crate::lakebase::{LakeBase, Transaction};
 use invocations::{Invocation, InvokeAgent};
 use std::fmt::Display;
 
-/// 任务类事件（trigger/schedule_fire/followup_fire）没有执行会话时的占位 ID。
-///
-/// TODO(session): 真实新会话来源待确定，当前统一使用固定常量。
-pub const TASK_SESSION_ID: &str = "session-todo";
+/// 任务类事件执行会话 ID 的前缀；完整 ID 为 `{TASK_SESSION_PREFIX}-{平台事件 ID}`。
+pub const TASK_SESSION_PREFIX: &str = "task";
 
-const INVALID_CLAIM_BATCH: &str = "worker requires exactly one claimed event";
+/// 结算失败后的最大尝试次数。只重试结算，不重复调用执行端。
+const MAX_SETTLE_ATTEMPTS: u32 = 3;
+
+const MISSING_SESSION_ID: &str = "missing session_id";
 const INVALID_PAYLOAD_TEXT: &str = "payload.text must be a string";
+const INVALID_CALLBACK_TEXT: &str = "payload.callback_event.text must be a string";
+
+/// 任务类事件（trigger / schedule_fire / followup_fire）的执行会话 ID。
+///
+/// 每次到期使用独立会话；由平台事件 ID 派生，重放同一事件时保持不变。
+pub fn task_session_id(event_id: i64) -> String {
+    format!("{TASK_SESSION_PREFIX}-{event_id}")
+}
 
 /// 一次领取处理的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,56 +59,98 @@ where
 {
     /// 领取并处理一条事件。队列为空时不调用执行端并返回 [`RunResult::Idle`]。
     pub async fn run_once(&self, agent_id: &str) -> Result<RunResult, I::Error> {
-        let Some(claim) = self.inbox.claim(agent_id).await? else {
+        let Some(claim) = self.inbox.claim_one(agent_id).await? else {
             return Ok(RunResult::Idle);
         };
-        let [claimed] = claim.events.as_slice() else {
-            self.inbox.fail(&claim, INVALID_CLAIM_BATCH).await?;
-            return Ok(RunResult::Failed);
+        // claim_one 保证恰好一条事件；空领取视为本轮无事可做。
+        debug_assert_eq!(claim.events.len(), 1, "claim_one must return one event");
+        let Some(claimed) = claim.events.first() else {
+            return Ok(RunResult::Idle);
         };
 
-        let Some(prompt) = prompt_text(&claimed.event.payload) else {
-            self.inbox.fail(&claim, INVALID_PAYLOAD_TEXT).await?;
-            return Ok(RunResult::Failed);
-        };
-        let invocation = Invocation {
-            event_id: claimed.event_id.to_string(),
-            session_id: session_id(claimed).to_owned(),
-            prompt,
+        let invocation = match build_invocation(claimed) {
+            Ok(invocation) => invocation,
+            Err(reason) => {
+                self.inbox.fail(&claim, reason).await?;
+                return Ok(RunResult::Failed);
+            }
         };
 
         match self.agent.invoke(&invocation).await {
-            Ok(()) => {
-                let mut tx = self.db.begin().await?;
-                if let Err(error) = self.inbox.complete(&mut tx, &claim).await {
-                    let _ = tx.rollback().await;
-                    return Err(error);
-                }
-                tx.commit().await?;
-                Ok(RunResult::Done)
-            }
+            Ok(()) => self.settle(&claim).await,
             Err(error) => {
                 self.inbox.fail(&claim, &error.to_string()).await?;
                 Ok(RunResult::Failed)
             }
         }
     }
+
+    /// 结算已成功执行的事件。结算失败后按事件 ID 与租约令牌核对库中状态：
+    /// 已落 `done` 则结束，仍归本次领取则只重试结算，租约已失效则返回错误。
+    /// 任何分支都不会再次调用执行端。
+    async fn settle(&self, claim: &Claim) -> Result<RunResult, I::Error> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let error = match self.complete_once(claim).await {
+                Ok(()) => return Ok(RunResult::Done),
+                Err(error) => error,
+            };
+            match self.inbox.settlement(claim).await? {
+                Settlement::Completed => return Ok(RunResult::Done),
+                Settlement::Owned if attempt < MAX_SETTLE_ATTEMPTS => continue,
+                Settlement::Owned | Settlement::Lost => return Err(error),
+            }
+        }
+    }
+
+    /// 在调用者事务中完成事件并提交；失败时回滚事务。
+    async fn complete_once(&self, claim: &Claim) -> Result<(), I::Error> {
+        let mut tx = self.db.begin().await?;
+        if let Err(error) = self.inbox.complete(&mut tx, claim).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
-fn session_id(claimed: &ClaimedEvent) -> &str {
-    claimed
-        .event
-        .kind
-        .session_id()
-        .filter(|session_id| !session_id.trim().is_empty())
-        .unwrap_or(TASK_SESSION_ID)
+fn build_invocation(claimed: &ClaimedEvent) -> Result<Invocation, &'static str> {
+    Ok(Invocation {
+        event_id: claimed.event_id.to_string(),
+        session_id: session_id(claimed)?,
+        prompt: prompt_text(&claimed.event.kind, &claimed.event.payload)?,
+    })
 }
 
-fn prompt_text(payload: &[u8]) -> Option<String> {
-    Json::parse(payload)
-        .ok()?
-        .str_field("text")
-        .map(str::to_owned)
+/// 解析会话 ID：普通消息与审批必须带非空会话；任务类事件派生独立会话。
+fn session_id(claimed: &ClaimedEvent) -> Result<String, &'static str> {
+    match claimed.event.kind.session_id() {
+        Some(session_id) if !session_id.trim().is_empty() => Ok(session_id.to_owned()),
+        Some(_) => Err(MISSING_SESSION_ID),
+        None => Ok(task_session_id(claimed.event_id)),
+    }
+}
+
+/// 按事件类型提取提示词：定时与跟进事件读 `payload.callback_event.text`，
+/// 其余事件读 `payload.text`。
+fn prompt_text(kind: &EventKind, payload: &[u8]) -> Result<String, &'static str> {
+    let task = matches!(kind, EventKind::ScheduleFire | EventKind::FollowUpFire);
+    let reason = if task {
+        INVALID_CALLBACK_TEXT
+    } else {
+        INVALID_PAYLOAD_TEXT
+    };
+    let payload = Json::parse(payload).map_err(|_| reason)?;
+    let text = if task {
+        payload
+            .get("callback_event")
+            .and_then(|callback| callback.str_field("text"))
+    } else {
+        payload.str_field("text")
+    };
+    text.map(str::to_owned).ok_or(reason)
 }
 
 #[cfg(test)]

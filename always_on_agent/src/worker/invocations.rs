@@ -1,8 +1,9 @@
 //! 同步调用执行端 `/invocations` 的接口。
 //!
 //! 调用客户端负责非流式 HTTP 传输。请求字段来自 [`Invocation`]：
-//! `eventId` 取 Inbox 平台事件 ID 的十进制字符串，`sessionId` 取解析后的会话 ID，
-//! `prompt` 取事件 `payload.text`。
+//! `eventId` 取 Inbox 平台事件 ID 的十进制字符串，`sessionId` 取解析后的会话 ID
+//! （任务类事件由平台事件 ID 派生），`prompt` 按事件类型取 `payload.text` 或
+//! `payload.callback_event.text`。
 
 /// 执行端接口路径。
 ///
@@ -14,9 +15,9 @@ pub const INVOCATIONS_PATH: &str = "/invocations";
 pub struct Invocation {
     /// Inbox 平台事件实例 ID（`inbox_events.event_id`）。
     pub event_id: String,
-    /// 本次执行使用的会话 ID；任务类事件暂用固定占位值。
+    /// 本次执行使用的会话 ID；任务类事件按平台事件 ID 派生独立会话。
     pub session_id: String,
-    /// 从事件 `payload.text` 提取的提示词。
+    /// 按事件类型提取的提示词。
     pub prompt: String,
 }
 

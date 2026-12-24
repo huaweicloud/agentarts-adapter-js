@@ -3,17 +3,24 @@
 //! B9/C1：本期不做租约过期回收——`recover_expired` 已删除。Agent 级单活由 claim 的
 //! 「存在 processing 行」检查保证；崩溃恢复本期不做（用户已确认 at-most-once 降级）。
 //! replay 仅允许 failed → pending（保留 attempts 计数，人工运维动作），按平台事件实例
-//! ID（identity event_id）定位。list_events 供运维按 status/session 过滤查看。
+//! ID（identity event_id）定位；领取次数已耗尽（attempts >= max_attempts）时拒绝重放
+//! 并保持 failed，避免事件回到 pending 后永远无法再被领取。list_events 供运维按
+//! status/session 过滤查看。
 
 use super::store::{InboxError, PgInbox};
 use crate::lakebase::{LakeBase, Row, SqlTransaction, Statement, Transaction, Value};
 use std::time::SystemTime;
 
 // 无 tenant_id 列；replay 按 identity event_id 定位（无 seq）。
+// 领取时 attempts 加一且仅领取 attempts < max_attempts 的事件，故重放必须校验剩余次数。
 const REPLAY_EVENT: &str = "UPDATE inbox.inbox_events \
 SET status='pending', lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL, \
 processed_at=NULL, updated_at=$2 \
-WHERE agent_id=$1 AND event_id=$3 AND status='failed'";
+WHERE agent_id=$1 AND event_id=$3 AND status='failed' AND attempts < max_attempts";
+
+/// 重放未命中时区分原因。列序：0=status,1=attempts,2=max_attempts。
+const SELECT_REPLAY_STATE: &str = "SELECT status, attempts, max_attempts \
+FROM inbox.inbox_events WHERE agent_id=$1 AND event_id=$2";
 
 const LIST_EVENTS: &str = "SELECT event_id, extra_metadata->>'source_event_id', event_type, \
 session_id, status, attempts, created_at \
@@ -39,7 +46,8 @@ where
     Db: LakeBase + Sync,
     Db::Tx: SqlTransaction,
 {
-    /// 运维重放：仅 failed 事件可回到 pending；保留 attempts 计数。按 identity event_id 定位。
+    /// 运维重放：仅 failed 且仍有剩余领取次数的事件可回到 pending；保留 attempts 计数。
+    /// 按 identity event_id 定位；次数耗尽返回 `BudgetExhausted`，其余未命中返回 `NotFound`。
     pub async fn replay(&self, agent_id: &str, event_id: i64) -> Result<(), InboxError<Db::Error>> {
         let now = self.clock_now();
         let mut tx = self.db().begin().await.map_err(InboxError::Storage)?;
@@ -56,8 +64,27 @@ where
             .await
             .map_err(InboxError::Storage)?;
         if affected != 1 {
+            let state = tx
+                .query(Statement::new(
+                    "inbox.select_replay_state",
+                    SELECT_REPLAY_STATE,
+                    vec![Value::text(agent_id), Value::BigInt(event_id)],
+                ))
+                .await
+                .map_err(InboxError::Storage)?;
             let _ = tx.rollback().await;
-            return Err(InboxError::NotFound);
+            let exhausted = state.first().is_some_and(|row| {
+                row.text(0) == Some("failed")
+                    && row
+                        .int(1)
+                        .zip(row.int(2))
+                        .is_some_and(|(attempts, max)| attempts >= max)
+            });
+            return Err(if exhausted {
+                InboxError::BudgetExhausted
+            } else {
+                InboxError::NotFound
+            });
         }
         tx.commit().await.map_err(|_| InboxError::CommitUnknown)
     }

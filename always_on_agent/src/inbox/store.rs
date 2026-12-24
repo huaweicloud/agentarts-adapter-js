@@ -11,16 +11,20 @@
 //! - 领取：Agent 级单活由「存在 processing 行」判定（`SELECT_ACTIVE_LEASE`，无过期条件）；
 //!   事件级围栏靠条件 UPDATE 的影响行数。`MARK_PROCESSING` 带全有或全无守卫——仅当选中
 //!   的 event_id 全部仍 pending 时才整批标记，affected=0 表示竞争失败返回 None（无部分
-//!   标记残留）。lease_token 为 UUID 围栏令牌；lease_owner 为 worker_id。
+//!   标记残留）。lease_token 为 UUID 围栏令牌；lease_owner 为 worker_id。`claim` 按合并
+//!   规则成批领取，`claim_one` 只领取恰好一条。
 //! - 结算：complete/fail 单条条件 UPDATE（status='processing' AND lease_token 匹配，
-//!   **无 lease_expires_at 过期条件**）；affected!=批大小返回 LeaseFenced。
+//!   **无 lease_expires_at 过期条件**）；affected!=批大小返回 LeaseFenced。提交结果未知
+//!   时由 `settlement` 按事件 ID 与租约令牌核对库中状态。
 //!
 //! 实现说明：
 //!   * event_id 为平台事件实例 ID（`BIGINT GENERATED ALWAYS AS IDENTITY` 主键）；冻结的
 //!     Event.event_id 仍承载来源 ID，存于 extra_metadata.source_event_id 且可恢复。
 //!     ClaimedEvent 同时暴露平台 event_id 与 Event。
-//!   * 无 seq 列/序列：排序与领取均以 identity event_id 为准（同 Agent 内单调）。
-//!   * priority：按 `priority DESC, available_at ASC, event_id ASC` 领取。
+//!   * 无 seq 列/序列：同优先级内以 identity event_id 为准（同 Agent 内单调）。
+//!   * priority：值越小越优先——timer 类 0 / trigger 5 / approval 8 / 用户消息|@ 10；
+//!     领取按 `priority ASC, available_at ASC, event_id ASC`。
+//!   * attempts：领取时加一；仅领取 `attempts < max_attempts` 的事件。
 //!   * content_hash 存于 extra_metadata.content_hash（无专列）。
 //!   * B9/C1：本期不做租约过期/续租/回收。lease_expires_at 列保留但不写（inbox 无相关
 //!     CHECK）；renew 仅校验归属不再写库；进程内 claims 映射无 TTL 淘汰。
@@ -36,7 +40,9 @@ use super::content::{
 };
 use super::json::Json;
 use super::lease::{BatchCandidate, InboxParams, next_lease_id, select_batch};
-use super::{Claim, ClaimedEvent, EnqueueResult, Event, EventKind, InboxConsumer, InboxWriter};
+use super::{
+    Claim, ClaimedEvent, EnqueueResult, Event, EventKind, InboxConsumer, InboxWriter, Settlement,
+};
 use crate::lakebase::time::micros_since_epoch;
 use crate::lakebase::{
     Clock, LakeBase, Row, SqlTransaction, Statement, SystemClock, Transaction, Value,
@@ -59,6 +65,8 @@ pub enum InboxError<E> {
     LeaseFenced,
     CommitUnknown,
     NotFound,
+    /// 领取次数已耗尽，运维重放被拒绝（事件保持 failed）。
+    BudgetExhausted,
 }
 
 impl<E> From<E> for InboxError<E> {
@@ -78,6 +86,7 @@ impl<E: fmt::Display> fmt::Display for InboxError<E> {
             Self::LeaseFenced => f.write_str("lease superseded or not owned"),
             Self::CommitUnknown => f.write_str("commit outcome unknown"),
             Self::NotFound => f.write_str("event not found"),
+            Self::BudgetExhausted => f.write_str("retry budget exhausted"),
         }
     }
 }
@@ -182,14 +191,18 @@ const SELECT_ACTIVE_LEASE: &str =
 const SELECT_PENDING: &str = "SELECT event_id, event_type, session_id, source_metadata \
 FROM inbox.inbox_events \
 WHERE agent_id=$1 AND status='pending' AND available_at <= $2 AND attempts < max_attempts \
-ORDER BY priority DESC, available_at ASC, event_id ASC LIMIT $3";
+ORDER BY priority, available_at, event_id LIMIT $3";
 
 /// 命中行全量解码（I5：仅对 select_batch 选中的 event_id 解码）。列序：
 /// 0=event_id,1=event_type,2=session_id,3=source_type,4=source_metadata,5=payload,
 /// 6=created_at,7=extra_metadata。
 const SELECT_EVENTS_BY_ID: &str = "SELECT event_id, event_type, session_id, source_type, \
 source_metadata, payload, created_at, extra_metadata FROM inbox.inbox_events \
-WHERE agent_id=$1 AND event_id = ANY($2) ORDER BY priority DESC, available_at ASC, event_id ASC";
+WHERE agent_id=$1 AND event_id = ANY($2) ORDER BY priority, available_at, event_id";
+
+/// 结算提交结果未知时的归属核对。列序：0=event_id,1=status,2=lease_token（转 text）。
+const SELECT_SETTLEMENT: &str = "SELECT event_id, status, lease_token::text \
+FROM inbox.inbox_events WHERE agent_id=$1 AND event_id = ANY($2)";
 
 /// 全有或全无领取：仅当选中 event_id 全部仍 pending 且 attempts < max_attempts 时整批标记
 /// （计数守卫 $6=批大小）。领取时 attempts 加一；affected=批大小→成功；affected=0→竞争
@@ -250,7 +263,7 @@ fn validate_event<E>(event: &Event, params: &InboxParams) -> Result<(), InboxErr
     Ok(())
 }
 
-/// 优先级映射（按 priority DESC 排序）。
+/// 优先级映射（值越小越优先）：timer 类 0 / trigger 5 / approval 8 / 用户消息|@ 10。
 fn priority_of(kind: &EventKind) -> i32 {
     match kind {
         EventKind::ScheduleFire | EventKind::FollowUpFire => 0,
@@ -363,6 +376,110 @@ where
             Some(record) if record.agent_id == claim.agent_id => Ok(record.event_ids.clone()),
             _ => Err(InboxError::LeaseFenced),
         }
+    }
+
+    /// 领取至多 `limit` 条候选事件。`limit = 1` 时不做合并，恰好领取队首一条。
+    async fn claim_with_limit(
+        &self,
+        agent_id: &str,
+        limit: usize,
+    ) -> Result<Option<Claim>, InboxError<Db::Error>> {
+        let now = self.clock.now();
+        let counter = self.lease_counter.fetch_add(1, Ordering::Relaxed);
+        let lease_id = next_lease_id(&self.worker_id, micros_since_epoch(now), counter);
+
+        let mut tx = self.db.begin().await.map_err(InboxError::Storage)?;
+        // Agent 级单活：存在任何 processing 行即不领取（无过期条件，B9）。
+        let active = tx
+            .query(Statement::new(
+                "inbox.select_active_lease",
+                SELECT_ACTIVE_LEASE,
+                vec![Value::text(agent_id)],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        if !active.is_empty() {
+            let _ = tx.rollback().await;
+            return Ok(None);
+        }
+
+        // I5：先取最小候选列做批选择，再仅解码命中行。
+        let rows = tx
+            .query(Statement::new(
+                "inbox.select_pending",
+                SELECT_PENDING,
+                vec![
+                    Value::text(agent_id),
+                    Value::timestamp(now),
+                    Value::Int(i32::try_from(limit).unwrap_or(i32::MAX)),
+                ],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        let mut candidates = Vec::with_capacity(rows.len());
+        for row in &rows {
+            candidates.push(candidate_from_row(row)?);
+        }
+        let event_ids = select_batch(&candidates, &self.params);
+        if event_ids.is_empty() {
+            commit_map(tx.commit().await)?;
+            return Ok(None);
+        }
+
+        // 全有或全无领取：计数守卫确保选中事件全部仍 pending 才整批标记。
+        let affected = tx
+            .execute(Statement::new(
+                "inbox.mark_processing",
+                MARK_PROCESSING,
+                vec![
+                    Value::text(agent_id),
+                    Value::text(&self.worker_id),
+                    Value::text(&lease_id),
+                    Value::timestamp(now),
+                    Value::BigIntArray(event_ids.clone()),
+                    Value::Int(event_ids.len() as i32),
+                ],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        if affected != event_ids.len() as u64 {
+            let _ = tx.rollback().await;
+            // 竞争失败：另一 claim 先取走了其中一条。返回 None 让调用方下一轮重读，
+            // 避免把良性竞争当故障上报；计数守卫保证无部分标记残留。
+            return Ok(None);
+        }
+
+        // 仅解码命中行（I5）。
+        let hit_rows = tx
+            .query(Statement::new(
+                "inbox.select_events_by_id",
+                SELECT_EVENTS_BY_ID,
+                vec![Value::text(agent_id), Value::BigIntArray(event_ids.clone())],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        let mut events = Vec::with_capacity(hit_rows.len());
+        for row in &hit_rows {
+            let (event_id, event) = event_from_row(agent_id, row)?;
+            events.push(ClaimedEvent { event_id, event });
+        }
+        commit_map(tx.commit().await)?;
+
+        {
+            let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+            claims.insert(
+                lease_id.clone(),
+                ClaimedLease {
+                    agent_id: agent_id.to_owned(),
+                    event_ids,
+                },
+            );
+        }
+        Ok(Some(Claim {
+            agent_id: agent_id.to_owned(),
+            lease_id,
+            events,
+        }))
     }
 
     async fn enqueue_inner(
@@ -521,102 +638,12 @@ where
     type Tx = Db::Tx;
 
     async fn claim(&self, agent_id: &str) -> Result<Option<Claim>, Self::Error> {
-        let now = self.clock.now();
-        let counter = self.lease_counter.fetch_add(1, Ordering::Relaxed);
-        let lease_id = next_lease_id(&self.worker_id, micros_since_epoch(now), counter);
-
-        let mut tx = self.db.begin().await.map_err(InboxError::Storage)?;
-        // Agent 级单活：存在任何 processing 行即不领取（无过期条件，B9）。
-        let active = tx
-            .query(Statement::new(
-                "inbox.select_active_lease",
-                SELECT_ACTIVE_LEASE,
-                vec![Value::text(agent_id)],
-            ))
+        self.claim_with_limit(agent_id, self.params.claim_batch_limit)
             .await
-            .map_err(InboxError::Storage)?;
-        if !active.is_empty() {
-            let _ = tx.rollback().await;
-            return Ok(None);
-        }
+    }
 
-        // I5：先取最小候选列做批选择，再仅解码命中行。
-        let rows = tx
-            .query(Statement::new(
-                "inbox.select_pending",
-                SELECT_PENDING,
-                vec![
-                    Value::text(agent_id),
-                    Value::timestamp(now),
-                    Value::Int(self.params.claim_batch_limit as i32),
-                ],
-            ))
-            .await
-            .map_err(InboxError::Storage)?;
-        let mut candidates = Vec::with_capacity(rows.len());
-        for row in &rows {
-            candidates.push(candidate_from_row(row)?);
-        }
-        let event_ids = select_batch(&candidates, &self.params);
-        if event_ids.is_empty() {
-            commit_map(tx.commit().await)?;
-            return Ok(None);
-        }
-
-        // 全有或全无领取：计数守卫确保选中事件全部仍 pending 才整批标记。
-        let affected = tx
-            .execute(Statement::new(
-                "inbox.mark_processing",
-                MARK_PROCESSING,
-                vec![
-                    Value::text(agent_id),
-                    Value::text(&self.worker_id),
-                    Value::text(&lease_id),
-                    Value::timestamp(now),
-                    Value::BigIntArray(event_ids.clone()),
-                    Value::Int(event_ids.len() as i32),
-                ],
-            ))
-            .await
-            .map_err(InboxError::Storage)?;
-        if affected != event_ids.len() as u64 {
-            let _ = tx.rollback().await;
-            // 竞争失败：另一 claim 先取走了其中一条。返回 None 让调用方下一轮重读，
-            // 避免把良性竞争当故障上报；计数守卫保证无部分标记残留。
-            return Ok(None);
-        }
-
-        // 仅解码命中行（I5）。
-        let hit_rows = tx
-            .query(Statement::new(
-                "inbox.select_events_by_id",
-                SELECT_EVENTS_BY_ID,
-                vec![Value::text(agent_id), Value::BigIntArray(event_ids.clone())],
-            ))
-            .await
-            .map_err(InboxError::Storage)?;
-        let mut events = Vec::with_capacity(hit_rows.len());
-        for row in &hit_rows {
-            let (event_id, event) = event_from_row(agent_id, row)?;
-            events.push(ClaimedEvent { event_id, event });
-        }
-        commit_map(tx.commit().await)?;
-
-        {
-            let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
-            claims.insert(
-                lease_id.clone(),
-                ClaimedLease {
-                    agent_id: agent_id.to_owned(),
-                    event_ids,
-                },
-            );
-        }
-        Ok(Some(Claim {
-            agent_id: agent_id.to_owned(),
-            lease_id,
-            events,
-        }))
+    async fn claim_one(&self, agent_id: &str) -> Result<Option<Claim>, Self::Error> {
+        self.claim_with_limit(agent_id, 1).await
     }
 
     async fn renew(&self, claim: &Claim) -> Result<(), Self::Error> {
@@ -643,7 +670,8 @@ where
             .await
             .map_err(InboxError::Storage)?;
         if affected != event_ids.len() as u64 {
-            // 租约失效：调用者必须回滚整个事务（围栏停止）。
+            // 租约失效或事件已结算：调用者必须回滚整个事务；提交结果未知时用
+            // `settlement` 核对库中状态后再决定是否重试。
             return Err(InboxError::LeaseFenced);
         }
         // 不删进程内 claims 映射：complete 由调用者事务提交，提交结果未知
@@ -680,6 +708,51 @@ where
             .unwrap_or_else(|e| e.into_inner())
             .remove(&claim.lease_id);
         Ok(())
+    }
+
+    async fn settlement(&self, claim: &Claim) -> Result<Settlement, Self::Error> {
+        let event_ids: Vec<i64> = claim
+            .events
+            .iter()
+            .map(|claimed| claimed.event_id)
+            .collect();
+        if event_ids.is_empty() {
+            return Ok(Settlement::Lost);
+        }
+        let mut tx = self.db.begin().await.map_err(InboxError::Storage)?;
+        let rows = tx
+            .query(Statement::new(
+                "inbox.select_settlement",
+                SELECT_SETTLEMENT,
+                vec![
+                    Value::text(&claim.agent_id),
+                    Value::BigIntArray(event_ids.clone()),
+                ],
+            ))
+            .await
+            .map_err(InboxError::Storage)?;
+        // 只读核对：结束事务用 rollback，不产生提交副作用。
+        let _ = tx.rollback().await;
+        if rows.len() != event_ids.len() {
+            return Ok(Settlement::Lost);
+        }
+        let corrupt = || InboxError::InvalidEvent("corrupt inbox row");
+        let mut owned = true;
+        let mut completed = true;
+        for row in &rows {
+            match row.text(1).ok_or_else(corrupt)? {
+                "done" => owned = false,
+                "processing" if row.text(2) == Some(claim.lease_id.as_str()) => completed = false,
+                _ => return Ok(Settlement::Lost),
+            }
+        }
+        Ok(if completed {
+            Settlement::Completed
+        } else if owned {
+            Settlement::Owned
+        } else {
+            Settlement::Lost
+        })
     }
 }
 

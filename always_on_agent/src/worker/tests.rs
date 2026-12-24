@@ -1,23 +1,37 @@
 use super::invocations::{Invocation, InvokeAgent};
-use super::{INVALID_CLAIM_BATCH, INVALID_PAYLOAD_TEXT, RunResult, TASK_SESSION_ID, Worker};
+use super::{
+    INVALID_CALLBACK_TEXT, INVALID_PAYLOAD_TEXT, MAX_SETTLE_ATTEMPTS, MISSING_SESSION_ID,
+    RunResult, Worker, task_session_id,
+};
 use crate::async_test;
-use crate::inbox::{Event, EventKind, InboxParams, InboxWriter, PgInbox};
-use crate::lakebase::fake::FakeDb;
+use crate::inbox::enqueue_api::handle_enqueue;
+use crate::inbox::{Event, EventKind, InboxWriter, PgInbox};
+use crate::lakebase::Clock;
+use crate::lakebase::fake::{FakeClock, FakeDb};
+use crate::lakebase::time::parse_rfc3339;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+type Seen = Arc<Mutex<Vec<Invocation>>>;
+
 struct FakeAgent {
     failure: Option<String>,
-    seen: Arc<Mutex<Vec<Invocation>>>,
+    /// 执行端返回前执行的副作用（用于在结算前注入提交失败）。
+    before_result: Option<Arc<dyn Fn() + Send + Sync>>,
+    seen: Seen,
 }
 
 impl FakeAgent {
-    fn new(failure: Option<&str>) -> (Self, Arc<Mutex<Vec<Invocation>>>) {
+    fn new(
+        failure: Option<&str>,
+        before_result: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> (Self, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
                 failure: failure.map(str::to_owned),
+                before_result,
                 seen: Arc::clone(&seen),
             },
             seen,
@@ -33,6 +47,9 @@ impl InvokeAgent for FakeAgent {
         invocation: &Invocation,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         self.seen.lock().unwrap().push(invocation.clone());
+        if let Some(arm) = &self.before_result {
+            arm();
+        }
         let result = match &self.failure {
             Some(reason) => Err(reason.clone()),
             None => Ok(()),
@@ -60,30 +77,31 @@ fn user_event(event_id: &str, session_id: &str, text: &str) -> Event {
     }
 }
 
-fn fire_event(event_id: &str, text: &str) -> Event {
+/// 任务类事件：正文位于 `payload.callback_event.text`（与仓内到期样例一致）。
+fn fire_event(event_id: &str, kind: EventKind, source_type: &str, text: &str) -> Event {
     Event {
         agent_id: "agent-1".into(),
         event_id: event_id.into(),
-        kind: EventKind::ScheduleFire,
-        source_type: "timer".into(),
+        kind,
+        source_type: source_type.into(),
         source_metadata: b"{}".to_vec(),
         created_at: SystemTime::UNIX_EPOCH,
-        payload: format!("{{\"text\":\"{text}\"}}").into_bytes(),
+        payload: format!(
+            "{{\"timer_id\":\"{event_id}\",\"scheduled_at\":\"2026-12-22T01:00:00Z\",\"callback_event\":{{\"text\":\"{text}\"}}}}"
+        )
+        .into_bytes(),
     }
 }
 
-fn single_inbox(db: &FakeDb) -> PgInbox<FakeDb> {
-    PgInbox::new(db.clone(), "tenant-a", "worker-1").with_params(InboxParams {
-        claim_batch_limit: 1,
-        merge_limit: 1,
-        ..InboxParams::default()
-    })
+/// 默认构造的 Inbox（允许合并）：Worker 仍按单条领取。
+fn default_inbox(db: &FakeDb) -> PgInbox<FakeDb> {
+    PgInbox::new(db.clone(), "tenant-a", "worker-1")
 }
 
 async_test!(idle_when_no_event_is_available, {
     let db = FakeDb::new();
-    let (agent, seen) = FakeAgent::new(None);
-    let worker = Worker::new(db.clone(), single_inbox(&db), agent);
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), default_inbox(&db), agent);
 
     let result = worker.run_once("agent-1").await.unwrap();
 
@@ -93,13 +111,13 @@ async_test!(idle_when_no_event_is_available, {
 
 async_test!(successful_invocation_completes_the_event, {
     let db = FakeDb::new();
-    let inbox = single_inbox(&db);
+    let inbox = default_inbox(&db);
     inbox
         .enqueue(user_event("im-1", "session-1", "hello"))
         .await
         .unwrap();
     let event_id = db.snapshot().inbox[0].event_id;
-    let (agent, seen) = FakeAgent::new(None);
+    let (agent, seen) = FakeAgent::new(None, None);
     let worker = Worker::new(db.clone(), inbox, agent);
 
     let result = worker.run_once("agent-1").await.unwrap();
@@ -123,32 +141,186 @@ async_test!(successful_invocation_completes_the_event, {
     assert!(snapshot.inbox[0].processed_at.is_some());
 });
 
-async_test!(task_events_use_the_placeholder_session_id, {
+async_test!(
+    default_inbox_processes_consecutive_messages_one_at_a_time,
+    {
+        let db = FakeDb::new();
+        let inbox = default_inbox(&db);
+        inbox
+            .enqueue(user_event("im-1", "session-1", "one"))
+            .await
+            .unwrap();
+        inbox
+            .enqueue(user_event("im-2", "session-1", "two"))
+            .await
+            .unwrap();
+        let ids: Vec<i64> = db.snapshot().inbox.iter().map(|row| row.event_id).collect();
+        let (agent, seen) = FakeAgent::new(None, None);
+        let worker = Worker::new(db.clone(), inbox, agent);
+
+        // 同一会话的连续兼容消息不会被合并成一批：每轮只处理一条。
+        assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+        assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+        assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Idle);
+
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0].event_id, ids[0].to_string());
+            assert_eq!(seen[0].prompt, "one");
+            assert_eq!(seen[1].event_id, ids[1].to_string());
+            assert_eq!(seen[1].prompt, "two");
+        }
+        let snapshot = db.snapshot();
+        for row in &snapshot.inbox {
+            assert_eq!(row.status, "done");
+            assert_eq!(row.attempts, 1);
+        }
+    }
+);
+
+async_test!(task_events_use_independent_sessions_and_callback_text, {
     let db = FakeDb::new();
-    let inbox = single_inbox(&db);
-    inbox.enqueue(fire_event("fire-1", "tick")).await.unwrap();
-    let event_id = db.snapshot().inbox[0].event_id;
-    let (agent, seen) = FakeAgent::new(None);
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(fire_event(
+            "fire-1",
+            EventKind::ScheduleFire,
+            "timer",
+            "生成每日工作简报",
+        ))
+        .await
+        .unwrap();
+    inbox
+        .enqueue(fire_event(
+            "fire-2",
+            EventKind::FollowUpFire,
+            "followup",
+            "提醒参加项目例会",
+        ))
+        .await
+        .unwrap();
+    let ids: Vec<i64> = db.snapshot().inbox.iter().map(|row| row.event_id).collect();
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    // 每个到期事件使用独立会话；正文取自 callback_event.text。
+    assert_eq!(seen[0].event_id, ids[0].to_string());
+    assert_eq!(seen[0].session_id, task_session_id(ids[0]));
+    assert_eq!(seen[0].prompt, "生成每日工作简报");
+    assert_eq!(seen[1].event_id, ids[1].to_string());
+    assert_eq!(seen[1].session_id, task_session_id(ids[1]));
+    assert_eq!(seen[1].prompt, "提醒参加项目例会");
+    assert_ne!(seen[0].session_id, seen[1].session_id);
+});
+
+async_test!(task_events_are_claimed_before_user_messages, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(user_event("im-1", "session-1", "hello"))
+        .await
+        .unwrap();
+    inbox
+        .enqueue(fire_event(
+            "fire-1",
+            EventKind::ScheduleFire,
+            "timer",
+            "tick",
+        ))
+        .await
+        .unwrap();
+    let fire_id = db.snapshot().inbox[1].event_id;
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+    assert_eq!(worker.run_once("agent-1").await.unwrap(), RunResult::Done);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].event_id, fire_id.to_string());
+    assert_eq!(seen[0].prompt, "tick");
+    assert_eq!(seen[1].prompt, "hello");
+});
+
+async_test!(blank_session_is_failed_before_invocation, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(user_event("im-1", "   ", "hello"))
+        .await
+        .unwrap();
+    let (agent, seen) = FakeAgent::new(None, None);
     let worker = Worker::new(db.clone(), inbox, agent);
 
     let result = worker.run_once("agent-1").await.unwrap();
 
-    assert_eq!(result, RunResult::Done);
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].event_id, event_id.to_string());
-    assert_eq!(seen[0].session_id, TASK_SESSION_ID);
-    assert_eq!(seen[0].prompt, "tick");
+    assert_eq!(result, RunResult::Failed);
+    assert!(seen.lock().unwrap().is_empty());
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "failed");
+    assert_eq!(
+        snapshot.inbox[0].last_error.as_deref(),
+        Some(MISSING_SESSION_ID)
+    );
+});
+
+async_test!(payload_without_text_is_failed_before_invocation, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    let mut event = user_event("im-1", "session-1", "ignored");
+    event.payload = b"{}".to_vec();
+    inbox.enqueue(event).await.unwrap();
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Failed);
+    assert!(seen.lock().unwrap().is_empty());
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "failed");
+    assert_eq!(
+        snapshot.inbox[0].last_error.as_deref(),
+        Some(INVALID_PAYLOAD_TEXT)
+    );
+});
+
+async_test!(timer_without_callback_text_is_failed_before_invocation, {
+    let db = FakeDb::new();
+    let inbox = default_inbox(&db);
+    let mut event = fire_event("fire-1", EventKind::ScheduleFire, "timer", "ignored");
+    event.payload = br#"{"timer_id":"fire-1","text":"top-level"}"#.to_vec();
+    inbox.enqueue(event).await.unwrap();
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    let result = worker.run_once("agent-1").await.unwrap();
+
+    assert_eq!(result, RunResult::Failed);
+    assert!(seen.lock().unwrap().is_empty());
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox[0].status, "failed");
+    assert_eq!(
+        snapshot.inbox[0].last_error.as_deref(),
+        Some(INVALID_CALLBACK_TEXT)
+    );
 });
 
 async_test!(failed_invocation_marks_the_event_failed, {
     let db = FakeDb::new();
-    let inbox = single_inbox(&db);
+    let inbox = default_inbox(&db);
     inbox
-        .enqueue(user_event("im-2", "session-1", "hello"))
+        .enqueue(user_event("im-1", "session-1", "hello"))
         .await
         .unwrap();
-    let (agent, seen) = FakeAgent::new(Some("upstream failed"));
+    let (agent, seen) = FakeAgent::new(Some("upstream failed"), None);
     let worker = Worker::new(db.clone(), inbox, agent);
 
     let result = worker.run_once("agent-1").await.unwrap();
@@ -165,49 +337,125 @@ async_test!(failed_invocation_marks_the_event_failed, {
     assert!(snapshot.inbox[0].processed_at.is_some());
 });
 
-async_test!(payload_without_text_is_failed_before_invocation, {
+async_test!(
+    settlement_retries_after_commit_failure_without_reinvoking,
+    {
+        let db = FakeDb::new();
+        let inbox = default_inbox(&db);
+        inbox
+            .enqueue(user_event("im-1", "session-1", "hello"))
+            .await
+            .unwrap();
+        // 执行端成功返回前注入下一次提交失败：结算提交失败，状态未变。
+        let arm_db = db.clone();
+        let (agent, seen) = FakeAgent::new(None, Some(Arc::new(move || arm_db.fail_next_commit())));
+        let worker = Worker::new(db.clone(), inbox, agent);
+
+        let result = worker.run_once("agent-1").await.unwrap();
+
+        // 核对仍归本次领取后只重试结算，不再次调用执行端。
+        assert_eq!(result, RunResult::Done);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let snapshot = db.snapshot();
+        assert_eq!(snapshot.inbox[0].status, "done");
+        assert_eq!(snapshot.inbox[0].attempts, 1);
+        assert!(snapshot.inbox[0].processed_at.is_some());
+    }
+);
+
+async_test!(lost_commit_receipt_finishes_without_reinvoking, {
     let db = FakeDb::new();
-    let inbox = single_inbox(&db);
-    let mut event = user_event("im-3", "session-1", "ignored");
-    event.payload = b"{}".to_vec();
-    inbox.enqueue(event).await.unwrap();
-    let (agent, seen) = FakeAgent::new(None);
+    let inbox = default_inbox(&db);
+    inbox
+        .enqueue(user_event("im-1", "session-1", "hello"))
+        .await
+        .unwrap();
+    // 结算提交已生效但回执丢失：核对为已完成，直接结束。
+    let arm_db = db.clone();
+    let (agent, seen) = FakeAgent::new(
+        None,
+        Some(Arc::new(move || arm_db.lose_next_commit_receipt())),
+    );
     let worker = Worker::new(db.clone(), inbox, agent);
 
     let result = worker.run_once("agent-1").await.unwrap();
 
-    assert_eq!(result, RunResult::Failed);
-    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(result, RunResult::Done);
+    assert_eq!(seen.lock().unwrap().len(), 1);
     let snapshot = db.snapshot();
-    assert_eq!(snapshot.inbox[0].status, "failed");
-    assert_eq!(
-        snapshot.inbox[0].last_error.as_deref(),
-        Some(INVALID_PAYLOAD_TEXT)
-    );
+    assert_eq!(snapshot.inbox[0].status, "done");
+    assert_eq!(snapshot.inbox[0].attempts, 1);
 });
 
-async_test!(a_merged_claim_is_rejected_without_invoking, {
+async_test!(settlement_gives_up_after_repeated_commit_failures, {
     let db = FakeDb::new();
-    let inbox = PgInbox::new(db.clone(), "tenant-a", "worker-1");
+    let inbox = default_inbox(&db);
     inbox
-        .enqueue(user_event("im-4", "session-1", "one"))
+        .enqueue(user_event("im-1", "session-1", "hello"))
         .await
         .unwrap();
-    inbox
-        .enqueue(user_event("im-5", "session-1", "two"))
-        .await
-        .unwrap();
-    let (agent, seen) = FakeAgent::new(None);
+    // 结算的每次提交都失败：重试有上限，最终返回错误，不重复调用执行端。
+    let arm_db = db.clone();
+    let (agent, seen) = FakeAgent::new(
+        None,
+        Some(Arc::new(move || {
+            arm_db.fail_next_commits(MAX_SETTLE_ATTEMPTS as usize)
+        })),
+    );
     let worker = Worker::new(db.clone(), inbox, agent);
 
-    let result = worker.run_once("agent-1").await.unwrap();
+    let result = worker.run_once("agent-1").await;
 
-    assert_eq!(result, RunResult::Failed);
-    assert!(seen.lock().unwrap().is_empty());
+    assert!(result.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
     let snapshot = db.snapshot();
-    assert_eq!(snapshot.inbox.len(), 2);
-    for row in &snapshot.inbox {
-        assert_eq!(row.status, "failed");
-        assert_eq!(row.last_error.as_deref(), Some(INVALID_CLAIM_BATCH));
+    assert_eq!(snapshot.inbox[0].status, "processing");
+    assert_eq!(snapshot.inbox[0].attempts, 1);
+});
+
+async_test!(sample_fire_events_flow_from_enqueue_to_invocation, {
+    let db = FakeDb::new();
+    // 固定时钟取在两个样例的计划时刻之后。
+    let clock = Arc::new(FakeClock::new(
+        parse_rfc3339("2026-12-22T02:00:00Z").unwrap(),
+    ));
+    let inbox = PgInbox::new(db.clone(), "tenant-a", "worker-1").with_clock(clock.clone());
+    for sample in [
+        include_str!("../../docs/examples/schedule-fire.json"),
+        include_str!("../../docs/examples/followup-fire.json"),
+    ] {
+        let response = handle_enqueue(
+            &inbox,
+            "agent-a",
+            sample.as_bytes(),
+            "timer-scope",
+            clock.now(),
+        )
+        .await;
+        assert_eq!(
+            response.status,
+            202,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+    }
+    let ids: Vec<i64> = db.snapshot().inbox.iter().map(|row| row.event_id).collect();
+    let (agent, seen) = FakeAgent::new(None, None);
+    let worker = Worker::new(db.clone(), inbox, agent);
+
+    assert_eq!(worker.run_once("agent-a").await.unwrap(), RunResult::Done);
+    assert_eq!(worker.run_once("agent-a").await.unwrap(), RunResult::Done);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    // 同优先级按 available_at 升序：followup 样例（12-21）先于 schedule 样例（12-22）。
+    assert_eq!(seen[0].event_id, ids[1].to_string());
+    assert_eq!(seen[0].session_id, task_session_id(ids[1]));
+    assert_eq!(seen[0].prompt, "提醒参加项目例会");
+    assert_eq!(seen[1].event_id, ids[0].to_string());
+    assert_eq!(seen[1].session_id, task_session_id(ids[0]));
+    assert_eq!(seen[1].prompt, "生成每日工作简报");
+    for row in &db.snapshot().inbox {
+        assert_eq!(row.status, "done");
     }
 });
