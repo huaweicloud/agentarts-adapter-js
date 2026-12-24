@@ -40,6 +40,12 @@ pub trait ReplyRegistry: Send + Sync {
         pending: bool,
     ) -> impl Future<Output = Result<(), ResolveError>> + Send;
 
+    /// 只延长同条消息、同代次、同执行会话的现有预留。迟到的心跳不能新建或恢复预留。
+    fn renew_message(
+        &self,
+        delivery: &crate::async_delivery::outbox::Delivery,
+    ) -> impl Future<Output = Result<(), ResolveError>> + Send;
+
     /// 发送前只占用回调 ID。此时绝不允许回调恢复挂起的调用。
     fn reserve_card(
         &self,
@@ -143,7 +149,7 @@ impl<B: Bucket> Bindings<B> {
         Ok(())
     }
 }
-// Held 可能持续多轮核对。只在首次登记的租约期限内要求重投，核对本身不延长等待。
+// 仅本次投递的心跳延长登记窗口。Held 可能持续多轮核对，核对本身不延长等待。
 // 超过期限也不能把“可能已发送到另一个会话”解释成“明确未发送”。
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -208,6 +214,42 @@ impl<B: Bucket> ReplyRegistry for Bindings<B> {
             Ok((entries, ()))
         })
         .await
+    }
+
+    async fn renew_message(
+        &self,
+        d: &crate::async_delivery::outbox::Delivery,
+    ) -> Result<(), ResolveError> {
+        let m = &d.message;
+        if d.reconcile_only || m.kind == crate::async_delivery::outbox::Kind::Approval {
+            return Ok(());
+        }
+        let slot = pending_slot(&m.ordering_key(), &m.delivery_metadata.provider);
+        let result = change(&self.0, &slot, |before: Option<PendingMessages>| {
+            // 每次版本冲突后重新检查。登记尚未开始、已释放或已交接都无需写入。
+            let mut entries = before.ok_or(ResolveError::Missing)?;
+            let Some(Reservation::Timed {
+                generation,
+                until,
+                session_id,
+            }) = entries.0.get_mut(&m.message_id)
+            else {
+                return Err(ResolveError::Missing);
+            };
+            if *generation != d.lease.generation || *session_id != m.session_id {
+                return Err(ResolveError::Missing);
+            }
+            if d.lease.expires_at <= SystemTime::now() {
+                return Err(ResolveError::Conflict);
+            }
+            *until = (*until).max(d.lease.expires_at);
+            Ok((entries, ()))
+        })
+        .await;
+        match result {
+            Err(ResolveError::Missing) => Ok(()),
+            other => other,
+        }
     }
 
     async fn reserve_card(

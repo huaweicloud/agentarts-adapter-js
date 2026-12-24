@@ -158,6 +158,9 @@ impl ReplyRegistry for CancelAtReserve {
     async fn track_message(&self, d: &Delivery, pending: bool) -> Result<(), ResolveError> {
         self.0.track_message(d, pending).await
     }
+    async fn renew_message(&self, d: &Delivery) -> Result<(), ResolveError> {
+        self.0.renew_message(d).await
+    }
     async fn reserve_card(&self, a: &Anchor, id: &str, b: &Binding) -> Result<(), ResolveError> {
         self.0.reserve_card(a, id, b).await?;
         self.1
@@ -912,4 +915,119 @@ async fn timer_session_is_bound_before_notification_and_survives_reclaim_and_res
         );
         assert!(q.events().await.unwrap()[0].kind.session_id().is_none());
     }
+}
+
+// 渠道已经接受消息，用户可立即引用。由测试控制回执何时交回 Dispatcher。
+struct DelayedReceipt {
+    platform: MockColink,
+    accepted: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+impl Connector for DelayedReceipt {
+    type Error = Failure;
+    async fn deliver(&self, m: &Message) -> Result<Receipt, Failure> {
+        let receipt = self.platform.deliver(m).await?;
+        self.accepted.notify_one();
+        self.release.notified().await;
+        Ok(receipt)
+    }
+}
+impl Channel for DelayedReceipt {}
+
+#[tokio::test]
+async fn active_heartbeat_keeps_replies_retryable_until_delayed_receipt_is_linked() {
+    async fn check(threaded: bool) {
+        let f = Fixture::new();
+        let url = f.start().await;
+        let channel = MockColink(f.bucket());
+        let mut reminder = example!("outbox-reminder");
+        let mut reply = example!("thread-reply");
+        if threaded {
+            let first = message(example!("outbox-message"));
+            f.queue.seed_output(&first).await.unwrap();
+            assert_eq!(
+                f.dispatcher(channel.clone()).step().await.unwrap(),
+                Step::Delivered
+            );
+        } else {
+            reminder["delivery_metadata"]["thread_id"] = Value::Null;
+            reply["source_metadata"]["thread_id"] = Value::Null;
+        }
+        let m = message(reminder);
+        f.queue.seed_output(&m).await.unwrap();
+        let mut d = f.dispatcher(DelayedReceipt {
+            platform: channel,
+            accepted: Default::default(),
+            release: Default::default(),
+        });
+        d.outbox.lease = Duration::from_millis(600);
+        d.config.renew_every = Duration::from_millis(100);
+        let inspect = async {
+            tokio::time::timeout(Duration::from_secs(5), d.channel.accepted.notified())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1050)).await;
+            let row = f.queue.rows().await.unwrap().pop().unwrap();
+            assert!(matches!(row.status,Status::Sending {until,..} if until > SystemTime::now()));
+            reply["session_id"] = json!(m.session_id);
+            reply["payload"]["reply_to_message_id"] =
+                json!(d.channel.platform.reconcile(&m).await.unwrap().remote_id);
+            let err = post(&url, &reply, 503).await;
+            assert_eq!(err["code"], "anchor_pending");
+            assert_eq!(err["retryable"], true);
+            assert!(f.queue.events().await.unwrap().is_empty());
+            d.channel.release.notify_one();
+        };
+        let (step, ()) = tokio::join!(d.step(), inspect);
+        assert_eq!(step.unwrap(), Step::Delivered);
+        assert_eq!(post(&url, &reply, 202).await["duplicate"], false);
+    }
+    tokio::join!(check(true), check(false));
+}
+
+#[tokio::test]
+async fn stale_or_reconciliation_heartbeats_cannot_extend_or_recreate_reservations() {
+    use always_on_agent::{async_delivery::outbox::OutboxConsumer, correlation::ReplyLookup};
+    let f = Fixture::new();
+    let registry = Bindings(f.bucket());
+    let m = message(example!("outbox-reminder"));
+    let a = Anchor {
+        scope: m.ordering_key(),
+        channel: "colink".into(),
+        anchor_id: "missing".into(),
+    };
+    f.queue.seed_output(&m).await.unwrap();
+    let old = f.queue.claim_next("agent-a").await.unwrap().unwrap();
+    f.queue
+        .retry(&old, SystemTime::now(), "handoff")
+        .await
+        .unwrap();
+    let current = f.queue.claim_next("agent-a").await.unwrap().unwrap();
+    let mut initial = current.clone();
+    initial.lease.expires_at = SystemTime::now() + Duration::from_millis(600);
+    registry.track_message(&initial, true).await.unwrap();
+    let mut held = current.clone();
+    held.reconcile_only = true;
+    let mut different = current.clone();
+    different.message.session_id = "other".into();
+    for late in [&old, &held, &different] {
+        registry.renew_message(late).await.unwrap();
+    }
+    // 三个不适用的续租请求都没有延长初始窗口。
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(matches!(
+        registry.resolve(&a, false, true).await,
+        Err(ResolveError::Missing)
+    ));
+    registry.renew_message(&current).await.unwrap();
+    assert!(matches!(
+        registry.resolve(&a, false, true).await,
+        Err(ResolveError::Pending)
+    ));
+    registry.track_message(&current, false).await.unwrap();
+    registry.renew_message(&current).await.unwrap();
+    assert!(matches!(
+        registry.resolve(&a, false, true).await,
+        Err(ResolveError::Missing)
+    ));
 }

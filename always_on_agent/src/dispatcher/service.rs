@@ -322,36 +322,49 @@ where
     }
 
     async fn with_heartbeat(&self, d: &mut InFlight) -> Result<Step, DispatchError> {
-        let mut copy = d.row.clone();
+        let mut pulse = d.row.clone();
         let deadline = d.deadline.clone();
-        let process = self.process(d);
-        tokio::pin!(process);
-        loop {
-            let remaining = copy
-                .lease
-                .expires_at
-                .duration_since(SystemTime::now())
-                .unwrap_or_default();
-            let wait = self
-                .config
-                .renew_every
-                .min(remaining / 3)
-                .max(Duration::from_millis(1));
-            tokio::select! {
-                biased;
-                result = &mut process =>return result,
-                _ = tokio::time::sleep(wait) => {
-                    // 心跳 I/O 期间继续轮询投递和超时，优先接收已经完成的回写。
-                    tokio::select!{
-                        biased;
-                        result=&mut process=>return result,
-                        renewed=self.refresh(&mut copy)=>{
-                            renewed?;
-                            deadline.send_replace(copy.lease.expires_at);
-                        },
-                    }
+        let mut updates = deadline.subscribe();
+        let mut registration = d.row.clone();
+        let track = !d.row.reconcile_only && d.row.message.kind != Kind::Approval;
+        let heartbeat = async {
+            loop {
+                let remaining = pulse
+                    .lease
+                    .expires_at
+                    .duration_since(SystemTime::now())
+                    .unwrap_or_default();
+                let wait = self
+                    .config
+                    .renew_every
+                    .min(remaining / 3)
+                    .max(Duration::from_millis(1));
+                tokio::time::sleep(wait).await;
+                self.refresh(&mut pulse).await?;
+                deadline.send_replace(pulse.lease.expires_at);
+            }
+        };
+        // Bucket 慢写不能阻塞 Outbox 续租或渠道回执。只消费最新期限，投递结束即停止。
+        let renew_registration = async {
+            loop {
+                updates.changed().await.map_err(|_| DispatchError::Queue)?;
+                registration.lease.expires_at = *updates.borrow_and_update();
+                let renewed = tokio::time::timeout(
+                    self.config.io_timeout,
+                    self.correlation.renew_message(&registration),
+                )
+                .await;
+                if !matches!(renewed, Ok(Ok(()))) {
+                    inc(&METRICS.link_failed_total);
+                    tracing::warn!(message_id=%registration.message.message_id, "reply reservation renewal failed");
                 }
             }
+        };
+        tokio::select! {
+            biased;
+            result = self.process(d) => result,
+            result = heartbeat => result,
+            result = renew_registration, if track => result,
         }
     }
 
