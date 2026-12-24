@@ -69,15 +69,18 @@ stays mounted but registers no tools, and the plugin log states why.
 
 **`recall.mode`** — three values:
 
-- `tool` (default): no `agent/pre-step` listener is registered. The tool guidance
-  gains one extra sentence telling the model the memory exists and when to query
-  it; the model decides whether to pay for the round trip. Tools stay available.
-- `auto`: on every `agent/pre-step` the incoming user text is used as a
-  search query (skipped below `minQueryChars`), the top hits above `minScore` are
-  rendered into one context block under `maxInjectTokens`, and that block is
-  prepended as an extra user message. Already-injected memory texts are
-  remembered per agent so a multi-step turn does not repeat itself. Searches are
-  cached for `cacheMs`.
+- `tool` (resolver default when a row sets no mode): no `agent/pre-step` listener
+  is registered. The tool guidance gains one extra sentence telling the model the
+  memory exists and when to query it; the model decides whether to pay for the
+  round trip. Tools stay available.
+- `auto` (selected by the shipped bundle patch row): on every `agent/pre-step`
+  the incoming user text is used as a search query (skipped below
+  `minQueryChars`), the top hits above `minScore` are rendered into one context
+  block under `maxInjectTokens`, and that block is prepended as an extra user
+  message. Already-injected memory texts are remembered per agent so a
+  multi-step turn does not repeat itself. Searches are cached for `cacheMs`. The
+  shipped row sets `minQueryChars` and `minScore` to `0`, so short first prompts
+  and weak hits still reach the model.
 - `off`: neither injection nor hint; tools stay available if `tools.enabled` is
   true. The legacy boolean still works: `recall.enabled: true` maps to `auto` and
   `false` to `off`; with neither key set the mode is `tool`.

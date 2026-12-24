@@ -18,7 +18,7 @@
 | `adapter/src/ops.ts` | 解析 DSH dump，核对实际加载的插件和配置 |
 | `adapter/src/main.ts` | 服务入口：`loadHostedDshConfig()` → `startHostedHarness()` |
 | `runtime/`（main） | `AcpClient`（spawn `dsh acp`）、`AcpRuntime`（多 session 复用）、`applyModelConfig`（group 嵌套匹配）、`openSession`（合并部署级 `AGENTRUN_ACP_MCP_SERVERS`） |
-| `plugins/dsh-agentarts-memory` | 记忆插件（tool 模式模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
+| `plugins/dsh-agentarts-memory` | 记忆插件（默认 auto 模式每轮自动召回，也可切回 tool 由模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
 | `plugins/dsh-agentarts-skill` | OBS 技能插件（下载到 `<AGENTRUN_DIR>/skills`） |
 | `plugins/dsh-agentarts-browser` | 浏览器沙箱插件（`agentarts_browser` 驱动云端 Chromium、`agentarts_browser_admin` 管理资源/profile；未配置资源名时不注册工具） |
 | `plugins/dsh-agentarts-code-interpreter` | 代码解释器插件（真实 SDK 代码执行、命令、依赖与文件操作；按 DSH 会话复用，Playground 使用独立专用实现） |

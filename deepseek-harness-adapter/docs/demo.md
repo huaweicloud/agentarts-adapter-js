@@ -64,7 +64,7 @@ node -e "fetch('http://127.0.0.1:18092/invocations',{method:'POST',headers:{'con
 | 验证项 | 预期 |
 | --- | --- |
 | 模型路线 | `session/set_config_option` 为 `["agentarts-model","<model_name>"]`，不再回退 `deepseek-official` |
-| 记忆召回 | 模型主动调 `huawei_memory_search`，能答出记忆中的人名/项目代号（tool 模式） |
+| 记忆召回 | 每轮前自动注入长期记忆（auto 模式），模型仍可调 `huawei_memory_search`；能答出记忆中的人名/项目代号 |
 | OBS 技能 | `<AGENTRUN_DIR>/skills/` 下有 `json-processor/`、`markdown-formatter/`，模型能列出 |
 | 多 MCP gateway | `mcp_config` 数组里每个 gateway 都挂进 `session/new` 的 `mcpServers`，能调对应工具（如 `12306_query_train_tickets`） |
 | 插件激活 | 无 `did not activate`、无 `JsonSchemaError` |

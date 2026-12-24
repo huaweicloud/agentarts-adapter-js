@@ -2,9 +2,11 @@
 
 Adds Huawei Cloud **AgentArts Memory** to DeepSeek Harness: a shared, cross-session
 long-term memory behind a semantic search API. No npm dependencies, no build
-step. Recall has three modes (automatic, model-driven, off) and defaults to
-model-driven (`tool`): no injection, and the agent decides when to search, so
-the blocking round trip only happens when it is actually needed.
+step. Recall has three modes (automatic, model-driven, off). The bundle patch
+row shipped here selects `auto`: before each turn's first step the plugin
+searches cloud memory with the incoming user text and prepends the best hits.
+Set `recall.mode: tool` to inject nothing and let the agent decide when to
+search; a row that omits the mode falls back to `tool`.
 
 ## What it can do
 
@@ -12,7 +14,7 @@ the blocking round trip only happens when it is actually needed.
 | --- | --- | --- |
 | Whole plugin | `enabled` | `false` registers nothing at all — identical to not having the plugin |
 | Tools | `tools.enabled` | `huawei_memory_search` and `huawei_memory_save` (queues a fact as short-term memory; the platform extracts the long-term record) |
-| Recall | `recall.mode` | Default `tool`: inject nothing, but tell the agent the memory exists so it can decide. `auto`: also search before each turn's first step and prepend the best hits. `off`: no recall and no hint |
+| Recall | `recall.mode` | Shipped row: `auto` — search before each turn's first step and prepend the best hits. `tool`: inject nothing, but tell the agent the memory exists so it can decide. `off`: no recall and no hint |
 | Capture | `capture.enabled` | after a session ends, push its dialogue turns so the platform extracts memories |
 
 `recall` and `capture` are best-effort by construction: every failure path returns
@@ -102,13 +104,13 @@ environment variables (environment wins whenever it is set):
     timeoutMs: 5000
     rerank: true                 # fallback; prefer $AGENTARTS_MEMORY_RERANK
     recall:
-      mode: tool                 # auto | tool | off (legacy: enabled: true == auto, false == off)
+      mode: auto                 # auto | tool | off (legacy: enabled: true == auto, false == off)
       timeoutMs: 1000            # search deadline in front of the model
       topK: 5
-      minScore: 0.35
+      minScore: 0
       maxInjectTokens: 600
       cacheMs: 60000
-      minQueryChars: 8
+      minQueryChars: 0
     tools:
       enabled: true
     capture:
