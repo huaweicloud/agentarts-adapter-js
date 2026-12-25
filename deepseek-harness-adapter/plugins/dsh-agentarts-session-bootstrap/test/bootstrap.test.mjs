@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { BootstrapState, bootstrapSession } from '../index.mjs'
 
 async function killDuring(root, phase, inspect) {
-    const child = fork(new URL('./lock-holder.mjs', import.meta.url), [root, phase], { execArgv: [] })
+    const child = fork(new URL('./lock-holder.mjs', import.meta.url), [root, phase], { execArgv: ['--expose-gc'] })
     const exited = once(child, 'exit')
     const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000)
     try {
