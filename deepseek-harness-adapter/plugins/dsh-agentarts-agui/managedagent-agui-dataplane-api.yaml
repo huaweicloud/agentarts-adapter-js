@@ -5,7 +5,7 @@ info:
   description: |
     DeepSeek Harness 托管端的 AG-UI 1.0 文本执行接口。通过 PREFIX_MATCH 部署，
     网关转发到容器的 /ag-ui。threadId 用于续聊，runId 标识一次执行。
-    会话历史查询和反问恢复暂未开放。
+    调试入口转发到 /ag-ui/playground，支持同一实例内的反问恢复。
 servers:
   - url: https://{gateway_domain}
     variables:
@@ -81,6 +81,32 @@ paths:
           $ref: '#/components/responses/RuntimeError'
         default:
           $ref: '#/components/responses/RuntimeError'
+  /runtimes/{runtime_name}/invocations/ag-ui/playground:
+    parameters:
+      - $ref: '#/components/parameters/RuntimeName'
+    post:
+      operationId: RunAguiPlayground
+      summary: 使用本轮配置调试 AG-UI
+      description: 网关须在转发到 /ag-ui/playground 前授权本轮资源，包括可执行插件。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/GatewayUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaygroundInput'
+      responses:
+        '200':
+          description: AG-UI SSE。收到 interrupt 后使用相同 threadId 和新 runId 提交 resume。
+          content:
+            text/event-stream:
+              schema: { type: string }
+          x-sse-event-schema:
+            $ref: '#/components/schemas/RunEvent'
+        default:
+          $ref: '#/components/responses/RuntimeError'
 components:
   securitySchemes:
     RuntimeAuthorization:
@@ -119,6 +145,50 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorBody'
   schemas:
+    PlaygroundInput:
+      type: object
+      required: [threadId, runId, messages]
+      properties:
+        threadId: { type: string, minLength: 1 }
+        runId: { type: string, minLength: 1 }
+        messages:
+          type: array
+          description: 新轮次取最后一条 user 文本作为 query。恢复时可传空数组。
+          items:
+            $ref: '#/components/schemas/Message'
+        resume:
+          type: array
+          items:
+            type: object
+            required: [interruptId, status]
+            properties:
+              interruptId: { type: string }
+              status: { type: string, enum: [resolved, cancelled] }
+              payload: { type: array, items: { type: object }, description: Managed Chat answers }
+        forwardedProps:
+          type: object
+          properties:
+            playground:
+              type: object
+              description: 与 Managed Chat Playground 共享资源配置，query 取自 messages。
+              properties:
+                system_prompt: { type: string }
+                allowed_tools: { type: array, items: { type: string } }
+                model_config: { type: object }
+                tools: { type: object }
+                skills: { type: array, items: { type: object } }
+                plugins:
+                  type: array
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [obs_url, name]
+                    properties:
+                      obs_url: { type: string, format: uri, minLength: 8, maxLength: 16383, pattern: '^https://.+' }
+                      name: { type: string }
+                      id: { type: string, minLength: 1, maxLength: 128 }
+                      type: { type: string, example: tool }
+                      description: { type: string }
     RunAgentInput:
       type: object
       required: [threadId, runId, messages]

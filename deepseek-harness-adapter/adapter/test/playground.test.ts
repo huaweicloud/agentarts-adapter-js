@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,8 @@ import { loadConfig } from '@agentarts/harness-dsh-runtime'
 import { expect, it, vi } from 'vitest'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
+import { playgroundLimits } from '../src/playground-resources.js'
+import { createPlaygroundRequestParser } from '@huaweicloud/agentarts-protocol-managed-chat'
 import { runPlaygroundTurn } from '../src/playground.js'
 
 const acp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
@@ -36,13 +39,21 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
     })
     defaults.acpEnv.FAKE_ACP_PLAYGROUND_SNAPSHOT = snapshot
     defaults.acpEnv.FAKE_ACP_EXPECT_MODEL_API_KEY = 'test-resource-key'
+    vi.stubEnv('HUAWEICLOUD_SDK_AK', 'test-ak')
+    vi.stubEnv('HUAWEICLOUD_SDK_SK', 'test-sk')
+    const plugin = { name: '@example/code-linter', id: 'source/../plugin-secret', type: 'custom-tool',
+        obs_url: 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/plugin.zip' }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from(zipSync({
+        'code-linter/package.json': Buffer.from('{"main":"./dist/entry.mjs"}'),
+        'code-linter/dist/entry.mjs': Buffer.from('export function apply() {}'),
+    })))))
     const signal = AbortSignal.timeout(10_000)
     const resolveApiKey = vi.fn(async () => 'test-resource-key')
     try {
         const turn = await AgentArtsRuntimeContext.runInNewContext(() => {
             AgentArtsRuntimeContext.setWorkloadAccessToken('turn-wat')
             return runPlaygroundTurn({
-                query: 'check prompt', system_prompt: 'debug prompt', allowed_tools: [],
+                query: 'check prompt', plugins: [plugin], system_prompt: 'debug prompt', allowed_tools: [],
                 model_config: { name: 'debug-model', base_url: 'https://proxy.example',
                     use_model_proxy: true, credential_provider_name: 'shared' },
                 tools: {
@@ -62,6 +73,9 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
             mcp: [{ name: 'debug-mcp', url: 'https://mcp.example/mcp', authenticated: true }],
         })
         expect(launch.patch).toContain('https://proxy.example/inference/v1')
+        expect(launch.patch).toContain('playground-plugin-0')
+        expect(launch.patch).toMatch(/\/plugins\/plugin-[^/]+\/dist\/entry.mjs/)
+        expect(launch.patch).not.toContain('plugin-secret')
         expect(launch.patch).not.toContain('test-resource-key')
         expect(launch.sandbox).not.toBe(workspace)
         await expect(stat(launch.sandbox)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -69,6 +83,8 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
         expect(defaults.deployedMcpServers?.map(server => server.name)).toEqual(['deployed'])
         expect(defaults.systemPrompt?.text).toBe('deployed prompt')
     } finally {
+        vi.unstubAllGlobals()
+        vi.unstubAllEnvs()
         await rm(workspace, { recursive: true, force: true })
     }
 })
@@ -216,5 +232,39 @@ it('clears inherited resource env when Playground replaces a browser and disable
         expect(resolveApiKey).not.toHaveBeenCalled()
     } finally {
         await rm(workspace, { recursive: true, force: true })
+    }
+})
+
+it('compiles per-host nonnegative resource limits without changing SDK defaults', () => {
+    const limits = playgroundLimits({ AGENTARTS_PLAYGROUND_MAX_PLUGINS: '100',
+        AGENTARTS_PLAYGROUND_MAX_SKILLS: '101', AGENTARTS_PLAYGROUND_MAX_MCP_SERVERS: '102',
+        AGENTARTS_PLAYGROUND_MAX_ALLOWED_TOOLS: '0' })
+    expect(limits).toEqual({ maxPlugins: 100, maxSkills: 101, maxMcpServers: 102, maxAllowedTools: 0 })
+    const parse = createPlaygroundRequestParser(limits)
+    const plugins = Array.from({ length: 100 }, (_, i) => ({ name: '@test/p' + i,
+        obs_url: 'https://demo.obs.cn-north-4.myhuaweicloud.com/' + i + '.zip' }))
+    expect(parse({ query: 'test', plugins }).plugins).toHaveLength(100)
+    expect(() => parse({ query: 'test', allowed_tools: ['bash'] })).toThrow()
+    expect(() => createPlaygroundRequestParser()({ query: 'test', plugins: plugins.slice(0, 11) })).toThrow()
+    expect(() => playgroundLimits({ AGENTARTS_PLAYGROUND_MAX_PLUGINS: '-1' })).toThrow()
+})
+
+it('reports credential failure counts without the provider, token, error or prompt', async () => {
+    const logs = vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', 'true')
+    try {
+        await expect(AgentArtsRuntimeContext.runInNewContext(() => {
+            AgentArtsRuntimeContext.setWorkloadAccessToken('private-wat')
+            return runPlaygroundTurn({ query: 'private-query', model_config: {
+                name: 'test', base_url: model.endpoint, credential_provider_name: 'private-name',
+            } }, { defaults: async () => loadConfig({}), requestId: 'private-request', signal: AbortSignal.timeout(5000),
+                provider: { resolveApiKey: async () => { throw new Error('private-error') } } })
+        })).rejects.toMatchObject({ statusCode: 502 })
+        expect(logs.mock.calls.filter(([tag]) => tag === '[reasoning-diagnostics]')).toEqual([
+            ['[reasoning-diagnostics]', { stage: 'credentials', wat: true, requested: 1, resolved: 0, timeout: false }],
+        ])
+    } finally {
+        logs.mockRestore()
+        vi.unstubAllEnvs()
     }
 })

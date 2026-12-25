@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { zipSync } from 'fflate'
 
 import { apply, inject, name as pluginName } from '../index.js'
-import { preparePlaygroundSkills } from '../src/playground.js'
+import { preparePlaygroundPlugins, preparePlaygroundSkills } from '../src/playground.js'
 
 function context(registrations = [], logs = []) {
   return {
@@ -192,4 +192,80 @@ test('Playground distinguishes an upstream rejection from a missing skill object
       fetchImpl: async () => new Response('private upstream document', { status }),
     }), { code, message: 'Could not prepare a Playground skill' })
   }
+})
+
+test('Playground retries transient transport and gateway errors and caches by object version', async t => {
+  const root = tempDir(t)
+  const logs = []
+  t.mock.method(console, 'warn', (...args) => logs.push(args))
+  const archive = zipSync({ 'SKILL.md': Buffer.from('---\nname: test-skill\ndescription: Cached\n---\n') })
+  const base = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/key%20one.zip'
+  let calls = 0
+  const fetchImpl = async () => {
+    calls++
+    if (calls === 1) throw new TypeError('secret URL', {
+      cause: Object.assign(new Error('private message'), { code: 'ECONNRESET' }),
+    })
+    if (calls === 2) return new Response('private body', { status: 502 })
+    return new Response(archive)
+  }
+  const load = (dir, url) => preparePlaygroundSkills([{ name: 'test-skill', obs_url: url }],
+    join(root, dir), { fetchImpl })
+  await load('a', base + '?versionId=1&Signature=secret')
+  await load('b', base + '?Signature=rotated&versionId=1')
+  assert.equal(calls, 3)
+  assert.equal(logs[0][1].cause, 'ECONNRESET')
+  assert.equal(logs[1][1].status, 502)
+  assert.doesNotMatch(JSON.stringify(logs), /private|secret|bucket|Signature/)
+  await load('c', base + '?versionId=2&Signature=secret')
+  await load('d', base.replace('test-bucket', 'another-bucket') + '?versionId=1&Signature=secret')
+  await load('e', base.replace('one', 'two') + '?versionId=1&Signature=secret')
+  assert.equal(calls, 6)
+})
+
+test('Playground does not retry permanent errors or cache bad archives', async t => {
+  const root = tempDir(t)
+  const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/bad.zip?Signature=secret'
+  const load = fetchImpl => preparePlaygroundSkills([{ name: 'test-skill', obs_url }], root, { fetchImpl })
+  for (const status of [403, 404, 200, 200]) {
+    const fetchImpl = t.mock.fn(async () => new Response('invalid archive', { status }))
+    await assert.rejects(load(fetchImpl))
+    assert.equal(fetchImpl.mock.callCount(), 1)
+  }
+  const controller = new AbortController()
+  const fetchImpl = t.mock.fn(async () => new Response('', { status: 503 }))
+  const pending = preparePlaygroundSkills([{ name: 'test-skill', obs_url }], root,
+    { fetchImpl, signal: controller.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(fetchImpl.mock.callCount(), 1)
+})
+
+test('Playground refreshes unversioned plugin archives and isolates each extraction', async t => {
+  const root = tempDir(t)
+  const plugin = { name: 'review', id: '123', obs_url: 'https://example.obs.cn-north-4.myhuaweicloud.com/review.zip?Signature=test' }
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const fetchImpl = t.mock.fn(async () => new Response(zipSync({ 'index.mjs': Buffer.from('export function apply() {}') })))
+  const load = dir => preparePlaygroundPlugins([plugin], join(root, dir), { fetchImpl })
+  const [first] = await load('a')
+  const [second] = await load('b')
+  assert.notEqual(first.name, second.name)
+  assert.equal(fetchImpl.mock.callCount(), 1)
+  now += 30_001
+  await load('c')
+  assert.equal(fetchImpl.mock.callCount(), 2)
+})
+
+test('Playground rejects plugin traversal, missing entries and external main paths', async t => {
+  const root = tempDir(t)
+  const plugin = { name: 'review', id: '123', obs_url: 'https://example.obs.cn-north-4.myhuaweicloud.com/broken.zip?Signature=test' }
+  for (const entries of [{ '../escape.js': Buffer.from('x') }, { 'README.md': Buffer.from('x') },
+    { 'package.json': Buffer.from('{"main":"../escape.js"}'), 'index.js': Buffer.from('x') }]) {
+    const fetchImpl = t.mock.fn(async () => new Response(zipSync(entries)))
+    await assert.rejects(preparePlaygroundPlugins([plugin], root, { fetchImpl }))
+    assert.equal(fetchImpl.mock.callCount(), 1)
+  }
+  assert.deepEqual(readdirSync(root), [])
 })

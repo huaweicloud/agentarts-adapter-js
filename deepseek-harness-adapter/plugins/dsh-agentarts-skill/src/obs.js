@@ -70,6 +70,24 @@ export function createObsClient(credentials, endpoint) {
   })
 }
 
+// Restrict cache hits to canonical OBS objects. Other query options can
+// change the response (e.g. partNumber), so do not alias them to a full GET.
+export function playgroundObjectKey(value) {
+  const url = new URL(value)
+  const match = OBS_BUCKET_HOST.exec(url.hostname)
+  if (!match || url.protocol !== 'https:' || url.port || url.username || url.password ||
+      url.hash || url.pathname === '/') return
+  const versions = []
+  for (const [name, value] of url.searchParams) {
+    if (name === 'versionId') versions.push(value)
+    else if (!SIGNING_PARAMETER.test(name)) return
+  }
+  if (versions.length > 1) return
+  const version = versions[0] || null
+  return { key: JSON.stringify([match[1], decodeURIComponent(url.pathname.slice(1)), version]),
+    ttl: version && version !== 'null' ? 300_000 : 30_000 }
+}
+
 /** Leave supplied signatures intact and sign unsigned Huawei Cloud OBS object URLs for GET. */
 export async function playgroundObsDownloadUrl(value, { credentialFactory, signal } = {}) {
   const url = new URL(value)

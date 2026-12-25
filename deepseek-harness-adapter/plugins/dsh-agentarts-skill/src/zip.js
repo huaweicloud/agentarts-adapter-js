@@ -79,3 +79,24 @@ export function extractZip(bytes, ref, mountDir) {
   }
   return join(mountDir, targetRoot)
 }
+
+/** A self-contained DSH plugin at the archive root or inside one wrapper directory. */
+export function extractPluginZip(bytes, root) {
+  const entries = readZipEntries(bytes)
+  const first = entries[0]?.path.split('/')[0]
+  const prefix = first && entries.every(e => e.path.startsWith(first + '/')) ? first + '/' : ''
+  const files = new Map(entries.map(e => [e.path.slice(prefix.length), e.data]))
+  const manifest = files.get('package.json')
+  const main = manifest && JSON.parse(manifest.toString('utf8')).main
+  const entry = main == null ? ['index.mjs', 'index.js', 'index.cjs'].find(name => files.has(name))
+    : main.replace(/^\.\//, '')
+  if (!entry || !/\.[cm]?js$/.test(entry) || !files.has(entry)) throw new Error('Missing plugin entry')
+  for (const [path, data] of files) {
+    assertSafeEntry(path, data.length)
+    if (path.split('/').some(part => !part || part === '.')) throw new Error('Invalid plugin path')
+    const dest = join(root, path)
+    mkdirSync(dirname(dest), { recursive: true })
+    writeFileSync(dest, data, { flag: 'wx' })
+  }
+  return join(root, entry)
+}

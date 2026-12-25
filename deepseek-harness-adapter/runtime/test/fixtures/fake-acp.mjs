@@ -163,6 +163,14 @@ lines.on('line', (line) => {
             reply({ stopReason: 'end_turn' })
             return
         }
+        if (message.params.prompt[0]?.text === 'public-reasoning') {
+            for (const name of ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']) {
+                update({ sessionUpdate: 'tool_call', toolCallId: name, name, rawInput: { limit: 1, token: 'hidden-secret' } })
+                update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'in_progress' })
+                update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'completed', rawOutput: { ok: true, secret: 'hidden-secret' } })
+            }
+            update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PUBLIC_FIXTURE' } })
+        }
         if (message.params.prompt[0]?.text === 'permission') {
             const id = 'permission-' + message.id
             pending.set(sessionId, reply)

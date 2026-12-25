@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
+import type { ManagedAgentPlaygroundRequest } from './playground-resources.js'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
 import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
@@ -117,7 +117,7 @@ export class DshRunner implements HarnessRunner {
         authMode: ProtocolAuthMode = 'bearer_token') {
         const execution = AbortSignal.any([signal, this.shutdown.signal])
         execution.throwIfAborted()
-        // Only the deployment's Managed Chat mode can delegate resource authorization to the gateway.
+        // Only the transport's configured authentication mode can delegate resource authorization to the gateway.
         if (authMode !== 'trusted_gateway' && hasPlaygroundResourceOverrides(body)) {
             throw new RuntimeError('Playground resource overrides require a trusted gateway', {
                 code: 'playground_gateway_authorization_required', statusCode: 403,

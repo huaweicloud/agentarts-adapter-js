@@ -1,9 +1,27 @@
 import { RuntimeError } from '@agentarts/harness-dsh-runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
+import type { PlaygroundLimits } from '@huaweicloud/agentarts-protocol-managed-chat'
+
+export type { ManagedAgentPlaygroundRequest }
+
+export function playgroundLimits(env: NodeJS.ProcessEnv): PlaygroundLimits {
+    const limits: PlaygroundLimits = {}
+    for (const [field, suffix] of [
+        ['maxPlugins', 'PLUGINS'], ['maxSkills', 'SKILLS'],
+        ['maxMcpServers', 'MCP_SERVERS'], ['maxAllowedTools', 'ALLOWED_TOOLS'],
+    ] as const) {
+        const key = 'AGENTARTS_PLAYGROUND_MAX_' + suffix
+        const value = env[key]
+        if (value === undefined) continue
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('Invalid ' + key)
+        limits[field] = Number(value)
+    }
+    return limits
+}
 
 export function hasPlaygroundResourceOverrides(body: ManagedAgentPlaygroundRequest): boolean {
     return Boolean(body.model_config || body.tools?.mcp_config?.length ||
-        body.tools?.browser || body.tools?.code_interpreter || body.skills?.length)
+        body.tools?.browser || body.tools?.code_interpreter || body.skills?.length || body.plugins?.length)
 }
 
 export function endpointUrl(value: string, field: string, allowHttp = false): URL {
