@@ -252,7 +252,13 @@ export class DshRunner implements HarnessRunner {
 
     private applyMonitoringContextOnce(): void {
         if (this.monitoringApplied) return
-        this.runtime.config.acpEnv = applyMonitoringContext(this.runtime.config.acpEnv, readMonitoringContext())
+        const context = readMonitoringContext()
+        console.log(
+            `[agentarts] monitoring context: project=${context.projectId ?? ''} ` +
+            `workspace=${context.workspaceId ?? ''} user=${context.userId ?? ''} ` +
+            `channel=${context.channelId ?? ''}`,
+        )
+        this.runtime.config.acpEnv = applyMonitoringContext(this.runtime.config.acpEnv, context)
         this.monitoringApplied = true
     }
 }

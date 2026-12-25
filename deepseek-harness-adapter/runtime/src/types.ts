@@ -55,7 +55,7 @@ export interface RuntimeConfig {
     acpEnv: Record<string, string>
     requestTimeoutMs: number
     verbose: boolean
-    /** Capture-only by default; forward also writes DSH child stderr to the parent. */
+    /** Forward by default (real-time to the parent stderr); capture keeps only a bounded tail. */
     childStderr: 'capture' | 'forward'
     model?: string
     modelProvider?: string

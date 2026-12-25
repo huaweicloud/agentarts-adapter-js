@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { AcpError } from './errors.js'
+import { redactSensitive } from './redact.js'
 
 type JsonObject = Record<string, unknown>
 type NotificationHandler = (params: unknown) => void
@@ -146,7 +147,7 @@ export class AcpClient {
             this.finish(reason)
         })
         child.stderr.on('data', (chunk: Buffer) => {
-            const text = chunk.toString('utf8')
+            const text = redactSensitive(chunk.toString('utf8'))
             this.stderrTail = (this.stderrTail + text).slice(-16_384)
             if (this.options.forwardStderr) writeProcessStderr(`[dsh-acp] ${text}`)
         })

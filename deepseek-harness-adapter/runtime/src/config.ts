@@ -197,7 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                           ? systemModeRaw
                           : 'append',
               }
-    const childStderr = (stringEnv(env, 'DSH_ACP_CHILD_STDERR') ?? 'capture').trim().toLowerCase()
+    const childStderr = (stringEnv(env, 'DSH_ACP_CHILD_STDERR') ?? 'forward').trim().toLowerCase()
     if (childStderr !== 'capture' && childStderr !== 'forward') {
         throw new Error('DSH_ACP_CHILD_STDERR must be capture or forward')
     }
