@@ -67,7 +67,7 @@ function update(update) {
     })
 }
 
-lines.on('line', (line) => {
+lines.on('line', async (line) => {
     let message
     try {
         message = JSON.parse(line)
@@ -163,7 +163,20 @@ lines.on('line', (line) => {
             reply({ stopReason: 'end_turn' })
             return
         }
-        if (message.params.prompt[0]?.text === 'permission') {
+        if (message.params.prompt[0]?.text === 'public-reasoning') {
+            for (const name of ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']) {
+                update({ sessionUpdate: 'tool_call', toolCallId: name, name, status: 'in_progress', rawInput: { limit: 1, token: 'hidden-secret' } })
+                // Default DSH reports progress only on tool_call. Also exercise redundant updates.
+                if (name === 'plugin_lint') update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'in_progress' })
+                update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'completed', rawOutput: { ok: true, secret: 'hidden-secret' } })
+            }
+            update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PUBLIC_FIXTURE' } })
+        }
+        if (['permission', 'permission-after-text', 'late-permission'].includes(message.params.prompt[0]?.text)) {
+            if (message.params.prompt[0]?.text === 'late-permission')
+                await new Promise(resolve => setTimeout(resolve, 1700))
+            if (message.params.prompt[0]?.text === 'permission-after-text')
+                update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BEFORE' } })
             const id = 'permission-' + message.id
             pending.set(sessionId, reply)
             permissionReplies.set(id, result => {

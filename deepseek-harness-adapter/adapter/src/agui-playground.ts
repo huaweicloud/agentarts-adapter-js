@@ -1,0 +1,134 @@
+import { ToolDisplay } from './tool-display.js'
+import { randomUUID } from 'node:crypto'
+import { playgroundLimits } from './playground-resources.js'
+import { createPlaygroundRequestParser } from '@huaweicloud/agentarts-protocol-managed-chat'
+import { project, type RuntimeEvent, type TurnHandle, type ManagedQuestionAnswer } from '@agentarts/harness-dsh-runtime'
+import type { ExecutePlayground } from '@agentarts/harness-dsh-shared'
+import type { HarnessRunner } from './runner.js'
+import type { ProtocolAuthMode } from './protocol-options.js'
+import { turnQuestion, validateAnswers } from './turn-question.js'
+
+interface Paused {
+    turn: TurnHandle
+    iterator: AsyncIterator<RuntimeEvent>
+    question: NonNullable<ReturnType<typeof turnQuestion>>
+    timer: NodeJS.Timeout
+    messageOffset: number
+    thoughtOffset: number
+    tools: ToolDisplay
+}
+
+function answers(value: unknown): ManagedQuestionAnswer[] {
+    if (!Array.isArray(value) || !value.every(item => Array.isArray(item?.selected_options) &&
+        item.selected_options.length <= 50 && new Set(item.selected_options).size === item.selected_options.length &&
+        item.selected_options.every((s: unknown) => typeof s === 'string' && s.length && s.length <= 512) &&
+        (item.custom_input === undefined || typeof item.custom_input === 'string' && item.custom_input.length <= 1048576))) throw new Error('Invalid answers')
+    return value
+}
+
+export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPlayground']>,
+    mode: ProtocolAuthMode, env: NodeJS.ProcessEnv): ExecutePlayground {
+    const parsePlaygroundRequest = createPlaygroundRequestParser(playgroundLimits(env))
+    // The AG-UI host admits only resume IDs pending on the authenticated thread.
+    // Never persist child handles, credentials or configuration in a checkpoint.
+    const paused = new Map<string, Paused>()
+    return async (prompt, configuration, signal, publish, resume) => {
+        let turn: TurnHandle
+        let iterator: AsyncIterator<RuntimeEvent>
+        const pending = resume && paused.get(resume.interruptId)
+        let reply: ManagedQuestionAnswer[] = []
+        if (resume) {
+            if (!pending) {
+                if (resume.status === 'cancelled') return { output: '', stopReason: 'cancelled' }
+                throw new Error('Playground question expired')
+            }
+            // A failed AG-UI run keeps its pending interrupt. Validate before taking
+            // ownership so a corrected answer can be submitted with a new run ID.
+            if (resume.status === 'resolved') {
+                reply = answers(resume.payload)
+                validateAnswers(pending.question, reply)
+            }
+            paused.delete(resume.interruptId)
+            clearTimeout(pending.timer)
+            turn = pending.turn
+            iterator = pending.iterator
+        } else {
+            if (!prompt.trim() || !configuration || typeof configuration !== 'object' || Array.isArray(configuration)) {
+                throw new Error('Invalid Playground input')
+            }
+            const body = parsePlaygroundRequest({ ...configuration, query: prompt })
+            // The HTTP stream may close after an interrupt while the child waits for a resume.
+            const execution = new AbortController()
+            const abort = () => execution.abort()
+            signal.throwIfAborted()
+            signal.addEventListener('abort', abort, { once: true })
+            try { turn = await start(body, randomUUID(), execution.signal, mode) }
+            finally { signal.removeEventListener('abort', abort) }
+            iterator = turn.events[Symbol.asyncIterator]()
+        }
+        const cancel = () => turn.cancel()
+        signal.addEventListener('abort', cancel, { once: true })
+        const tools = pending?.tools ?? new ToolDisplay()
+        // Runtime results span the entire turn, while each resume opens a new AG-UI message.
+        const messageStart = pending?.messageOffset ?? 0
+        let messageOffset = messageStart
+        let thoughtOffset = pending?.thoughtOffset ?? 0
+        let suspended = false
+        try {
+            signal.throwIfAborted()
+            if (pending && !await pending.question.answer(reply, signal)) throw new Error('Playground question expired')
+            while (!signal.aborted) {
+                const next = await iterator.next()
+                if (next.done || signal.aborted) break
+                const event = next.value
+                if (event.type === 'managed_question' || event.type === 'permission_request') {
+                    const question = turnQuestion(turn, event)
+                    if (!question || paused.size >= 64) throw new Error('Cannot suspend Playground turn')
+                    const id = randomUUID()
+                    const now = Date.now()
+                    const expiresAt = Math.min(now + 300_000, event.type === 'permission_request' ? event.expiresAt : Infinity)
+                    const timer = setTimeout(() => { paused.delete(id); cancel() }, Math.max(0, expiresAt - now)).unref()
+                    paused.set(id, { turn, iterator, question, timer, messageOffset, thoughtOffset, tools })
+                    const clear = () => { clearTimeout(timer); paused.delete(id) }
+                    void turn.result.then(clear, clear)
+                    suspended = true
+                    return { interrupt: { id, reason: question.source, message: question.questions[0]?.question ?? '',
+                        metadata: { questions: question.questions }, expiresAt: new Date(expiresAt).toISOString() } }
+                }
+                if (event.type === 'text_delta' && event.channel === 'thought') {
+                    if (event.token || (event.offset !== undefined && event.offset !== thoughtOffset)) continue
+                    thoughtOffset += event.delta.length
+                }
+                if (event.type === 'text_delta' && event.channel === 'message') {
+                    if (event.token || (event.offset !== undefined && event.offset !== messageOffset)) continue
+                    messageOffset += event.delta.length
+                }
+                if (event.type === 'tool_call') {
+                    const call = tools.start(event.toolCallId, event.name ?? event.title, event.rawInput)
+                    if (!call) continue
+                    publish({ type: event.type, toolCallId: call.tool_call_id, name: event.name ?? event.title, rawInput: call.arguments })
+                    if (event.status === 'in_progress' && tools.update(event.toolCallId, event.status, undefined))
+                        publish({ type: 'tool_call_update', toolCallId: event.toolCallId, status: event.status })
+                    continue
+                }
+                if (event.type === 'tool_call_update') {
+                    const tool = tools.update(event.toolCallId, event.status, event.rawOutput ?? event.content)
+                    if (tool) publish({ type: event.type, toolCallId: event.toolCallId, status: event.status, rawOutput: tool.result })
+                    continue
+                }
+                if (event.type !== 'error' && event.type !== 'run_finished') publish(project(event))
+            }
+            const result = await turn.result
+            if (!result.ok && !signal.aborted) throw new Error('Playground turn failed')
+            if (result.ok && !signal.aborted && result.thought?.length > thoughtOffset)
+                publish({ type: 'text_delta', channel: 'thought', delta: result.thought.slice(thoughtOffset) })
+            return { output: result.output.slice(messageStart), stopReason: result.stopReason }
+        } finally {
+            signal.removeEventListener('abort', cancel)
+            if (!suspended) {
+                turn.cancel()
+                await turn.result
+            }
+        }
+    }
+}

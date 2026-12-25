@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { EventType, createAguiAgent } from '@huaweicloud/agentarts-protocol-agui'
 import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import type { ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
+import type { ExecutePlayground, ProtocolEvent, ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
 
 type AguiOptions = Parameters<typeof createAguiAgent>[0]
-type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins'> & { executeTurn: ExecuteProtocolTurn }
+type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins'> & { executeTurn: ExecuteProtocolTurn; executePlayground?: ExecutePlayground }
 interface AgentArtsHost {
     app: AgentArtsRuntimeApp
     protocolOptions(): ProtocolOptions
@@ -16,16 +16,35 @@ export const inject = ['agentArtsHost']
 export function apply(ctx: ProtocolContext<AgentArtsHost>, config: { maxRequests?: number } = {}) {
     const host = ctx.get('agentArtsHost')
     ctx.effect(() => {
-        const registration = host.app.registerProtocol(createAguiProtocol(host.protocolOptions(), config.maxRequests ?? 64))
-        return () => registration.dispose()
+        const options = host.protocolOptions()
+        const limit = config.maxRequests ?? 64
+        const registration = host.app.registerProtocol(createAguiProtocol(options, limit))
+        try {
+            const debug = options.executePlayground && host.app.registerProtocol(createAguiPlaygroundProtocol(options, limit))
+            return async () => { await Promise.all([debug?.dispose(), registration.dispose()]) }
+        } catch (error) {
+            void registration.dispose()
+            throw error
+        }
     }, 'agentarts.agui')
 }
 
-export function createAguiProtocol({ executeTurn, ...options }: ProtocolOptions, maxRequests?: number) {
-    return createAguiAgent({ ...options, maxRequests, async execute(input, ctx) {
+export function createAguiProtocol(options: ProtocolOptions, maxRequests?: number) {
+    return protocol(options, maxRequests, false)
+}
+
+export function createAguiPlaygroundProtocol(options: ProtocolOptions, maxRequests?: number) {
+    if (!options.executePlayground) throw new Error('Missing Playground executor')
+    return protocol(options, maxRequests, true)
+}
+
+function protocol({ executeTurn, executePlayground, ...options }: ProtocolOptions, maxRequests: number | undefined, debug: boolean) {
+    const path = debug ? '/ag-ui/playground' : '/ag-ui'
+    return createAguiAgent({ ...options, path, maxRequests, async execute(input, ctx) {
+        const resume = debug ? ctx.resume[0] : undefined
         const last = input.messages.at(-1)
-        if (last?.role !== 'user') throw new Error('Expected a user message at the end of the turn')
-        const content = last.content
+        if (!resume && last?.role !== 'user') throw new Error('Expected a user message at the end of the turn')
+        const content = last?.role === 'user' && !resume ? last.content : ''
         const prompt = typeof content === 'string' ? content : (content ?? []).map(part => {
             if (part.type !== 'text') throw new Error('Only text input is supported')
             return part.text
@@ -36,7 +55,31 @@ export function createAguiProtocol({ executeTurn, ...options }: ProtocolOptions,
         let text = ''
         let opened = false
         let corrected = false
-        const result = await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, e => {
+        let reasoningId: string | undefined
+        let sent = 0
+        const endReasoning = () => {
+            if (!reasoningId) return
+            ctx.emit({ type: EventType.REASONING_MESSAGE_END, messageId: reasoningId })
+            ctx.emit({ type: EventType.REASONING_END, messageId: reasoningId })
+            reasoningId = undefined
+        }
+        const reasoning = (delta: string) => {
+            if (!delta) return
+            if (!reasoningId) {
+                reasoningId = randomUUID()
+                ctx.emit({ type: EventType.REASONING_START, messageId: reasoningId })
+                ctx.emit({ type: EventType.REASONING_MESSAGE_START, role: 'reasoning', messageId: reasoningId })
+            }
+            ctx.emit({ type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta })
+            sent += delta.length
+        }
+        const publish = (e: ProtocolEvent) => {
+            if (debug && e.type === 'text_delta' && e.channel === 'thought') {
+                if (!e.token && typeof e.delta === 'string') reasoning(e.delta)
+                return
+            }
+            if (e.type === 'tool_call' || e.type === 'tool_call_update' ||
+                (e.type === 'text_delta' && e.channel === 'message')) endReasoning()
             if (e.type === 'text_delta' && e.channel === 'message') {
                 if (!opened) {
                     ctx.emit({ type: EventType.TEXT_MESSAGE_START, role: 'assistant', messageId: textId })
@@ -54,15 +97,28 @@ export function createAguiProtocol({ executeTurn, ...options }: ProtocolOptions,
                 ctx.emit({ type: EventType.TOOL_CALL_ARGS, toolCallId: id, delta: args })
                 ctx.emit({ type: EventType.TOOL_CALL_END, toolCallId: id })
                 history.push({ role: 'assistant', id: randomUUID(), toolCalls: [{ id, type: 'function', function: { name, arguments: args } }] })
+            } else if (debug && e.type === 'tool_call_update' && e.status === 'in_progress') {
+                ctx.emit({ type: EventType.CUSTOM, name: 'chat.tool_update', value: {
+                    tool_call_id: e.toolCallId, status: e.status,
+                } })
             } else if (e.type === 'tool_call_update' && ['completed', 'failed'].includes(String(e.status))) {
                 const id = String(e.toolCallId), messageId = randomUUID()
                 const content = JSON.stringify(e.rawOutput ?? e.content ?? e.status)
                 ctx.emit({ type: EventType.TOOL_CALL_RESULT, messageId, toolCallId: id, content })
                 history.push({ role: 'tool', id: messageId, toolCallId: id, content })
             }
-        })
+        }
+        const props: unknown = input.forwardedProps
+        const configuration = props && typeof props === 'object' && 'playground' in props ? props.playground : {}
+        const result = debug
+            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume)
+            : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
+        endReasoning()
+        if (debug && process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true')
+            console.info('[reasoning-diagnostics]', { stage: 'agui', chars: sent })
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
         if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }
+        if ('interrupt' in result) return ctx.interrupt([result.interrupt])
         if (!opened && result.output) ctx.emitText(result.output)
         else if (corrected || text !== result.output) {
             history.push({ role: 'assistant', id: textId, content: result.output })

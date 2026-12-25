@@ -1,3 +1,7 @@
+import type { TurnHandle } from '@agentarts/harness-dsh-runtime'
+import type { ManagedAgentPlaygroundRequest } from './playground-resources.js'
+import type { ProtocolAuthMode } from './protocol-options.js'
+
 /** Execution contract used by the platform transports. One active turn per session. */
 export interface HarnessRequest {
     sessionId: string
@@ -30,6 +34,8 @@ export interface HarnessTurn {
 }
 
 export interface HarnessRunner {
+    runPlayground?(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
+        authMode?: ProtocolAuthMode): Promise<TurnHandle>
     runTurn(request: HarnessRequest, signal?: AbortSignal): Promise<HarnessTurn>
     start(): Promise<void>
     readonly ready: boolean

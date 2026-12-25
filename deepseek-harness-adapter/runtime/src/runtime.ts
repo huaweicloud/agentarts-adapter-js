@@ -355,7 +355,34 @@ export class AcpRuntime {
             verbose: this.config.verbose,
             forwardStderr: this.config.childStderr === 'forward',
         })
-        client.onNotification('session/update', (params) => this.routeUpdate(params))
+        const diagnostics = this.config.acpEnv.AGENTARTS_REASONING_DIAGNOSTICS === 'true'
+        if (diagnostics) client.onNotification('agentarts/reasoning_counts', params => {
+            const counts = params as Record<string, unknown> | null
+            // Only accept fixed counters. The child may also run untrusted plugins.
+            const count = (key: string) => {
+                const value = counts?.[key]
+                return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+            }
+            if (count('dshChars')) {
+                console.info('[reasoning-diagnostics]', { stage: 'dsh', chars: count('dshChars') })
+                return
+            }
+            console.info('[reasoning-diagnostics]', {
+                stage: 'model', chunks: count('chunks'), chars: count('chars'),
+                legacy: count('legacy'), content: count('content'),
+            })
+        })
+        client.onNotification('session/update', (params) => {
+            if (diagnostics) {
+                const update = (params as { update?: { sessionUpdate?: unknown; content?: unknown } } | null)?.update
+                if (update?.sessionUpdate === 'agent_thought_chunk') {
+                    const meta = (update as { _meta?: Record<string, unknown> })._meta
+                    console.info('[reasoning-diagnostics]', { stage: 'acp', token: meta?.['dsh-acp/token'] === true,
+                        chars: textOf(update.content).length })
+                }
+            }
+            this.routeUpdate(params)
+        })
         client.onRequest('session/request_permission', (params) =>
             this.routePermission(params),
         )
@@ -980,7 +1007,12 @@ class PromptRun implements PromptRunHooks {
             !this.interactivePermissions && typeof toolCall?.toolCallId === 'string'
                 ? toolCall.toolCallId
                 : randomUUID()
-        const expiresAt = Date.now() + (this.request.permission?.timeoutMs ?? this.runtime.config.permission.timeoutMs)
+        const approvalMs = this.request.permission?.timeoutMs ?? this.runtime.config.permission.timeoutMs
+        // Waiting for approval consumes the running prompt's budget. A paused
+        // prompt has no active deadline until its timer is restarted.
+        const remainingMs = this.timer === null ? Infinity
+            : Math.max(0, Math.floor(this.timeRemaining - (performance.now() - this.timeStarted)))
+        const expiresAt = Date.now() + Math.min(approvalMs, remainingMs)
         const request = { requestId, sessionId: this.entry.key, toolCall: params.toolCall, options }
         this.emit({
             type: 'permission_request',

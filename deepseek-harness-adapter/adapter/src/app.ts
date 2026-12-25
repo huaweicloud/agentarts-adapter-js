@@ -1,5 +1,5 @@
 import { mountHostedA2a } from '@agentarts/dsh-agentarts-a2a'
-import { createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
+import { createAguiPlaygroundProtocol, createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
 import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { prepareHostedHarness } from './hosted.js'
 import { createProtocolOptions, readProtocolAuthMode } from './protocol-options.js'
@@ -16,6 +16,7 @@ function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessR
     const options = createProtocolOptions(runner, env, mode, policy)
     const publicBase = env.AGENTARTS_PROTOCOL_PUBLIC_ORIGIN || 'http://127.0.0.1:' + mainPort
     app.use(createAguiProtocol(options))
+    if (options.executePlayground) app.use(createAguiPlaygroundProtocol(options))
     mountHostedA2a(app, options, publicBase)
 }
 
