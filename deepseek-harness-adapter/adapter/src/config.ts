@@ -483,7 +483,7 @@ export function applyProjectMemory(env: Record<string, string>, memory: MemorySe
   if (memory) {
     next['AGENTARTS_MEMORY_SPACE_ID'] = memory.spaceId;
     if (memory.endpoint !== undefined) next['AGENTARTS_MEMORY_DATA_ENDPOINT'] = memory.endpoint;
-    next[MEMORY_AUTH_TYPE_ENV] = 'iam';
+    next[MEMORY_AUTH_TYPE_ENV] = memory.authType ?? 'iam';
   } else {
     delete next['AGENTARTS_MEMORY_SPACE_ID'];
     delete next['AGENTARTS_MEMORY_DATA_ENDPOINT'];

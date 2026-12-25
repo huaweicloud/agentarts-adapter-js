@@ -59,6 +59,8 @@ export interface MemorySettings {
   readonly credentialProviderName?: string;
   /** Strategy id required by backends that reject direct writes without one. */
   readonly strategyId?: string;
+  /** Data-plane auth type (`iam` | `api_key`), taken from `ShowCoreSpace.auth_type`. */
+  readonly authType?: string;
 }
 
 /** DSH workspace and profile settings, separate from agent_metadata. */

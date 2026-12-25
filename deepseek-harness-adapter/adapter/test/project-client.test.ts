@@ -96,6 +96,7 @@ describe('resolveProjectScoping', () => {
       spaceId: 'space-1',
       name: 'Project memory',
       endpoint: 'memory-private.example.com',
+      authType: 'iam',
     });
     expect(scoping.knowledgeBases).toEqual([
       { id: 'kb-1', name: '手册', auth_type: 'IAM', endpoint: 'kb-1.example.com' },

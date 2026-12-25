@@ -199,10 +199,14 @@ export interface ProjectScoping {
 function memoryFromSpace(space: CoreSpace, fallbackSpaceId: string): MemorySettings {
     const endpoint = firstNonEmpty(space.private_access?.domain_name, space.public_access?.domain_name)
     const spaceId = typeof space.id === 'string' && space.id !== '' ? space.id : fallbackSpaceId
+    const authType = typeof space.auth_type === 'string' && space.auth_type.trim() !== ''
+        ? space.auth_type.trim().toLowerCase()
+        : undefined
     return {
         spaceId,
         ...(typeof space.name === 'string' && space.name !== '' ? { name: space.name } : {}),
         ...(endpoint ? { endpoint } : {}),
+        ...(authType ? { authType } : {}),
     }
 }
 
