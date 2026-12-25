@@ -246,7 +246,8 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
     let service: ReturnType<typeof startHostedHarness> | undefined
     try {
-        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir, DSH_ACP_APPROVAL_TIMEOUT_MS: '2500',
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_PROMPT_TIMEOUT_MS: '3000', DSH_ACP_APPROVAL_TIMEOUT_MS: '2500',
             DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
         const dsh = new DshRunner(config)
         const debug = vi.spyOn(dsh, 'runPlayground')
@@ -294,9 +295,22 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             forwardedProps: { playground: { plugins: [{}] } } })
         expect(invalid).toContain('RUN_ERROR')
         expect(debug).toHaveBeenCalledTimes(1)
-        const expiring = await send('/ag-ui/playground', { ...input, runId: 'expiring' })
-        const expired = frames(expiring).at(-1).outcome.interrupts[0]
-        expect(Date.parse(expired.expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
+        // Approval arrives 1.7s into a 3s prompt, leaving less than the 2.5s approval budget.
+        const lateApproval = async (runId: string) => {
+            const stream = await send('/ag-ui/playground', { ...input, runId,
+                messages: [{ id: runId, role: 'user', content: 'late-permission' }] })
+            const interrupt = frames(stream).at(-1).outcome.interrupts[0]
+            const remaining = Date.parse(interrupt.expiresAt) - Date.now()
+            expect(remaining).toBeGreaterThan(0)
+            expect(remaining).toBeLessThanOrEqual(1350)
+            return interrupt
+        }
+        const late = await lateApproval('late')
+        const accepted = await send('/ag-ui/playground', { threadId: 'debug', runId: 'accept-late', messages: [],
+            resume: [{ interruptId: late.id, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] })
+        expect(accepted).toContain('allow-once')
+        expect(accepted).toContain('RUN_FINISHED')
+        const expired = await lateApproval('expiring')
         await new Promise(resolve => setTimeout(resolve, Date.parse(expired.expiresAt) - Date.now() + 50))
         const cancelled = await send('/ag-ui/playground', { threadId: 'debug', runId: 'cancel', messages: [],
             resume: [{ interruptId: expired.id, status: 'cancelled' }] })

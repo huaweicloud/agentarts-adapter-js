@@ -67,7 +67,7 @@ function update(update) {
     })
 }
 
-lines.on('line', (line) => {
+lines.on('line', async (line) => {
     let message
     try {
         message = JSON.parse(line)
@@ -172,7 +172,9 @@ lines.on('line', (line) => {
             }
             update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PUBLIC_FIXTURE' } })
         }
-        if (['permission', 'permission-after-text'].includes(message.params.prompt[0]?.text)) {
+        if (['permission', 'permission-after-text', 'late-permission'].includes(message.params.prompt[0]?.text)) {
+            if (message.params.prompt[0]?.text === 'late-permission')
+                await new Promise(resolve => setTimeout(resolve, 1700))
             if (message.params.prompt[0]?.text === 'permission-after-text')
                 update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BEFORE' } })
             const id = 'permission-' + message.id

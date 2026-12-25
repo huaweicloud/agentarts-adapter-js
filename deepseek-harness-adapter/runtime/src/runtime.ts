@@ -1007,7 +1007,12 @@ class PromptRun implements PromptRunHooks {
             !this.interactivePermissions && typeof toolCall?.toolCallId === 'string'
                 ? toolCall.toolCallId
                 : randomUUID()
-        const expiresAt = Date.now() + (this.request.permission?.timeoutMs ?? this.runtime.config.permission.timeoutMs)
+        const approvalMs = this.request.permission?.timeoutMs ?? this.runtime.config.permission.timeoutMs
+        // Waiting for approval consumes the running prompt's budget. A paused
+        // prompt has no active deadline until its timer is restarted.
+        const remainingMs = this.timer === null ? Infinity
+            : Math.max(0, Math.floor(this.timeRemaining - (performance.now() - this.timeStarted)))
+        const expiresAt = Date.now() + Math.min(approvalMs, remainingMs)
         const request = { requestId, sessionId: this.entry.key, toolCall: params.toolCall, options }
         this.emit({
             type: 'permission_request',
