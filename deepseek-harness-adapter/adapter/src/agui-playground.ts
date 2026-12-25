@@ -13,6 +13,7 @@ interface Paused {
     iterator: AsyncIterator<RuntimeEvent>
     question: NonNullable<ReturnType<typeof turnQuestion>>
     timer: NodeJS.Timeout
+    messageOffset: number
     thoughtOffset: number
     tools: ToolDisplay
 }
@@ -68,6 +69,9 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
         const cancel = () => turn.cancel()
         signal.addEventListener('abort', cancel, { once: true })
         const tools = pending?.tools ?? new ToolDisplay()
+        // Runtime results span the entire turn, while each resume opens a new AG-UI message.
+        const messageStart = pending?.messageOffset ?? 0
+        let messageOffset = messageStart
         let thoughtOffset = pending?.thoughtOffset ?? 0
         let suspended = false
         try {
@@ -81,22 +85,30 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
                     const question = turnQuestion(turn, event)
                     if (!question || paused.size >= 64) throw new Error('Cannot suspend Playground turn')
                     const id = randomUUID()
-                    const ttl = 300_000
-                    const timer = setTimeout(() => { paused.delete(id); cancel() }, ttl).unref()
-                    paused.set(id, { turn, iterator, question, timer, thoughtOffset, tools })
+                    const now = Date.now()
+                    const expiresAt = Math.min(now + 300_000, event.type === 'permission_request' ? event.expiresAt : Infinity)
+                    const timer = setTimeout(() => { paused.delete(id); cancel() }, Math.max(0, expiresAt - now)).unref()
+                    paused.set(id, { turn, iterator, question, timer, messageOffset, thoughtOffset, tools })
                     const clear = () => { clearTimeout(timer); paused.delete(id) }
                     void turn.result.then(clear, clear)
                     suspended = true
                     return { interrupt: { id, reason: question.source, message: question.questions[0]?.question ?? '',
-                        metadata: { questions: question.questions }, expiresAt: new Date(Date.now() + ttl).toISOString() } }
+                        metadata: { questions: question.questions }, expiresAt: new Date(expiresAt).toISOString() } }
                 }
                 if (event.type === 'text_delta' && event.channel === 'thought') {
                     if (event.token || (event.offset !== undefined && event.offset !== thoughtOffset)) continue
                     thoughtOffset += event.delta.length
                 }
+                if (event.type === 'text_delta' && event.channel === 'message') {
+                    if (event.token || (event.offset !== undefined && event.offset !== messageOffset)) continue
+                    messageOffset += event.delta.length
+                }
                 if (event.type === 'tool_call') {
                     const call = tools.start(event.toolCallId, event.name ?? event.title, event.rawInput)
-                    if (call) publish({ type: event.type, toolCallId: call.tool_call_id, name: event.name ?? event.title, rawInput: call.arguments })
+                    if (!call) continue
+                    publish({ type: event.type, toolCallId: call.tool_call_id, name: event.name ?? event.title, rawInput: call.arguments })
+                    if (event.status === 'in_progress' && tools.update(event.toolCallId, event.status, undefined))
+                        publish({ type: 'tool_call_update', toolCallId: event.toolCallId, status: event.status })
                     continue
                 }
                 if (event.type === 'tool_call_update') {
@@ -110,7 +122,7 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
             if (!result.ok && !signal.aborted) throw new Error('Playground turn failed')
             if (result.ok && !signal.aborted && result.thought?.length > thoughtOffset)
                 publish({ type: 'text_delta', channel: 'thought', delta: result.thought.slice(thoughtOffset) })
-            return result
+            return { output: result.output.slice(messageStart), stopReason: result.stopReason }
         } finally {
             signal.removeEventListener('abort', cancel)
             if (!suspended) {

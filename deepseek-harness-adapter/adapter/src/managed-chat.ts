@@ -111,6 +111,10 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 if (!tool_call) continue
                 await record(key, ctx, state, { role: 'assistant', event_type: 'chat.tool_call', tool_call })
                 yield { event: 'chat.tool_call', data: { ...correlation, tool_call } }
+                if (event.status === 'in_progress' && state.tools.update(event.toolCallId, event.status, undefined)) {
+                    yield { event: 'chat.tool_update', data: { ...correlation, tool_call_id: tool_call.tool_call_id,
+                        tool_name: tool_call.name, status: event.status } }
+                }
             } else if (event.type === 'tool_call_update' && typeof event.toolCallId === 'string') {
                 const tool = state.tools.update(event.toolCallId, event.status, event.rawOutput ?? event.content)
                 if (!tool) continue

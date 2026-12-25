@@ -1,7 +1,8 @@
+import { parse } from 'yaml'
 import { zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { on, once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -245,7 +246,7 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
     let service: ReturnType<typeof startHostedHarness> | undefined
     try {
-        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir, DSH_ACP_APPROVAL_TIMEOUT_MS: '2500',
             DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
         const dsh = new DshRunner(config)
         const debug = vi.spyOn(dsh, 'runPlayground')
@@ -263,25 +264,43 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             expect(response.status, text).toBe(200)
             return text
         }
+        const frames = (sse: string) => sse.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
         const input = { threadId: 'debug', runId: 'first',
-            messages: [{ id: 'u', role: 'user', content: 'permission' }],
+            messages: [{ id: 'u', role: 'user', content: 'permission-after-text' }],
             forwardedProps: { playground: { system_prompt: 'debug only', query: 'ignored', allowed_tools: [] } } }
         const first = await send('/ag-ui/playground', input)
         expect(first).toContain('permission_interrupt')
-        expect(debug).toHaveBeenCalledWith({ query: 'permission', system_prompt: 'debug only', allowed_tools: [] },
+        expect(debug).toHaveBeenCalledWith({ query: 'permission-after-text', system_prompt: 'debug only', allowed_tools: [] },
             expect.any(String), expect.any(AbortSignal), 'trusted_gateway')
-        const interruptId = JSON.parse(first.split('data:').at(-1)!).outcome.interrupts[0].id
+        const { id: interruptId, expiresAt } = frames(first).at(-1).outcome.interrupts[0]
+        expect(Date.parse(expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
+        expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now())
+        const before = frames(first).find(frame => frame.type === 'TEXT_MESSAGE_CONTENT')
+        expect(before.delta).toBe('BEFORE')
         const rejected = await send('/ag-ui/playground', { threadId: 'debug', runId: 'bad-answer', messages: [],
             resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Always allow'] }] }] })
         expect(rejected).toContain('RUN_ERROR')
-        const resumed = await send('/ag-ui/playground', { threadId: 'debug', runId: 'second', messages: [],
-            resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] })
+        const answer = { threadId: 'debug', runId: 'second',
+            messages: [...input.messages, { role: 'assistant', id: before.messageId, content: before.delta }],
+            resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] }
+        const resumed = await send('/ag-ui/playground', answer)
+        expect(resumed).not.toContain('BEFORE')
+        const replay = await send('/ag-ui/playground', answer)
+        expect(replay).toContain('allow-once')
+        expect(replay.match(/BEFORE/g)).toHaveLength(1)
         expect(resumed).toContain('allow-once')
         expect(resumed).toContain('RUN_FINISHED')
         const invalid = await send('/ag-ui/playground', { ...input, runId: 'third',
             forwardedProps: { playground: { plugins: [{}] } } })
         expect(invalid).toContain('RUN_ERROR')
         expect(debug).toHaveBeenCalledTimes(1)
+        const expiring = await send('/ag-ui/playground', { ...input, runId: 'expiring' })
+        const expired = frames(expiring).at(-1).outcome.interrupts[0]
+        expect(Date.parse(expired.expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
+        await new Promise(resolve => setTimeout(resolve, Date.parse(expired.expiresAt) - Date.now() + 50))
+        const cancelled = await send('/ag-ui/playground', { threadId: 'debug', runId: 'cancel', messages: [],
+            resume: [{ interruptId: expired.id, status: 'cancelled' }] })
+        expect(cancelled).toContain('RUN_FINISHED')
         const logs = vi.spyOn(console, 'info').mockImplementation(() => {})
         try {
             vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', undefined)
@@ -293,9 +312,16 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
                 'REASONING_MESSAGE_END', 'REASONING_END',
             ].map(type => JSON.stringify({ type }).slice(1, -1)))
             expect(thought).toContain('RUN_FINISHED')
+            const spec = parse(await readFile(new URL('../../plugins/dsh-agentarts-agui/managedagent-agui-dataplane-api.yaml', import.meta.url), 'utf8'))
+            for (const frame of [...frames(thought), ...frames(replay)])
+                expect(spec.components.schemas.RunEvent.properties.type.enum).toContain(frame.type)
             expect(thought).not.toContain('hidden-secret')
             expect(thought.match(/chat.tool_update/g)).toHaveLength(2)
-            for (const name of ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']) {
+            const names = ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']
+            for (const name of names) {
+                expect(frames(thought).filter(e => e.toolCallId === name || e.value?.tool_call_id === name)
+                    .map(e => e.name ?? e.type)).toEqual(['TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TOOL_CALL_END',
+                        'chat.tool_update', 'TOOL_CALL_RESULT'])
                 expect(thought).toContain('"toolCallName":"' + name + '"')
                 expect(thought).toContain('"tool_call_id":"' + name + '"')
             }
@@ -303,6 +329,14 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             expect(diagnostics()).toEqual([])
             vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', 'true')
             const chat = await send('/v1/chat/playground', { query: 'public-reasoning' }, 'chat-debug')
+            const activity = chat.split(/\r?\n\r?\n/).filter(block => block.includes('event: chat.tool_'))
+            expect(activity.map(block => {
+                const [data] = frames(block)
+                return [block.match(/event: (chat\.tool_\w+)/)?.[1], data.tool_call?.tool_call_id ?? data.tool_call_id]
+            })).toEqual([
+                ...names.flatMap(id => [['chat.tool_call', id], ['chat.tool_update', id], ['chat.tool_result', id]]),
+                ['chat.tool_call', 'call-1'], ['chat.tool_result', 'call-1'],
+            ])
             expect(chat.match(/event: chat.reasoning/g)).toHaveLength(1)
             expect(chat.match(/PUBLIC_FIXTURE/g)).toHaveLength(1)
             expect(diagnostics().map(args => args[1])).toEqual([
@@ -333,7 +367,7 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
         vi.unstubAllEnvs()
         await rm(dir, { recursive: true, force: true })
     }
-}, 20000)
+}, 30000)
 
 it('delivers platform and headerless identifiers to DSH for concurrent A2A and AG-UI requests', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
