@@ -45,6 +45,9 @@ export const KNOWLEDGE_BASE_CHILD_ENV: readonly string[] = [
   'DSH_KNOWLEDGE_BASE_CONFIG', 'DSH_KNOWLEDGE_BASE_ENABLED', 'DSH_KNOWLEDGE_BASE_TIMEOUT_MS',
 ];
 
+/** Memory auth type consumed by the dsh-agentarts-memory plugin (`iam` | `api_key`). */
+export const MEMORY_AUTH_TYPE_ENV = 'AGENTARTS_MEMORY_AUTH_TYPE';
+
 /** Environment values that hold JSON and are redacted field by field. */
 const JSON_ENV: readonly string[] = [
   AGENT_METADATA_ENV, AGENT_METADATA_ALIAS_ENV, 'DSH_KNOWLEDGE_BASE_CONFIG',
@@ -466,6 +469,65 @@ export function buildChildEnv(
     env[mcpHeadersEnvName(mcp.serverName)] = JSON.stringify(headers);
   }
   return env;
+}
+
+/**
+ * Overlay a project's resolved memory space onto an already-built child env.
+ * Project memory is IAM-authenticated: it replaces the space id and endpoint,
+ * switches `AGENTARTS_MEMORY_AUTH_TYPE` to `iam`, and drops the agent's
+ * data-plane API key. A project with no bound memory clears the agent's space
+ * rather than falling back to it.
+ */
+export function applyProjectMemory(env: Record<string, string>, memory: MemorySettings | undefined): Record<string, string> {
+  const next = { ...env };
+  if (memory) {
+    next['AGENTARTS_MEMORY_SPACE_ID'] = memory.spaceId;
+    if (memory.endpoint !== undefined) next['AGENTARTS_MEMORY_DATA_ENDPOINT'] = memory.endpoint;
+    next[MEMORY_AUTH_TYPE_ENV] = 'iam';
+  } else {
+    delete next['AGENTARTS_MEMORY_SPACE_ID'];
+    delete next['AGENTARTS_MEMORY_DATA_ENDPOINT'];
+    delete next[MEMORY_AUTH_TYPE_ENV];
+  }
+  delete next['HUAWEICLOUD_SDK_MEMORY_API_KEY'];
+  return next;
+}
+
+/** Overlay a project's knowledge bases; an empty project clears the agent's list. */
+export function applyProjectKnowledgeBases(env: Record<string, string>, knowledgeBases: readonly unknown[]): Record<string, string> {
+  const next = { ...env };
+  if (knowledgeBases.length > 0) {
+    next['DSH_KNOWLEDGE_BASE_CONFIG'] = JSON.stringify(knowledgeBases);
+  } else {
+    delete next['DSH_KNOWLEDGE_BASE_CONFIG'];
+  }
+  return next;
+}
+
+/** Request-scoped gateway context env names the monitoring/observability side reads. */
+export const MONITORING_CONTEXT_ENV = {
+  projectId: 'AGENTARTS_AGENT_PROJECT_ID',
+  workspaceId: 'AGENTARTS_WORKSPACE_ID',
+  userId: 'AGENTARTS_USER_ID',
+  channelId: 'AGENTARTS_CHANNEL_ID',
+} as const;
+
+/** Values extracted from the gateway request headers, exposed to the monitoring side. */
+export interface MonitoringContext {
+  projectId?: string | null
+  workspaceId?: string | null
+  userId?: string | null
+  channelId?: string | null
+}
+
+/** Overlay the request-scoped gateway context onto the child env. */
+export function applyMonitoringContext(env: Record<string, string>, ctx: MonitoringContext): Record<string, string> {
+  const next = { ...env };
+  if (ctx.projectId) next[MONITORING_CONTEXT_ENV.projectId] = ctx.projectId;
+  if (ctx.workspaceId) next[MONITORING_CONTEXT_ENV.workspaceId] = ctx.workspaceId;
+  if (ctx.userId) next[MONITORING_CONTEXT_ENV.userId] = ctx.userId;
+  if (ctx.channelId) next[MONITORING_CONTEXT_ENV.channelId] = ctx.channelId;
+  return next;
 }
 
 function sensitiveKey(key: string): boolean {

@@ -1,13 +1,15 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
-import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
+import { applyMonitoringContext, applyProjectKnowledgeBases, applyProjectMemory, type MonitoringContext } from './config.js'
 import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { runPlaygroundTurn } from './playground.js'
 import { hasPlaygroundResourceOverrides } from './playground-resources.js'
+import { ProjectError } from './project-client.js'
 import type { ProtocolAuthMode } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
@@ -40,20 +42,61 @@ async function resolveProjectDir(root: string, requested: string): Promise<strin
     return candidate
 }
 
+/** Request-scoped runtime context the SDK populates from the gateway headers. */
+interface RuntimeHeaderContext {
+    getProjectId?: () => string | null
+    getWorkspaceId?: () => string | null
+    getUserId?: () => string | null
+    getChannelId?: () => string | null
+}
+
+function runtimeContext(): RuntimeHeaderContext {
+    return AgentArtsRuntimeContext as unknown as RuntimeHeaderContext
+}
+
+/**
+ * Read the request-scoped project id. The SDK exposes it on the runtime context
+ * once the project/workspace/channel headers ship; until then this degrades to
+ * "no project" so the agent's own memory still applies.
+ */
+function readProjectId(): string | null {
+    const ctx = runtimeContext()
+    return typeof ctx.getProjectId === 'function' ? ctx.getProjectId() : null
+}
+
+/** Read the gateway context the monitoring side consumes via environment variables. */
+function readMonitoringContext(): MonitoringContext {
+    const ctx = runtimeContext()
+    const read = (getter?: () => string | null): string | null =>
+        typeof getter === 'function' ? getter() : null
+    return {
+        projectId: read(ctx.getProjectId),
+        workspaceId: read(ctx.getWorkspaceId),
+        userId: read(ctx.getUserId),
+        channelId: read(ctx.getChannelId),
+    }
+}
+
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
+    private prepareProject: HostedDshConfig['prepareProject']
     private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
     private credentialSetup?: Promise<void>
+    private projectSetup?: Promise<void>
+    private projectApplied = false
+    private monitoringApplied = false
     private readonly memoryUserIsolationEnabled: boolean
     private readonly memoryActorIdLocked: boolean
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, preparePlaygroundDefaults, memoryUserIsolationEnabled = false,
+    constructor({ prepareCredentials, preparePlaygroundDefaults, prepareProject,
+        memoryUserIsolationEnabled = false,
         memoryActorIdLocked = false, ...config }: HostedDshConfig,
         private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
         this.preparePlaygroundDefaults = preparePlaygroundDefaults
+        this.prepareProject = prepareProject
         this.memoryUserIsolationEnabled = memoryUserIsolationEnabled
         this.memoryActorIdLocked = memoryActorIdLocked
         this.runtime = new AcpRuntime(config, true)
@@ -84,6 +127,8 @@ export class DshRunner implements HarnessRunner {
                 { code: 'invalid_request', statusCode: 400, cause })
         }
         await this.ensureCredentials(signal)
+        await this.ensureProject(signal)
+        this.applyMonitoringContextOnce()
         const turn = await this.runtime.runTurn(input, signal).catch(error => { throw toRuntimeError(error) })
         return {
             ...turn,
@@ -100,6 +145,8 @@ export class DshRunner implements HarnessRunner {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
+        await this.ensureProject(signal)
+        this.applyMonitoringContextOnce()
         const key = managedChatSessionKey(request.principal, request.sessionId)
         // userId never changes the DSH conversation. It only selects this turn's
         // memory actor when a trusted gateway has authenticated the caller.
@@ -160,5 +207,52 @@ export class DshRunner implements HarnessRunner {
             if (signal?.aborted) throw cancelled()
             throw error
         }
+    }
+
+    private async ensureProject(signal?: AbortSignal): Promise<void> {
+        if (!this.prepareProject || this.projectApplied) return
+        this.shutdown.signal.throwIfAborted()
+        const cancelled = () => new RuntimeError('round cancelled before prompt', { code: 'cancelled', statusCode: 499 })
+        if (signal?.aborted) throw cancelled()
+
+        const projectId = readProjectId()
+        // No project on this request: keep the agent's own memory and knowledge configuration.
+        if (!projectId) return
+
+        this.projectSetup ??= this.prepareProject(projectId, this.shutdown.signal)
+            .then(scoping => {
+                this.shutdown.signal.throwIfAborted()
+                let acpEnv = this.runtime.config.acpEnv
+                acpEnv = applyProjectMemory(acpEnv, scoping.memory)
+                acpEnv = applyProjectKnowledgeBases(acpEnv, scoping.knowledgeBases)
+                this.runtime.config.acpEnv = acpEnv
+                this.projectApplied = true
+                this.prepareProject = undefined
+            })
+            .catch(error => {
+                if (error instanceof ProjectError) {
+                    throw new RuntimeError('AgentArts project unavailable', {
+                        code: error.notFound ? 'project_not_found' : 'project_unavailable',
+                        statusCode: error.notFound ? 404 : 502,
+                        cause: error,
+                    })
+                }
+                throw error
+            })
+            .finally(() => { this.projectSetup = undefined })
+
+        try {
+            if (signal) await waitForCredentialSetup(this.projectSetup, signal)
+            else await this.projectSetup
+        } catch (error) {
+            if (signal?.aborted) throw cancelled()
+            throw error
+        }
+    }
+
+    private applyMonitoringContextOnce(): void {
+        if (this.monitoringApplied) return
+        this.runtime.config.acpEnv = applyMonitoringContext(this.runtime.config.acpEnv, readMonitoringContext())
+        this.monitoringApplied = true
     }
 }

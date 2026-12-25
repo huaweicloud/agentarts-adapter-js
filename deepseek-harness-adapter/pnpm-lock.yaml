@@ -36,10 +36,10 @@ importers:
         version: link:../shared
       '@huaweicloud/agentarts-protocol-managed-chat':
         specifier: 0.1.1
-        version: 0.1.1(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))
+        version: 0.1.1(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       esdk-obs-nodejs:
         specifier: ^3.26.10
         version: 3.26.10(supports-color@7.2.0)
@@ -73,14 +73,14 @@ importers:
     dependencies:
       '@huaweicloud/agentarts-protocol-a2a':
         specifier: 0.0.13
-        version: 0.0.13(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))(supports-color@7.2.0)
+        version: 0.0.13(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))(supports-color@7.2.0)
     devDependencies:
       '@agentarts/harness-dsh-shared':
         specifier: workspace:*
         version: link:../../shared
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
@@ -92,14 +92,14 @@ importers:
     dependencies:
       '@huaweicloud/agentarts-protocol-agui':
         specifier: 0.0.13
-        version: 0.0.13(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))
+        version: 0.0.13(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))
     devDependencies:
       '@agentarts/harness-dsh-shared':
         specifier: workspace:*
         version: link:../../shared
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
@@ -143,14 +143,14 @@ importers:
   plugins/dsh-agentarts-browser:
     dependencies:
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
 
   plugins/dsh-agentarts-knowledge-base:
     dependencies:
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
 
   plugins/dsh-agentarts-memory: {}
 
@@ -217,8 +217,8 @@ importers:
         specifier: ^3.19.0
         version: 3.19.0
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       undici:
         specifier: 7.30.3
         version: 7.30.3
@@ -279,8 +279,8 @@ importers:
         version: 2.9.1
     optionalDependencies:
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
 
   plugins/dsh-agentarts-task-optimizer:
     devDependencies:
@@ -328,8 +328,8 @@ importers:
         specifier: workspace:*
         version: link:../shared
       '@huaweicloud/agentarts-sdk':
-        specifier: 0.0.13
-        version: 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+        specifier: 0.0.14
+        version: 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.1.0
@@ -861,8 +861,8 @@ packages:
     peerDependencies:
       '@huaweicloud/agentarts-sdk': ^0.0.13
 
-  '@huaweicloud/agentarts-sdk@0.0.13':
-    resolution: {integrity: sha512-qtAkqNRpIo2ublmlIeu+dNLaNrU8YMqufBwIlWzgoQEcZYtK7zjBoSytrocelB1yHiOCE2ki6Nnr34c17n1yHQ==}
+  '@huaweicloud/agentarts-sdk@0.0.14':
+    resolution: {integrity: sha512-U1zmzOsjEBRHsIy6NFCpnjKi9c4IAYi2rP+ph64UjQmverNMu4+G4wmafUS7KxKBvXMNFiwF/vo+H0UOmmfEoA==}
     engines: {node: '>=20.0.0'}
     hasBin: true
     peerDependencies:
@@ -2512,12 +2512,12 @@ snapshots:
       hono: 4.13.20
     optional: true
 
-  '@huaweicloud/agentarts-protocol-a2a@0.0.13(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))(supports-color@7.2.0)':
+  '@huaweicloud/agentarts-protocol-a2a@0.0.13(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
       '@a2a-js/sdk': 1.3.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.7)(express@5.3.0(supports-color@7.2.0))
       '@bufbuild/protobuf': 2.17.0
       '@grpc/grpc-js': 1.14.7
-      '@huaweicloud/agentarts-sdk': 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+      '@huaweicloud/agentarts-sdk': 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@types/express': 5.0.6
       express: 5.3.0(supports-color@7.2.0)
     transitivePeerDependencies:
@@ -2527,23 +2527,24 @@ snapshots:
       - pg
       - supports-color
 
-  '@huaweicloud/agentarts-protocol-agui@0.0.13(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))':
+  '@huaweicloud/agentarts-protocol-agui@0.0.13(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))':
     dependencies:
       '@ag-ui/client': 1.0.5(zod@4.6.7)
       '@ag-ui/core': 1.0.5(zod@4.6.7)
       '@ag-ui/encoder': 1.0.5(zod@4.6.7)
-      '@huaweicloud/agentarts-sdk': 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+      '@huaweicloud/agentarts-sdk': 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       fast-json-patch: 3.1.2
       rxjs: 7.8.1
       zod: 4.6.7
 
-  '@huaweicloud/agentarts-protocol-managed-chat@0.1.1(@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7))':
+  '@huaweicloud/agentarts-protocol-managed-chat@0.1.1(@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))':
     dependencies:
-      '@huaweicloud/agentarts-sdk': 0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+      '@huaweicloud/agentarts-sdk': 0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       zod: 4.6.7
 
-  '@huaweicloud/agentarts-sdk@0.0.13(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)':
+  '@huaweicloud/agentarts-sdk@0.0.14(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
+      '@ag-ui/core': 1.0.5(zod@4.6.7)
       '@huaweicloud/huaweicloud-sdk-agentidentity': 0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@huaweicloud/huaweicloud-sdk-core': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@huaweicloud/huaweicloud-sdk-iam': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
@@ -2554,6 +2555,7 @@ snapshots:
       uuid: 14.0.3
       ws: 8.23.0
       yaml: 2.9.1
+      zod: 4.6.7
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@7.2.0)(zod@4.6.7)
     transitivePeerDependencies:
@@ -2562,7 +2564,6 @@ snapshots:
       - debug
       - supports-color
       - utf-8-validate
-      - zod
 
   '@huaweicloud/huaweicloud-sdk-agentidentity@0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:

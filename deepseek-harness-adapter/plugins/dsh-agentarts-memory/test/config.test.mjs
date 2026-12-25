@@ -6,6 +6,7 @@ import {
   cloudSessionId,
   describeSwitches,
   DEFAULT_SESSION_ID_PREFIX,
+  ENV_AUTH_TYPE,
   ENV_ENDPOINT,
   ENV_REGION,
   ENV_REGION_ALT,
@@ -223,6 +224,23 @@ test('checkReady honours a renamed apiKeyEnv', () => {
   const config = resolveConfig({ spaceId: 'sp-1', apiKeyEnv: 'MY_KEY' }, {})
   assert.equal(checkReady(config, { MY_KEY: 'v' }).ok, true)
   assert.equal(checkReady(config, { HUAWEICLOUD_SDK_MEMORY_API_KEY: 'v' }).ok, false)
+})
+
+test('resolveAuthType defaults to api_key and honours the IAM switch', () => {
+  assert.equal(resolveConfig({}, {}).authType, 'api_key')
+  assert.equal(resolveConfig({}, { [ENV_AUTH_TYPE]: 'iam' }).authType, 'iam')
+  assert.equal(resolveConfig({ authType: 'iam' }, {}).authType, 'iam')
+  // The environment wins over the patch row.
+  assert.equal(resolveConfig({ authType: 'api_key' }, { [ENV_AUTH_TYPE]: 'iam' }).authType, 'iam')
+  // Matching is case-insensitive.
+  assert.equal(resolveConfig({ authType: 'IAM' }, {}).authType, 'iam')
+  // Unknown values fall back to the data-plane API key auth.
+  assert.equal(resolveConfig({}, { [ENV_AUTH_TYPE]: 'bogus' }).authType, 'api_key')
+})
+
+test('checkReady skips the API key in IAM mode', () => {
+  const config = resolveConfig({ spaceId: 'sp-1', authType: 'iam' }, {})
+  assert.deepEqual(checkReady(config, {}), { ok: true })
 })
 
 test('describeSwitches lists all four switches', () => {

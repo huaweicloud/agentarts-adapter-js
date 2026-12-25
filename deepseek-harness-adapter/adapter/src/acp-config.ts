@@ -6,6 +6,7 @@ import {
     waitForCredentialSetup, type CredentialProvider, type DeploymentCredentialSelection, type ResolvedCredentials,
 } from './credential.js'
 import { ADAPTER_ENV } from './adapter-env.js'
+import { ProjectClient, resolveProjectScoping, type ProjectScoping } from './project-client.js'
 import type { AdapterConfig } from './types.js'
 
 type DeploymentCredentials = Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>
@@ -19,6 +20,8 @@ export interface HostedDshConfig extends RuntimeConfig {
     memoryUserIsolationEnabled?: boolean
     /** An explicit AGENTARTS_MEMORY_USER_ID overrides every per-request user id. */
     memoryActorIdLocked?: boolean
+    /** Resolve a project's memory space and knowledge bases when a request carries `x-hw-agentarts-project-id`. */
+    prepareProject?: (projectId: string, signal: AbortSignal) => Promise<ProjectScoping>
 }
 
 function memoryActorLock(env: NodeJS.ProcessEnv, childEnvOverrides: Record<string, string> = {},
@@ -53,17 +56,21 @@ export async function loadHostedDshConfig(
 ): Promise<HostedDshConfig> {
     const configFile = env.AGENTRUN_CONFIG_FILE || env.AGENT_METADATA_FILE
     const childEnvOverrides = parseAcpChildEnv(env.DSH_ACP_CHILD_ENV)
+    const projectClient = new ProjectClient({ region: resolveRegion(env) })
+    const prepareProject = (projectId: string, signal: AbortSignal) =>
+        resolveProjectScoping(projectClient, projectId, signal)
     if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) {
         return {
             ...loadConfig(env),
             ...memoryActorLock(env, childEnvOverrides),
             memoryUserIsolationEnabled: hasMemoryConfiguration(undefined, childEnvOverrides),
+            prepareProject,
         }
     }
 
     const config = loadAdapterConfig({ env })
 
-    const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
+    const runtimeConfig = { ...buildRuntimeConfig(config, env, childEnvOverrides), prepareProject }
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
 

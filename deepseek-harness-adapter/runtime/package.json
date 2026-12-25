@@ -19,7 +19,7 @@
     },
     "dependencies": {
         "@agentarts/harness-dsh-shared": "workspace:*",
-        "@huaweicloud/agentarts-sdk": "0.0.13"
+        "@huaweicloud/agentarts-sdk": "0.0.14"
     },
     "devDependencies": {
         "@deepseek-ai/cordis": "4.1.0",

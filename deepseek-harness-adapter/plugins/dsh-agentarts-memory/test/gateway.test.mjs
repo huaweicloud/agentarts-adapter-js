@@ -175,6 +175,30 @@ test('search sends the Bearer header and the expected body', async () => {
   }
 })
 
+test('IAM mode signs the request instead of sending a Bearer key', async () => {
+  const stub = await startStub()
+  try {
+    const fakeAuth = {
+      async authorize(method, url, headers) {
+        return { ...headers, Authorization: 'V11-HMAC-SHA256 Credential=AK/scope, Signature=fake' }
+      },
+    }
+    const gateway = new MemoryGateway(
+      resolveConfig({ spaceId: 'space-1', authType: 'iam', endpoint: stub.url }, {}),
+      {},
+      fakeAuth,
+    )
+    const hits = await gateway.search('q')
+    assert.equal(hits.length, 1)
+    assert.equal(stub.requests[0].method, 'POST')
+    assert.equal(stub.requests[0].url, '/v1/core/spaces/space-1/memories/search')
+    assert.match(stub.requests[0].authorization, /^V11-HMAC-SHA256 /)
+    assert.equal(stub.requests[0].contentType, 'application/json')
+  } finally {
+    await stub.close()
+  }
+})
+
 test('remove issues a DELETE on the record path', async () => {
   const stub = await startStub({ status: 204 })
   try {
