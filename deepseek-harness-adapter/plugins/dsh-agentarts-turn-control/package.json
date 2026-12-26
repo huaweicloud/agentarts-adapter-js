@@ -5,8 +5,9 @@
     "type": "module",
     "main": "./index.mjs",
     "exports": { ".": "./index.mjs", "./icon": "./icon.svg", "./package.json": "./package.json" },
-    "files": ["index.mjs", "managed-chat.mjs", "cordis.patch.yml", "README.md", "icon.svg"],
+    "files": ["index.mjs", "managed-chat.mjs", "monitoring.mjs", "cordis.patch.yml", "README.md", "icon.svg"],
     "engines": { "dsh": "0.2.2-rc.3" },
     "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
-    "scripts": { "build": "node --check index.mjs && node --check managed-chat.mjs" }
+    "scripts": { "build": "node --check index.mjs && node --check managed-chat.mjs && node --check monitoring.mjs",
+    "test": "node --check index.mjs && node --check managed-chat.mjs && node --check monitoring.mjs && node --test test/*.test.mjs" }
 }

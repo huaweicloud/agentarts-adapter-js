@@ -109,16 +109,19 @@ function codeInterpreterProviderName(config: AdapterConfig): string | undefined 
 export interface DeploymentCredentialSelection {
   model: boolean;
   mcp: boolean;
+  /** Project-scoped runs replace the agent memory and therefore skip its credential. */
+  memory?: boolean;
   /** False when Playground replaces the deployment browser resource. */
   browser?: boolean;
   /** False in Playground, whose dedicated interpreter plugin resolves its own key. */
   codeInterpreter?: boolean;
 }
 
-const allDeploymentCredentials: DeploymentCredentialSelection = { model: true, mcp: true };
+const allDeploymentCredentials: DeploymentCredentialSelection = { model: true, mcp: true, memory: true };
 
 export function needsDeploymentCredentials(config: AdapterConfig, selection = allDeploymentCredentials): boolean {
-  return (selection.model && modelProviderName(config) !== undefined) || memoryProviderName(config) !== undefined ||
+  return (selection.model && modelProviderName(config) !== undefined) ||
+    (selection.memory !== false && memoryProviderName(config) !== undefined) ||
     (selection.browser !== false && browserProviderName(config) !== undefined) ||
     (selection.codeInterpreter !== false && codeInterpreterProviderName(config) !== undefined) ||
     (selection.mcp && config.mcps.some(mcp => mcpProviderName(mcp) !== undefined));
@@ -158,7 +161,7 @@ export async function resolveCredentials(
   }
 
   let memoryApiKey = config.memory?.apiKey;
-  const memoryProvider = memoryProviderName(config);
+  const memoryProvider = selection.memory === false ? undefined : memoryProviderName(config);
   if (memoryProvider !== undefined) {
     memoryApiKey = await resolveApiKey(memoryProvider);
   }

@@ -259,7 +259,6 @@ describe('DshRunner', () => {
 
     it('projects runtime events and rejects invalid payloads', async () => {
         const dsh = new DshRunner(config())
-        const start = vi.spyOn(dsh.runtime, 'start').mockResolvedValue()
         const runTurn = vi.spyOn(dsh.runtime, 'runTurn').mockResolvedValue({
             events: (async function* () {
                 yield { type: 'session', sessionId: 's', acpSessionId: 'a', cwd: '/w', reused: false, mcpServers: [] }
@@ -271,8 +270,8 @@ describe('DshRunner', () => {
         } as never)
         try {
             await dsh.start()
-            expect(start).toHaveBeenCalled()
-            expect(dsh.ready).toBe(false)
+            // Inline-credential deployments also wait for the first request to spawn ACP.
+            expect(dsh.ready).toBe(true)
 
             const projected: Array<Record<string, unknown>> = []
             for await (const event of (await dsh.runTurn({ sessionId: 's', prompt: 'hi' })).events) {
@@ -288,7 +287,6 @@ describe('DshRunner', () => {
             })
         } finally {
             runTurn.mockRestore()
-            start.mockRestore()
             await dsh.dispose()
         }
     })

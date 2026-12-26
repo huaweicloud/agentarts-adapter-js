@@ -191,12 +191,12 @@ describe('child environment', () => {
 })
 
 describe('child stderr forwarding', () => {
-    it('defaults to capture and accepts forward case-insensitively', () => {
-        expect(loadConfig({}).childStderr).toBe('capture')
-        expect(loadConfig({ DSH_ACP_CHILD_STDERR: 'capture' }).childStderr).toBe('capture')
-        const forwarded = loadConfig({ DSH_ACP_CHILD_STDERR: ' FORWARD ' })
-        expect(forwarded.childStderr).toBe('forward')
-        expect(forwarded.acpEnv.DSH_ACP_CHILD_STDERR).toBe('forward')
+    it('defaults to forward and accepts capture case-insensitively', () => {
+        expect(loadConfig({}).childStderr).toBe('forward')
+        expect(loadConfig({ DSH_ACP_CHILD_STDERR: 'forward' }).childStderr).toBe('forward')
+        const captured = loadConfig({ DSH_ACP_CHILD_STDERR: ' CAPTURE ' })
+        expect(captured.childStderr).toBe('capture')
+        expect(captured.acpEnv.DSH_ACP_CHILD_STDERR).toBe('capture')
     })
 
     it('rejects an invalid mode instead of silently hiding child logs', () => {

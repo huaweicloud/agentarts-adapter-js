@@ -51,6 +51,7 @@ MCP server and the hook scripts:
 | `AGENTARTS_MEMORY_USER_ID` | ⚠️ | `actor_id`; **must equal the writer's actor id**, otherwise recall returns empty results with no error | `dsh-user` |
 | `AGENTARTS_MEMORY_RERANK` | | search reranking: `1`/`true` on, `0`/`false` off | on |
 | `AGENTARTS_MEMORY_SESSION_ID_PREFIX` | | namespace prefix of the cloud Session ids this plugin writes | `memory-` |
+| `AGENTARTS_MEMORY_AUTH_TYPE` | | `iam` signs requests with V11; anything else uses the data-plane API key | `api_key` |
 
 In the hosted Managed Chat integration, `actor_id` resolves as **explicit
 `AGENTARTS_MEMORY_USER_ID` → the current trusted-gateway request's
@@ -63,10 +64,15 @@ token mode ignores request user ids; trusted-gateway deployments must verify
 and overwrite the gateway user header. Setting the global environment variable
 explicitly overrides every request user and therefore disables per-end-user isolation.
 
-`HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` are **not** used: the data plane
-authenticates with the API key only and does no request signing. No SDK
-checkout, build step or npm dependency is needed — the data-plane client is part
-of the plugin.
+With `AGENTARTS_MEMORY_AUTH_TYPE=iam` (project memory), the data plane is
+authenticated by **IAM (V11-HMAC-SHA256) signing** instead of the API key: the
+plugin resolves the deployment credential chain and signs each request with the
+AgentArts SDK's V11 signer. In that mode `HUAWEICLOUD_SDK_MEMORY_API_KEY` is not
+required, and `@huaweicloud/agentarts-sdk` must be resolvable in the child
+process — the Adapter profile already vendors it for the knowledge-base and skill
+bundles. In the default `api_key` mode the plugin stays dependency-free:
+`HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` are **not** used, the data plane
+authenticates with the API key only and does no request signing.
 
 ## Install
 

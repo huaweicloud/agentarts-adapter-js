@@ -38,6 +38,53 @@ if (bootstrapMailbox !== undefined && bootstrapMailbox !== '') {
     responder.unref()
 }
 
+// Stand in for the turn-control Host plugin. Monitoring values are installed per
+// prepare and restored on release, matching the production plugin's contract.
+const controlMailbox = process.env.DSH_AGENTARTS_CONTROL_DIR
+const MONITORING_KEYS = ['AGENTARTS_AGENT_PROJECT_ID', 'AGENTARTS_WORKSPACE_ID', 'AGENTARTS_USER_ID', 'AGENTARTS_CHANNEL_ID']
+const monitoringRestores = new Map()
+function restoreMonitoring(sessionId) {
+    const previous = monitoringRestores.get(sessionId)
+    if (!previous) return
+    for (const key of MONITORING_KEYS) {
+        if (previous[key] === undefined) delete process.env[key]
+        else process.env[key] = previous[key]
+    }
+    monitoringRestores.delete(sessionId)
+}
+if (controlMailbox !== undefined && controlMailbox !== '') {
+    writeFileSync(join(controlMailbox, 'ready'), '')
+    const responder = setInterval(() => {
+        let names
+        try { names = readdirSync(controlMailbox) } catch { return }
+        for (const name of names) {
+            if (!name.endsWith('.request')) continue
+            const response = join(controlMailbox, name.replace(/\.request$/, '.response'))
+            try {
+                const body = JSON.parse(readFileSync(join(controlMailbox, name), 'utf8'))
+                if (body.command === 'prepare') {
+                    const previous = {}
+                    for (const key of MONITORING_KEYS) {
+                        previous[key] = process.env[key]
+                        const value = body.payload?.monitoringEnv?.[key]
+                        if (typeof value === 'string' && value !== '') process.env[key] = value
+                        else delete process.env[key]
+                    }
+                    monitoringRestores.set(body.sessionId, previous)
+                } else if (body.command === 'release') {
+                    restoreMonitoring(body.sessionId)
+                }
+                const temporary = response + '.tmp'
+                writeFileSync(temporary, JSON.stringify({ ok: true }))
+                renameSync(temporary, response)
+            } catch {
+                // The client withdraws its request when the turn aborts.
+            }
+        }
+    }, 10)
+    responder.unref()
+}
+
 const expectedKey = process.env.FAKE_ACP_EXPECT_MODEL_API_KEY
 if (expectedKey !== undefined && process.env.MODEL_API_KEY !== expectedKey) {
     throw new Error('Fixture did not receive the expected model key at launch')
@@ -100,6 +147,16 @@ lines.on('line', async (line) => {
     if (message.method === 'session/new') {
         sessionId = `fake-${++attempt}`
         workspace = message.params?.cwd ?? workspace
+        if (process.env.FAKE_ACP_ENV_SNAPSHOT) {
+            writeFileSync(process.env.FAKE_ACP_ENV_SNAPSHOT, JSON.stringify({
+                memorySpace: process.env.AGENTARTS_MEMORY_SPACE_ID,
+                memoryEndpoint: process.env.AGENTARTS_MEMORY_DATA_ENDPOINT,
+                memoryAuthType: process.env.AGENTARTS_MEMORY_AUTH_TYPE,
+                memoryApiKey: process.env.HUAWEICLOUD_SDK_MEMORY_API_KEY,
+                knowledgeBases: process.env.DSH_KNOWLEDGE_BASE_CONFIG,
+                monitoring: Object.fromEntries(MONITORING_KEYS.map(key => [key, process.env[key]])),
+            }))
+        }
         let configOptions = []
         if (process.env.FAKE_ACP_PLAYGROUND_SNAPSHOT) {
             const rows = process.argv.slice(2).filter(value => value.endsWith('playground.patch.yml'))
@@ -116,12 +173,22 @@ lines.on('line', async (line) => {
                 codeInterpreterApiKey: process.env.DSH_AGENTARTS_CODE_INTERPRETER_API_KEY,
                 codeInterpreterSdkApiKey: process.env.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY,
                 interpreter: process.env.AGENTARTS_PLAYGROUND_INTERPRETER !== undefined,
+                memorySpace: process.env.AGENTARTS_MEMORY_SPACE_ID,
+                memoryAuthType: process.env.AGENTARTS_MEMORY_AUTH_TYPE,
+                knowledgeBases: process.env.DSH_KNOWLEDGE_BASE_CONFIG,
+                monitoring: Object.fromEntries(MONITORING_KEYS.map(key => [key, process.env[key]])),
                 generalInterpreterEnabled: process.env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED,
                 mcp: (message.params.mcpServers ?? []).map(({ name, url, headers }) =>
                     ({ name, url, authenticated: headers?.some(header => header.name === 'Authorization') ?? false })),
             }))
             configOptions = [{ id: 'model', type: 'select',
                 options: [{ value: '["agentarts-model","debug-model"]', name: 'Debug model' }] }]
+        }
+        if (process.env.FAKE_ACP_MODEL) {
+            configOptions = [{ id: 'model', type: 'select', options: [
+                ...(configOptions[0]?.options ?? []),
+                { value: JSON.stringify(['agentarts-model', process.env.FAKE_ACP_MODEL]), name: process.env.FAKE_ACP_MODEL },
+            ] }]
         }
         reply({ sessionId, configOptions })
         return
@@ -152,6 +219,10 @@ lines.on('line', async (line) => {
     }
     if (message.method === 'session/prompt') {
         sessionId = message.params.sessionId
+        if (process.env.FAKE_ACP_MONITOR_SNAPSHOT) {
+            writeFileSync(process.env.FAKE_ACP_MONITOR_SNAPSHOT, JSON.stringify(
+                Object.fromEntries(MONITORING_KEYS.map(key => [key, process.env[key]]))))
+        }
         if (process.env.FAKE_ACP_INTERPRETER_SESSION_ID) {
             const { sessionFile } = JSON.parse(process.env.AGENTARTS_PLAYGROUND_INTERPRETER)
             writeFileSync(sessionFile, process.env.FAKE_ACP_INTERPRETER_SESSION_ID)

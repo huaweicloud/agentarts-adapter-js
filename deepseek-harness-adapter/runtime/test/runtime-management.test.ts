@@ -111,7 +111,7 @@ describe('ACP runtime management actions', () => {
                 { turnControl: true, memoryActorId: 'user-a' })
             await turn.result
             expect(control).toHaveBeenCalledWith('prepare', expect.any(String), expect.any(String),
-                expect.any(AbortSignal), { skills: [], memoryActorId: 'user-a' })
+                expect.any(AbortSignal), { skills: [], memoryActorId: 'user-a', monitoringEnv: {} })
         } finally {
             control.mockRestore()
             await runtime.dispose()

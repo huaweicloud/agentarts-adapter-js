@@ -62,6 +62,12 @@ export const ENV_RERANK = 'AGENTARTS_MEMORY_RERANK'
 /** Namespace prefix of the cloud Session ids this plugin owns. */
 export const ENV_SESSION_ID_PREFIX = 'AGENTARTS_MEMORY_SESSION_ID_PREFIX'
 
+/** Auth type switch (`iam` | `api_key`); `api_key` keeps the data-plane Bearer auth. */
+export const ENV_AUTH_TYPE = 'AGENTARTS_MEMORY_AUTH_TYPE'
+
+/** The only two auth types the plugin accepts. */
+export const AUTH_TYPES = ['iam', 'api_key']
+
 /**
  * Default namespace prefix of the cloud Session ids this plugin owns.
  *
@@ -114,6 +120,21 @@ export function resolveRegion(raw, env = process.env) {
     asString(r.region) ||
     DEFAULT_REGION
   )
+}
+
+/**
+ * Resolve the memory auth type: `AGENTARTS_MEMORY_AUTH_TYPE` (environment) wins
+ * over the patch row's `authType`; anything other than `iam` falls back to the
+ * data-plane `api_key` (Bearer) auth the plugin has always used.
+ *
+ * @param {object|undefined} raw - bundle patch config
+ * @param {Record<string, string|undefined>} [env] - environment source
+ * @returns {'iam'|'api_key'}
+ */
+export function resolveAuthType(raw, env = process.env) {
+  const r = raw !== null && typeof raw === 'object' ? raw : {}
+  const value = (asString(env[ENV_AUTH_TYPE]) || asString(r.authType)).toLowerCase()
+  return value === 'iam' ? 'iam' : 'api_key'
 }
 
 /**
@@ -221,6 +242,7 @@ export function resolveConfig(raw, env = process.env) {
     enabled: asBool(r.enabled, true),
     spaceId: asString(env[ENV_SPACE_ID]) || asString(r.spaceId),
     apiKeyEnv: asString(r.apiKeyEnv) || DEFAULT_API_KEY_ENV,
+    authType: resolveAuthType(r, env),
     region: resolveRegion(r, env),
     // Empty: gateway falls back to $AGENTARTS_MEMORY_DATA_ENDPOINT (already
     // folded in here) and finally the region default.
@@ -264,7 +286,8 @@ export function checkReady(config, env = process.env) {
   if (config.spaceId === '') {
     return { ok: false, reason: `space id is not set (export ${ENV_SPACE_ID})` }
   }
-  if ((env[config.apiKeyEnv] ?? '') === '') {
+  // IAM mode signs requests with the SDK credential chain and needs no API key.
+  if (config.authType !== 'iam' && (env[config.apiKeyEnv] ?? '') === '') {
     return { ok: false, reason: `environment variable ${config.apiKeyEnv} is empty` }
   }
   return { ok: true }

@@ -30,6 +30,7 @@
 
 import { createHash } from 'node:crypto'
 import { cloudSessionId, CLOUD_SESSION_ID_MAX_LENGTH } from './config.js'
+import { IamAuth, IamAuthError } from './iam-auth.js'
 
 /**
  * Add a request-scoped actor namespace on top of the plugin's cloud Session
@@ -195,14 +196,17 @@ export function normalizeSearchResponse(payload) {
 export class MemoryGateway {
   #config
   #env
+  #auth
 
   /**
    * @param {object} config - resolved configuration (see `resolveConfig`)
    * @param {Record<string, string|undefined>} [env] - environment source
+   * @param {import('./iam-auth.js').IamAuth} [auth] - injected signer, for tests
    */
-  constructor(config, env = process.env) {
+  constructor(config, env = process.env, auth) {
     this.#config = config
     this.#env = env
+    this.#auth = auth ?? new IamAuth(config.region)
   }
 
   /** The API key, read late so a shell change is picked up without a restart. */
@@ -225,7 +229,8 @@ export class MemoryGateway {
    * @returns {Promise<any>} parsed JSON body, `{}` for 204, or `{response}` for non-JSON
    */
   async request(method, path, options) {
-    if (this.apiKey === '') {
+    const iam = this.#config.authType === 'iam'
+    if (!iam && this.apiKey === '') {
       throw new GatewayError('unconfigured', `environment variable ${this.#config.apiKeyEnv} is empty`)
     }
 
@@ -235,15 +240,35 @@ export class MemoryGateway {
     const signal =
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
 
+    let headers
+    if (iam) {
+      try {
+        headers = await this.#auth.authorize(method, url, { 'content-type': 'application/json' }, signal)
+      } catch (error) {
+        if (error?.name === 'TimeoutError') {
+          throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
+        }
+        if (error instanceof IamAuthError) {
+          throw new GatewayError('auth', error.message)
+        }
+        if (signal.aborted) {
+          throw new GatewayError('aborted', `${options.label} aborted`)
+        }
+        throw new GatewayError('auth', `${options.label} IAM signing failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    } else {
+      headers = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${this.apiKey}`,
+      }
+    }
+
     let response
     let text
     try {
       response = await fetch(url, {
         method,
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this.apiKey}`,
-        },
+        headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal,
       })

@@ -73,6 +73,9 @@ it('passes the disabled token stream setting to hosted ACP with the stream bundl
     const runner = new DshRunner(config)
     try {
         await runner.start()
+        expect(runner.ready).toBe(true)
+        expect(runner.runtime.ready).toBe(false)
+        await runner.runtime.start()
         expect(runner.runtime.ready).toBe(true)
     } finally {
         await runner.dispose()
