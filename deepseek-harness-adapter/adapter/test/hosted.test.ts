@@ -1,6 +1,8 @@
+import { parse } from 'yaml'
+import { zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { on, once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -238,6 +240,152 @@ it('derives a stable headerless DSH id scoped by protocol, tenant, subject and c
     ]).size).toBe(5)
 })
 
+it('runs isolated AG-UI Playground turns, resumes permissions and validates plugins', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', undefined)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_PROMPT_TIMEOUT_MS: '3000', DSH_ACP_APPROVAL_TIMEOUT_MS: '2500',
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
+        const dsh = new DshRunner(config)
+        const debug = vi.spyOn(dsh, 'runPlayground')
+        service = startHostedHarness(dsh, { ...config, host: '127.0.0.1', port: 0, maxConcurrency: 2 })
+        await once(service.main, 'listening')
+        const base = 'http://127.0.0.1:' + (service.main.address() as { port: number }).port
+        const send = async (route: string, body: object, header?: string) => {
+            const response = await fetch(base + route, {
+                method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+                headers: { 'content-type': 'application/json', 'a2a-version': '1.0',
+                    ...(route === '/v1/chat/playground' ? { authorization: 'Bearer fixture' } : {}),
+                    ...(header ? { 'x-hw-agentarts-session-id': header } : {}) },
+            })
+            const text = await response.text()
+            expect(response.status, text).toBe(200)
+            return text
+        }
+        const frames = (sse: string) => sse.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
+        const input = { threadId: 'debug', runId: 'first',
+            messages: [{ id: 'u', role: 'user', content: 'permission-after-text' }],
+            forwardedProps: { playground: { system_prompt: 'debug only', query: 'ignored', allowed_tools: [] } } }
+        const first = await send('/ag-ui/playground', input)
+        expect(first).toContain('permission_interrupt')
+        expect(debug).toHaveBeenCalledWith({ query: 'permission-after-text', system_prompt: 'debug only', allowed_tools: [] },
+            expect.any(String), expect.any(AbortSignal), 'trusted_gateway')
+        const { id: interruptId, expiresAt } = frames(first).at(-1).outcome.interrupts[0]
+        expect(Date.parse(expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
+        expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now())
+        const before = frames(first).find(frame => frame.type === 'TEXT_MESSAGE_CONTENT')
+        expect(before.delta).toBe('BEFORE')
+        const rejected = await send('/ag-ui/playground', { threadId: 'debug', runId: 'bad-answer', messages: [],
+            resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Always allow'] }] }] })
+        expect(rejected).toContain('RUN_ERROR')
+        const answer = { threadId: 'debug', runId: 'second',
+            messages: [...input.messages, { role: 'assistant', id: before.messageId, content: before.delta }],
+            resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] }
+        const resumed = await send('/ag-ui/playground', answer)
+        expect(resumed).not.toContain('BEFORE')
+        const replay = await send('/ag-ui/playground', answer)
+        expect(replay).toContain('allow-once')
+        expect(replay.match(/BEFORE/g)).toHaveLength(1)
+        expect(resumed).toContain('allow-once')
+        expect(resumed).toContain('RUN_FINISHED')
+        const invalid = await send('/ag-ui/playground', { ...input, runId: 'third',
+            forwardedProps: { playground: { plugins: [{}] } } })
+        expect(invalid).toContain('RUN_ERROR')
+        expect(debug).toHaveBeenCalledTimes(1)
+        // Approval arrives 1.7s into a 3s prompt, leaving less than the 2.5s approval budget.
+        const lateApproval = async (runId: string) => {
+            const stream = await send('/ag-ui/playground', { ...input, runId,
+                messages: [{ id: runId, role: 'user', content: 'late-permission' }] })
+            const interrupt = frames(stream).at(-1).outcome.interrupts[0]
+            const remaining = Date.parse(interrupt.expiresAt) - Date.now()
+            expect(remaining).toBeGreaterThan(0)
+            expect(remaining).toBeLessThanOrEqual(1350)
+            return interrupt
+        }
+        const late = await lateApproval('late')
+        const accepted = await send('/ag-ui/playground', { threadId: 'debug', runId: 'accept-late', messages: [],
+            resume: [{ interruptId: late.id, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] })
+        expect(accepted).toContain('allow-once')
+        expect(accepted).toContain('RUN_FINISHED')
+        const expired = await lateApproval('expiring')
+        await new Promise(resolve => setTimeout(resolve, Date.parse(expired.expiresAt) - Date.now() + 50))
+        const cancelled = await send('/ag-ui/playground', { threadId: 'debug', runId: 'cancel', messages: [],
+            resume: [{ interruptId: expired.id, status: 'cancelled' }] })
+        expect(cancelled).toContain('RUN_FINISHED')
+        const logs = vi.spyOn(console, 'info').mockImplementation(() => {})
+        try {
+            vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', undefined)
+            const thought = await send('/ag-ui/playground', { ...input, runId: 'thought',
+                messages: [{ id: 'reason', role: 'user', content: 'public-reasoning' }] })
+            expect(thought.match(/PUBLIC_FIXTURE/g)).toHaveLength(1)
+            expect(thought.match(/"type":"REASONING_[A-Z_]+"/g)).toEqual([
+                'REASONING_START', 'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT',
+                'REASONING_MESSAGE_END', 'REASONING_END',
+            ].map(type => JSON.stringify({ type }).slice(1, -1)))
+            expect(thought).toContain('RUN_FINISHED')
+            const spec = parse(await readFile(new URL('../../plugins/dsh-agentarts-agui/managedagent-agui-dataplane-api.yaml', import.meta.url), 'utf8'))
+            for (const frame of [...frames(thought), ...frames(replay)])
+                expect(spec.components.schemas.RunEvent.properties.type.enum).toContain(frame.type)
+            expect(thought).not.toContain('hidden-secret')
+            expect(thought.match(/chat.tool_update/g)).toHaveLength(2)
+            const names = ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']
+            for (const name of names) {
+                expect(frames(thought).filter(e => e.toolCallId === name || e.value?.tool_call_id === name)
+                    .map(e => e.name ?? e.type)).toEqual(['TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TOOL_CALL_END',
+                        'chat.tool_update', 'TOOL_CALL_RESULT'])
+                expect(thought).toContain('"toolCallName":"' + name + '"')
+                expect(thought).toContain('"tool_call_id":"' + name + '"')
+            }
+            const diagnostics = () => logs.mock.calls.filter(args => args[0] === '[reasoning-diagnostics]')
+            expect(diagnostics()).toEqual([])
+            vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', 'true')
+            const chat = await send('/v1/chat/playground', { query: 'public-reasoning' }, 'chat-debug')
+            const activity = chat.split(/\r?\n\r?\n/).filter(block => block.includes('event: chat.tool_'))
+            expect(activity.map(block => {
+                const [data] = frames(block)
+                return [block.match(/event: (chat\.tool_\w+)/)?.[1], data.tool_call?.tool_call_id ?? data.tool_call_id]
+            })).toEqual([
+                ...names.flatMap(id => [['chat.tool_call', id], ['chat.tool_update', id], ['chat.tool_result', id]]),
+                ['chat.tool_call', 'call-1'], ['chat.tool_result', 'call-1'],
+            ])
+            expect(chat.match(/event: chat.reasoning/g)).toHaveLength(1)
+            expect(chat.match(/PUBLIC_FIXTURE/g)).toHaveLength(1)
+            expect(diagnostics().map(args => args[1])).toEqual([
+                { stage: 'acp', token: false, chars: 14 }, { stage: 'managed-chat', chars: 14 },
+            ])
+        } finally {
+            logs.mockRestore()
+            vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', undefined)
+        }
+        vi.stubEnv('HUAWEICLOUD_SDK_AK', 'test-ak')
+        vi.stubEnv('HUAWEICLOUD_SDK_SK', 'test-sk')
+        const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/demo.zip'
+        const plugin = { name: '@demo/package', obs_url }
+        const http = globalThis.fetch
+        const download = vi.fn(() => new Response(Buffer.from(zipSync({ 'index.mjs': Buffer.from('export function apply() {}') }))))
+        vi.stubGlobal('fetch', (url: string, init: RequestInit) => new URL(url).origin === base ? http(url, init) : download())
+        try {
+            const debugInput = { threadId: 'debug', runId: 'plugin', messages: [{ id: 'u', role: 'user', content: 'hello' }],
+                forwardedProps: { playground: { plugins: [plugin] } } }
+            const output = await send('/ag-ui/playground', debugInput)
+            expect(output).toContain('RUN_FINISHED')
+            expect(output).not.toContain('Signature')
+            expect(download).toHaveBeenCalledOnce()
+            expect(debug.mock.calls.at(-1)?.[0].plugins).toEqual([plugin])
+        } finally { vi.unstubAllGlobals() }
+    } finally {
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+}, 30000)
+
 it('delivers platform and headerless identifiers to DSH for concurrent A2A and AG-UI requests', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
     const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
@@ -268,7 +416,7 @@ it('delivers platform and headerless identifiers to DSH for concurrent A2A and A
             params: { message: { contextId: id, messageId: 'm-' + id, role: 'ROLE_USER', parts: [{ text: 'a2a-' + id }] },
                 configuration: { returnImmediately: false } } }, header)
         const agui = (id: string, header?: string) => send('/ag-ui', { threadId: id, runId: 'r-' + id,
-            messages: [{ id: 'u', role: 'user', content: 'agui-' + id }] }, header)
+            messages: [{ id: 'u', role: 'user', content: 'agui-' + id }], forwardedProps: { playground: { plugins: [{}] } } }, header)
         const [task, stream] = await Promise.all([a2a('context', 'platform-a2a'), agui('thread', 'platform-agui')])
         expect(task).toContain('Hello')
         expect(stream).toContain('RUN_FINISHED')

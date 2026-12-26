@@ -2,13 +2,15 @@ import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
-import { AcpRuntime, RuntimeError, type RuntimeConfig, type TurnHandle } from '@agentarts/harness-dsh-runtime'
+import { PLUGIN_DIR, AcpRuntime, RuntimeError, type RuntimeConfig, type TurnHandle } from '@agentarts/harness-dsh-runtime'
 import { AgentArtsRuntimeContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
+import { isPlaygroundPluginUrl } from '@huaweicloud/agentarts-sdk/sdk/service'
+import type { ManagedAgentPlaygroundRequest } from './playground-resources.js'
 import { DataToolsHttpClient } from '@huaweicloud/agentarts-sdk/sdk/service/tools-http'
 import { resolveRegion, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { modelProviderRows } from './patch.js'
 import { endpointUrl, modelEndpoint, toolEndpoint } from './playground-resources.js'
+import { clearToolEnvironment } from './tool-env.js'
 
 interface InterpreterSession {
     name: string
@@ -57,14 +59,29 @@ async function preparePlayground(
         names.add(mcp.name)
         ids.add(mcp.id.toLowerCase())
     }
+    const validName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name) &&
+        !name.includes('..') && !name.endsWith('.')
     const skillNames = new Set<string>()
     for (const { obs } of body.skills ?? []) {
         endpointUrl(obs.obs_url, 'skill')
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(obs.name) || obs.name.includes('..') ||
-            obs.name.endsWith('.') || skillNames.has(obs.name.toLowerCase())) {
+        if (!validName(obs.name) || skillNames.has(obs.name.toLowerCase())) {
             throw new RuntimeError('Invalid or duplicate Playground skill name', { statusCode: 400 })
         }
         skillNames.add(obs.name.toLowerCase())
+    }
+
+    const pluginNames = new Set<string>()
+    const pluginIds = new Set<string>()
+    for (const plugin of body.plugins ?? []) {
+        endpointUrl(plugin.obs_url, 'plugin')
+        const parts = plugin.name.startsWith('@') ? plugin.name.slice(1).split('/') : [plugin.name]
+        if (!isPlaygroundPluginUrl(plugin.obs_url) || parts.length !== (plugin.name.startsWith('@') ? 2 : 1) ||
+            !parts.every(validName) || pluginNames.has(plugin.name.toLowerCase()) ||
+            (plugin.id !== undefined && pluginIds.has(plugin.id))) {
+            throw new RuntimeError('Invalid or duplicate Playground plugin', { statusCode: 400 })
+        }
+        pluginNames.add(plugin.name.toLowerCase())
+        if (plugin.id !== undefined) pluginIds.add(plugin.id)
     }
 
     const providerNames = new Set(
@@ -72,8 +89,15 @@ async function preparePlayground(
             .flatMap(resource => resource?.credential_provider_name ? [resource.credential_provider_name] : []),
     )
     const credentials = new Map<string, string>()
+    const diagnostics = process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true'
     if (providerNames.size) {
         const wat = AgentArtsRuntimeContext.getWorkloadAccessToken()
+        const report = (resolved: number, timeout: boolean) => {
+            if (diagnostics) console.info('[reasoning-diagnostics]', {
+                stage: 'credentials', wat: Boolean(wat), requested: providerNames.size, resolved, timeout,
+            })
+        }
+        if (!wat) report(0, false)
         if (!wat) throw new RuntimeError('A workload access token is required for Playground credentials', { statusCode: 401 })
         const deadline = AbortSignal.timeout(10_000)
         const lookup = AbortSignal.any([signal, deadline])
@@ -83,14 +107,23 @@ async function preparePlayground(
                 if (!key.trim() || /[\x00-\x1f\x7f]/u.test(key)) throw new Error('Invalid Agent Identity API key')
                 credentials.set(name, key)
             })), lookup)
+            report(credentials.size, false)
         } catch {
+            report(credentials.size, deadline.aborted)
             signal.throwIfAborted()
             throw new RuntimeError('Could not resolve Playground credentials', { statusCode: deadline.aborted ? 504 : 502 })
         }
     }
     const keyFor = (resource: { credential_provider_name?: string }) =>
         resource.credential_provider_name ? credentials.get(resource.credential_provider_name) : undefined
-    const acpEnv: Record<string, string> = { ...defaults.acpEnv, AGENTRUN_DIR: directory, DSH_ACP_CHILD_STDERR: 'capture' }
+    // Playground owns a short-lived interpreter through its dedicated plugin below.
+    // Never mount the general deployment plugin beside it under the same tool name.
+    const acpEnv: Record<string, string> = { ...defaults.acpEnv }
+    clearToolEnvironment(acpEnv, { browser: browser !== undefined, codeInterpreter: true })
+    // The short-lived Playground interpreter uses a separate config below.
+    delete acpEnv.AGENTARTS_PLAYGROUND_INTERPRETER
+    Object.assign(acpEnv, { AGENTRUN_DIR: directory, DSH_ACP_CHILD_STDERR: 'capture',
+        DSH_AGENTARTS_CODE_INTERPRETER_ENABLED: 'false' })
     const rows: Record<string, unknown>[] = []
     acpEnv.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = JSON.stringify(body.allowed_tools ?? ['*'])
     if (body.skills !== undefined) {
@@ -110,6 +143,19 @@ async function preparePlayground(
         }
         rows.push({ id: 'dsh-agentarts-skill', disabled: true },
             { id: 'skill-filesystem', config: { includeDefaultRoots: true, customSkillDirs: [skillRoot], watch: false } })
+    }
+    if (body.plugins?.length) {
+        const modulePath = new URL('../../plugins/dsh-agentarts-skill/src/playground.js', import.meta.url)
+        const { preparePlaygroundPlugins } = await import(modulePath.href)
+        try {
+            const insert = await preparePlaygroundPlugins(body.plugins, join(directory, 'plugins'), { signal })
+            rows.push({ insert })
+        } catch {
+            signal.throwIfAborted()
+            throw new RuntimeError('Could not prepare a Playground plugin', {
+                code: 'playground_plugin_prepare_failed', statusCode: 502,
+            })
+        }
     }
     const modelConfig = body.model_config
     const model = modelConfig && {
@@ -151,6 +197,12 @@ async function preparePlayground(
         }
     }
     const acpArgs = [...defaults.acpArgs]
+    delete acpEnv.AGENTARTS_REASONING_DIAGNOSTICS
+    if (diagnostics) acpEnv.AGENTARTS_REASONING_DIAGNOSTICS = 'true'
+    if (model || diagnostics) {
+        acpArgs.push('--patch', join(PLUGIN_DIR, 'playground-reasoning.patch.yml'))
+        if (model) acpEnv.AGENTARTS_PLAYGROUND_CHAT_URL = model.baseUrl + '/chat/completions'
+    }
     if (rows.length) {
         const patch = join(directory, 'playground.patch.yml')
         await writeFile(patch, stringify(rows), { mode: 0o600 })

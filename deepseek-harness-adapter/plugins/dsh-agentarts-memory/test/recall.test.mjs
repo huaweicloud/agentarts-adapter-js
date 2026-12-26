@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { CHARS_PER_TOKEN, createRecallMessage, extractQuery, renderRecallBlock } from '../src/recall.js'
+import { CHARS_PER_TOKEN, createRecallMessage, extractQuery, renderRecallBlock, RECALL_SOURCE_KIND } from '../src/recall.js'
 
 const LIMITS = { maxInjectTokens: 600, minScore: 0.35 }
 
@@ -62,11 +62,15 @@ test('createRecallMessage builds a frozen, identified user message', () => {
   assert.equal(message.role, 'user')
   assert.equal(typeof message.id, 'string')
   assert.ok(message.id.length >= 32)
-  assert.deepEqual(message.source, { kind: 'user' })
+  // Attributed to this plugin with the recall context form, never to the human
+  // user, so title fallbacks and capture skip it.
+  assert.deepEqual(message.source, { kind: RECALL_SOURCE_KIND, form: 'recall' })
+  assert.notEqual(message.source.kind, 'user')
   assert.equal(message.content[0].type, 'text')
   assert.equal(message.content[0].text, 'ctx')
   assert.ok(Object.isFrozen(message))
   assert.ok(Object.isFrozen(message.content))
+  assert.ok(Object.isFrozen(message.source))
   assert.throws(() => {
     message.content.push({ type: 'text', text: 'nope' })
   })

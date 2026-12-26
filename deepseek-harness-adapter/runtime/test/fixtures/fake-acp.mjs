@@ -114,7 +114,7 @@ function update(update) {
     })
 }
 
-lines.on('line', (line) => {
+lines.on('line', async (line) => {
     let message
     try {
         message = JSON.parse(line)
@@ -166,11 +166,18 @@ lines.on('line', (line) => {
                 patch: rows.map(file => readFileSync(file, 'utf8')).join('\n'),
                 allowedTools: process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS,
                 browser: process.env.DSH_AGENTARTS_BROWSER_NAME,
+                browserId: process.env.DSH_AGENTARTS_BROWSER_ID,
+                browserStorage: process.env.DSH_AGENTARTS_BROWSER_STORAGE_CONFIG,
+                browserApiKey: process.env.DSH_AGENTARTS_BROWSER_API_KEY,
+                browserSdkApiKey: process.env.HUAWEICLOUD_SDK_BROWSER_API_KEY,
+                codeInterpreterApiKey: process.env.DSH_AGENTARTS_CODE_INTERPRETER_API_KEY,
+                codeInterpreterSdkApiKey: process.env.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY,
                 interpreter: process.env.AGENTARTS_PLAYGROUND_INTERPRETER !== undefined,
                 memorySpace: process.env.AGENTARTS_MEMORY_SPACE_ID,
                 memoryAuthType: process.env.AGENTARTS_MEMORY_AUTH_TYPE,
                 knowledgeBases: process.env.DSH_KNOWLEDGE_BASE_CONFIG,
                 monitoring: Object.fromEntries(MONITORING_KEYS.map(key => [key, process.env[key]])),
+                generalInterpreterEnabled: process.env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED,
                 mcp: (message.params.mcpServers ?? []).map(({ name, url, headers }) =>
                     ({ name, url, authenticated: headers?.some(header => header.name === 'Authorization') ?? false })),
             }))
@@ -227,7 +234,20 @@ lines.on('line', (line) => {
             reply({ stopReason: 'end_turn' })
             return
         }
-        if (message.params.prompt[0]?.text === 'permission') {
+        if (message.params.prompt[0]?.text === 'public-reasoning') {
+            for (const name of ['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint']) {
+                update({ sessionUpdate: 'tool_call', toolCallId: name, name, status: 'in_progress', rawInput: { limit: 1, token: 'hidden-secret' } })
+                // Default DSH reports progress only on tool_call. Also exercise redundant updates.
+                if (name === 'plugin_lint') update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'in_progress' })
+                update({ sessionUpdate: 'tool_call_update', toolCallId: name, status: 'completed', rawOutput: { ok: true, secret: 'hidden-secret' } })
+            }
+            update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PUBLIC_FIXTURE' } })
+        }
+        if (['permission', 'permission-after-text', 'late-permission'].includes(message.params.prompt[0]?.text)) {
+            if (message.params.prompt[0]?.text === 'late-permission')
+                await new Promise(resolve => setTimeout(resolve, 1700))
+            if (message.params.prompt[0]?.text === 'permission-after-text')
+                update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BEFORE' } })
             const id = 'permission-' + message.id
             pending.set(sessionId, reply)
             permissionReplies.set(id, result => {

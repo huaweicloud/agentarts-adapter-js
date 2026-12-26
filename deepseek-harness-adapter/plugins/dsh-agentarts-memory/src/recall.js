@@ -9,12 +9,19 @@
  * needed for query-conditioned recall.
  *
  * Contract notes that matter:
- * - A listener that does not take over must return `next()`, or it swallows
- *   every other plugin's rewrite.
+ * - This listener MUST call `next()` exactly once and preserve the downstream
+ *   decision. Returning an `enter` decision without `next()` swallows every
+ *   later pre-step listener — notably turn-control, which restores the Todo
+ *   snapshot and honours pause boundaries there. Recall therefore runs `next()`
+ *   first and only prepends memory when the downstream decision admits the step.
  * - The `enter` decision carries a complete, identified, frozen message batch,
- *   so the injected message is built and frozen here.
- * - Every failure degrades to `next()`: memory recall must never be able to
- *   break a conversation.
+ *   so the injected message is built and frozen here and prepended to the
+ *   downstream `decision.messages`, keeping any downstream rewrite and flags.
+ * - The injected message is attributed to this plugin (`source.kind`) with the
+ *   `recall` context form, never to the human user, so title fallbacks and
+ *   capture do not mistake it for the user's own words.
+ * - Every failure degrades to the downstream decision: memory recall must never
+ *   be able to break a conversation.
  *
  * @module dsh-agentarts-memory/recall
  */
@@ -27,6 +34,15 @@ export const CHARS_PER_TOKEN = 3
 
 /** Marker that makes injected context recognisable in the transcript. */
 export const RECALL_MARKER = '[AgentArts memory]'
+
+/**
+ * Producer source kind for injected recall context. DSH's `MessageSourceMap` is
+ * merge-extensible: a user-role message may carry any producer's kind, and
+ * consumers fall through unknown kinds. Using this plugin's own kind (instead of
+ * `user`) keeps the human user's messages the only `kind: 'user'` rows, so the
+ * session-title fallback and capture skip the injected block.
+ */
+export const RECALL_SOURCE_KIND = 'dsh-agentarts-memory'
 
 /**
  * Concatenate the text of the messages entering this step into one query.
@@ -91,12 +107,14 @@ export function renderRecallBlock(hits, limits) {
 }
 
 /**
- * Build one frozen, identified user message carrying plugin-injected context.
+ * Build one frozen, identified user-role message carrying plugin-injected
+ * recall context.
  *
- * `source.kind` is `user` because that is the only 4-value union this DSH build
- * declares for `MessageSource` (`user` / model / `tool` / `system-prompt`) and
- * the pre-step contract accepts `UserMessage`s only. Provenance is stated in
- * the text instead.
+ * The role stays `user` because the pre-step contract admits `UserMessage`s, but
+ * `source.kind` is this plugin's own producer kind with the `recall` context
+ * form — not `user`. DSH consumers (session-title fallback, capture) key on
+ * `source.kind === 'user'` to find the human's words, so this attribution keeps
+ * the injected block out of titles and out of the uploaded dialogue.
  *
  * @param {string} text - rendered context block
  * @returns {object} frozen UserMessage
@@ -106,7 +124,7 @@ export function createRecallMessage(text) {
     id: randomUUID(),
     role: 'user',
     content: [{ type: 'text', text }],
-    source: { kind: 'user' },
+    source: { kind: RECALL_SOURCE_KIND, form: 'recall' },
   }
   Object.freeze(message.content[0])
   Object.freeze(message.content)
@@ -124,7 +142,12 @@ export function createRecallMessage(text) {
  * @param {(session: object|undefined) => string|null|undefined} actorFor - exact-session actor resolver
  */
 export function applyRecall(ctx, gateway, config, readiness, actorFor = () => undefined) {
-  /** Per-agent set of already-injected memory texts, so a multi-step turn does not repeat itself. */
+  /**
+   * Per-agent dedupe state, scoped to one turn. ACP reuses the same Agent across
+   * turns, and a compaction may drop an earlier injection, so a new turn must be
+   * able to inject the same memory again. Within one turn the set still prevents
+   * a multi-step turn from repeating itself.
+   */
   const injected = new WeakMap()
   /** Actor + query → hits cache. Results must never cross user boundaries. */
   const cache = new Map()
@@ -153,40 +176,53 @@ export function applyRecall(ctx, gateway, config, readiness, actorFor = () => un
   }
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    if (!readiness.ok || !config.recall.enabled) return next()
+    // Always run the downstream waterfall exactly once, even when recall hits or
+    // fails: turn-control restores the Todo snapshot and honours pause boundaries
+    // here, and swallowing next() would skip them. Preserve its decision (reject,
+    // rewritten messages, startsRequestSeries) and only prepend memory on enter.
+    const decision = await next()
+    if (decision?.kind !== 'enter') return decision
+    if (!readiness.ok || !config.recall.enabled) return decision
+    if (payload?.signal?.aborted) return decision
 
     try {
       const agent = payload?.agent
       const actorId = effectiveActorId(actorFor(agent?.session), config)
-      if (actorId === null) return next()
+      if (actorId === null) return decision
       const query = extractQuery(payload?.messages)
-      if (query.length < config.recall.minQueryChars) return next()
+      if (query.length < config.recall.minQueryChars) return decision
 
       const hits = await search(actorId, query)
-      let seen = agent === undefined ? undefined : injected.get(agent)
-      if (agent !== undefined && seen === undefined) {
-        seen = new Set()
-        injected.set(agent, seen)
+
+      // Reset the dedupe set when the turn changes so a reused Agent can inject
+      // the same memory again in a later turn (e.g. after compaction).
+      const turn = payload?.turn
+      let state = agent === undefined ? undefined : injected.get(agent)
+      if (agent !== undefined && (state === undefined || state.turn !== turn)) {
+        state = { turn, seen: new Set() }
+        injected.set(agent, state)
       }
+      const seen = state?.seen
 
       const fresh = (hits ?? []).filter((hit) => seen === undefined || !seen.has(hit.content))
       const { block, included } = renderRecallBlock(fresh, {
         maxInjectTokens: config.recall.maxInjectTokens,
         minScore: config.recall.minScore,
       })
-      if (block === '') return next()
+      if (block === '') return decision
 
       // Only hits that really entered the block are considered injected; a hit
       // dropped by the token budget stays eligible for a later step.
       for (const hit of included) seen?.add(hit.content)
 
       return {
-        kind: 'enter',
-        messages: [createRecallMessage(block), ...(payload.messages ?? [])],
+        ...decision,
+        messages: [createRecallMessage(block), ...(decision.messages ?? [])],
       }
     } catch {
-      // Degrade silently: recall is an optimisation, never a dependency.
-      return next()
+      // Degrade silently: recall is an optimisation, never a dependency. The
+      // downstream decision has already been computed and is returned intact.
+      return decision
     }
   })
 }

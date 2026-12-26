@@ -30,7 +30,8 @@
     "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.14"
+    "@agentarts/harness-dsh-shared": "workspace:*",
+    "@huaweicloud/agentarts-sdk": "0.0.15"
   },
   "dsh": {
     "bundle": {

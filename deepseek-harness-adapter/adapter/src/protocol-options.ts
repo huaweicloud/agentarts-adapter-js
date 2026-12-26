@@ -1,3 +1,4 @@
+import { createPlaygroundExecutor } from './agui-playground.js'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticator, type ProtocolSessionOptions, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
@@ -69,7 +70,9 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
             .digest('hex')
         return executeTurn(runner, sessionId, prompt, signal, publish)
     }
-    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute }
+    const start = runner.runPlayground?.bind(runner)
+    const executePlayground = start && createPlaygroundExecutor(start, authMode, env)
+    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground }
 }
 
 export type ProtocolOptions = ReturnType<typeof createProtocolOptions>

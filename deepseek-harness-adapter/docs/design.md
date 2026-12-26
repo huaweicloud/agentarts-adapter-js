@@ -4,7 +4,7 @@
 
 ## 当前里程碑
 
-常驻的 `dsh acp` 子进程挂载 AgentArts 记忆、OBS 技能、工具白名单、浏览器沙箱与可观测插件（APM/AOM）。Adapter 将 `agent_metadata` 转成 ACP 配置。
+常驻的 `dsh acp` 子进程挂载 AgentArts 记忆、OBS 技能、工具白名单、浏览器沙箱、代码解释器与可观测插件（APM/AOM）。Adapter 将 `agent_metadata` 转成 ACP 配置。
 
 当请求携带 `x-hw-agentarts-project-id` 时，Adapter 走**项目作用域**：`ShowCoreAgentProject`
 取 `memory_ids` / `knowledge_base_ids`，再分别经 `ShowCoreSpace` / `ShowCoreKnowledgeBase`
@@ -18,7 +18,7 @@ Playground 继续使用部署级配置。有/无内联凭据都在首个请求�
 | --- | --- |
 | `shared/src/env.ts` | main 的 ACP env 常量 + dev 的 `ADAPTER_ENV`/`MODEL_ENV` 等常量（已合并） |
 | `adapter/src/config.ts` | `agent_metadata` 解析与校验、`buildChildEnv`（memory/skills/凭证/MCP headers）、诊断脱敏 |
-| `adapter/src/credential.ts` | `resolveCredentials`：经 identity 服务换模型/记忆/MCP 的 key |
+| `adapter/src/credential.ts` | `resolveCredentials`：经 identity 服务换模型/记忆/MCP/浏览器/代码解释器的 key，项目作用域跳过被替代的记忆凭据 |
 | `adapter/src/project-client.ts` | 项目控制面客户端（`ShowCoreAgentProject` + `ShowCoreSpace` + `ShowCoreKnowledgeBase`，IAM SDK-HMAC-SHA256 签名）+ `resolveProjectScoping` |
 | `adapter/src/dsh.ts` | `DshRunner`：部署级与项目级 runtime 隔离；首轮先 `ensureProject` 再按需 `ensureCredentials`，Playground 始终用部署级配置 |
 | `adapter/src/acp-config.ts` | **翻译层**：`agent_metadata` → `DSH_ACP_CHILD_ENV` + `DSH_ACP_MODEL` + `DSH_SYSTEM_PROMPT` + `AGENTRUN_ACP_MCP_SERVERS`；暴露 `prepareProject` |
@@ -26,9 +26,10 @@ Playground 继续使用部署级配置。有/无内联凭据都在首个请求�
 | `adapter/src/ops.ts` | 解析 DSH dump，核对实际加载的插件和配置 |
 | `adapter/src/main.ts` | 服务入口：`loadHostedDshConfig()` → `startHostedHarness()` |
 | `runtime/`（main） | `AcpClient`（spawn `dsh acp`）、`AcpRuntime`（多 session 复用）、`applyModelConfig`（group 嵌套匹配）、`openSession`（合并部署级 `AGENTRUN_ACP_MCP_SERVERS`） |
-| `plugins/dsh-agentarts-memory` | 记忆插件（tool 模式模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
+| `plugins/dsh-agentarts-memory` | 记忆插件（默认 auto 模式每轮自动召回，也可切回 tool 由模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
 | `plugins/dsh-agentarts-skill` | OBS 技能插件（下载到 `<AGENTRUN_DIR>/skills`） |
 | `plugins/dsh-agentarts-browser` | 浏览器沙箱插件（`agentarts_browser` 驱动云端 Chromium、`agentarts_browser_admin` 管理资源/profile；未配置资源名时不注册工具） |
+| `plugins/dsh-agentarts-code-interpreter` | 代码解释器插件（真实 SDK 代码执行、命令、依赖与文件操作；按 DSH 会话复用，Playground 使用独立专用实现） |
 | `plugins/agentarts-instrumentation-dsh` | 可观测插件（vendor 自上游 release `agentarts-instrumentation-dsh`）：APM/AOM 同名 otel 环境变量经白名单注入 DSH 子进程 |
 
 ## 数据流

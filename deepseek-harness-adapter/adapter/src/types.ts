@@ -63,6 +63,18 @@ export interface MemorySettings {
   readonly authType?: string;
 }
 
+/** Browser or code interpreter settings extracted from agent_metadata. */
+export interface AgentToolSettings {
+  readonly id?: string;
+  readonly name: string;
+  readonly endpoint: string;
+  readonly authType: 'API_KEY' | 'IAM';
+  /** Present only for API_KEY resources; resolved through Agent Identity before the child starts. */
+  readonly credentialProviderName?: string;
+  /** Opaque storage map forwarded without interpreting or dropping extension fields. */
+  readonly storageConfig?: UnknownRecord;
+}
+
 /** DSH workspace and profile settings, separate from agent_metadata. */
 export interface DshSettings {
   readonly cwd: string;
@@ -80,6 +92,8 @@ export interface AdapterConfig {
   readonly skills?: string;
   readonly mcps: readonly McpUpstream[];
   readonly memory?: MemorySettings;
+  readonly browser?: AgentToolSettings;
+  readonly codeInterpreter?: AgentToolSettings;
   readonly dsh: DshSettings;
 }
 

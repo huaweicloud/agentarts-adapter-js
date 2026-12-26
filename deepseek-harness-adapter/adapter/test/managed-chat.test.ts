@@ -188,6 +188,7 @@ it.each([
     for (const override of [
         { model_config: modelConfig },
         { skills: [skill] },
+        { plugins: [{ name: 'plugin', obs_url: 'https://bucket.obs.cn-north-4.myhuaweicloud.com/plugin.zip' }] },
         { tools: { mcp_config: [mcp] } },
         { tools: { browser: { name: 'debug-browser', endpoint: 'https://browser.example' } } },
         { tools: { code_interpreter: { name: 'debug-interpreter', endpoint: 'https://code.example' } } },
@@ -230,7 +231,7 @@ it.each([true, false])('loads a gateway-approved skill (presigned=%s)', async pr
     vi.stubEnv('HUAWEICLOUD_SDK_SK', 'fixture-sk')
     vi.stubEnv('HUAWEICLOUD_SDK_SECURITY_TOKEN', 'fixture-sts')
     vi.stubEnv('HUAWEICLOUD_SDK_IDP_ID', undefined)
-    const source = 'https://test-bucket.obs.dualstack.cn-southwest-301.beta.myhuaweicloud.com:443/skill.zip'
+    const source = 'https://test-bucket.obs.dualstack.cn-southwest-301.beta.myhuaweicloud.com:443/' + (presigned ? 'signed.zip' : 'unsigned.zip')
     const obs_url = source + (presigned ? '?AccessKeyId=original&Expires=2000000000&Signature=original%3D' : '')
     const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
     const archive = zipSync({ 'package/SKILL.md': Buffer.from('---\nname: test-skill\ndescription: Example skill\n---\n') })
@@ -409,4 +410,31 @@ it('allows a failed supplement to be retried and emits only the accepted termina
     const live = await frames(original)
     expect(live.map(frame => frame.event)).toEqual(['chat.processing_status', 'chat.interrupt_result'])
     expect(live.at(-1)?.data).toMatchObject({ intent: 'supplement', success: true })
+})
+
+it.each(['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint'])('streams and persists safe dynamic tool events for %s', async name => {
+    const turn = mockTurn()
+    turn.events.push({ type: 'tool_call', name, toolCallId: 'call-1', rawInput: { limit: 2, apiKey: 'hidden-secret' } })
+    turn.events.push({ type: 'tool_call_update', status: 'in_progress', toolCallId: 'call-1' })
+    turn.events.push({ type: 'tool_call_update', status: 'completed', toolCallId: 'call-1',
+        rawOutput: { ok: true, nested: { token: 'hidden-secret' } } })
+    turn.finish('done')
+    const events = await frames(await request('completions', { body: { query: 'fixture' } }))
+    const tools = events.filter(e => e.event?.startsWith('chat.tool_'))
+    expect(tools.map(e => e.event)).toEqual(['chat.tool_call', 'chat.tool_update', 'chat.tool_result'])
+    expect(tools[0].data.tool_call).toEqual({ name, tool_call_id: 'call-1', arguments: { limit: 2 } })
+    for (const event of tools.slice(1)) expect(event.data).toMatchObject({ tool_name: name, tool_call_id: 'call-1' })
+    const history = await frames(await request('history?page_idx=1'))
+    expect(history.some(e => e.data.message?.tool_call?.name === name)).toBe(true)
+    expect(history.some(e => e.data.message?.tool_result?.tool_name === name)).toBe(true)
+    expect(JSON.stringify({ history, events })).not.toContain('hidden-secret')
+})
+
+it('rejects signed plugin URLs and honors the host plugin limit before launching ACP', async () => {
+    vi.stubEnv('AGENTARTS_PLAYGROUND_MAX_PLUGINS', '1')
+    const plugin = { name: '@scope/demo', obs_url: 'https://bucket.obs.cn-north-4.myhuaweicloud.com/a.zip' }
+    for (const plugins of [[plugin, { ...plugin, name: 'other' }], [{ ...plugin, obs_url: plugin.obs_url + '?Signature=hidden' }]]) {
+        const res = await request('playground', { body: { query: 'fixture', plugins } })
+        expect(res.status).toBe(400)
+    }
 })

@@ -1,0 +1,3 @@
+- insert:
+    - id: agentarts-playground-reasoning
+      name: './playground-reasoning.mjs'

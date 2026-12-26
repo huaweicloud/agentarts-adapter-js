@@ -1,23 +1,18 @@
+import { ToolDisplay } from './tool-display.js'
+import { playgroundLimits } from './playground-resources.js'
 import { join } from 'node:path'
 import { FileProtocolStorage, ProtocolHttpError, type AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import type { ManagedAgentHistoryMessage, ManagedAgentToolName } from '@huaweicloud/agentarts-sdk/sdk/service'
+import type { ManagedAgentHistoryMessage } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { mountManagedChatHttp, type ManagedChatCallbackEvent, type ManagedChatContext } from '@huaweicloud/agentarts-protocol-managed-chat'
-import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type RuntimeEvent,
-    type TurnHandle, type TurnInterruptResult } from '@agentarts/harness-dsh-runtime'
+import { turnQuestion, validateAnswers, type PendingQuestion } from './turn-question.js'
+import { RuntimeError, type TurnHandle, type TurnInterruptResult } from '@agentarts/harness-dsh-runtime'
 import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
 import { createManagedChatAuth } from './protocol-options.js'
 
-type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
-interface PendingQuestion {
-    resumeId: string
-    source: QuestionSource
-    questions: ManagedQuestion[]
-    answering?: boolean
-    answer(answers: ManagedQuestionAnswer[], signal: AbortSignal): boolean | Promise<boolean>
-}
 type ActiveTurn = {
+    diagnostics: boolean
     turn: TurnHandle
     requestId: string
     executionDone: Promise<void>
@@ -27,17 +22,17 @@ type ActiveTurn = {
     pending?: PendingQuestion
     motion?: AbortController
     termination?: { intent: 'cancel' | 'supplement'; decision: Promise<TurnInterruptResult> }
-    tools: Map<string, ManagedAgentToolName>
+    tools: ToolDisplay
     usage: UsageCounts[]
     model?: string
     contextUsage?: { tokens_used: number; context_max: number; rate: number }
 }
 type HistoryRecord = { startedAt: number; index: number; message: ManagedAgentHistoryMessage }
-const APPROVAL = 'permission_interrupt'
 const NO_TURN = { ok: false, message: 'No active turn' } as const
 const TERMINATION_MESSAGES = { cancel: 'Turn cancelled', supplement: 'Turn ended and Todo kept for additional input' }
 const PLAYGROUND_ERRORS = {
     playground_gateway_authorization_required: 'Playground resource overrides require a trusted gateway',
+    playground_plugin_prepare_failed: 'Could not prepare a Playground plugin',
     playground_skill_invalid_source: 'Invalid Playground skill source',
     playground_skill_credentials_unavailable: 'Playground skill storage credentials are unavailable',
     playground_skill_signing_failed: 'Could not sign the Playground skill download',
@@ -50,11 +45,6 @@ const PLAYGROUND_ERRORS = {
     playground_skill_invalid_manifest: 'Invalid Playground skill manifest',
     playground_skill_prepare_failed: 'Could not prepare a Playground skill',
 }
-const TOOL_NAMES = new Map<string, ManagedAgentToolName>([
-    ['read', 'read_file'], ['read_file', 'read_file'], ['write', 'write_file'], ['write_file', 'write_file'],
-    ['edit', 'edit_file'], ['edit_file', 'edit_file'], ['bash', 'bash'], ['list_files', 'list_files'],
-    ['glob', 'glob'], ['grep', 'grep'],
-])
 
 function protocolError(error: unknown): never {
     if (error instanceof RuntimeError) throw new ProtocolHttpError(error.statusCode, error.code, error.message)
@@ -103,12 +93,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 }
             } else if (event.type === 'permission_request' || event.type === 'managed_question') {
                 state.motion?.abort()
-                const pending: PendingQuestion | undefined = event.type === 'permission_request' ? permissionQuestion(state.turn, event) : {
-                    resumeId: event.id,
-                    source: event.source, questions: event.questions,
-                    answer: (answers: ManagedQuestionAnswer[], signal: AbortSignal) =>
-                        state.turn.answerQuestion?.(event.id, answers, signal) ?? false,
-                }
+                const pending = turnQuestion(state.turn, event)
                 if (!pending) {
                     state.turn.cancel()
                     yield { event: 'chat.error', data: { ...correlation, error: 'No supported permission options' } }
@@ -122,25 +107,24 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                     data: { ...correlation, request_id: resumeId, questions, source } }
                 return
             } else if (event.type === 'tool_call') {
-                const name = String(event.name ?? event.title)
-                const mapped = TOOL_NAMES.get(name)
-                if (!mapped || typeof event.toolCallId !== 'string') continue
-                state.tools.set(event.toolCallId, mapped)
-                const args = event.rawInput && typeof event.rawInput === 'object' && !Array.isArray(event.rawInput)
-                    ? event.rawInput as Record<string, unknown> : undefined
-                const tool_call = { name: mapped, tool_call_id: event.toolCallId, arguments: args }
+                const tool_call = state.tools.start(event.toolCallId, event.name ?? event.title, event.rawInput)
+                if (!tool_call) continue
                 await record(key, ctx, state, { role: 'assistant', event_type: 'chat.tool_call', tool_call })
                 yield { event: 'chat.tool_call', data: { ...correlation, tool_call } }
+                if (event.status === 'in_progress' && state.tools.update(event.toolCallId, event.status, undefined)) {
+                    yield { event: 'chat.tool_update', data: { ...correlation, tool_call_id: tool_call.tool_call_id,
+                        tool_name: tool_call.name, status: event.status } }
+                }
             } else if (event.type === 'tool_call_update' && typeof event.toolCallId === 'string') {
-                const tool_name = state.tools.get(event.toolCallId)
-                if (!tool_name) continue
-                const ids = { tool_call_id: event.toolCallId, tool_name }
+                const tool = state.tools.update(event.toolCallId, event.status, event.rawOutput ?? event.content)
+                if (!tool) continue
+                const ids = { tool_call_id: event.toolCallId, tool_name: tool.name }
                 if (event.status === 'in_progress' || event.status === 'failed') {
                     yield { event: 'chat.tool_update', data: { ...correlation, ...ids,
                         status: event.status === 'failed' ? 'error' : 'in_progress' } }
                 }
-                if (event.status === 'completed' || (event.status === 'failed' && (event.rawOutput ?? event.content))) {
-                    const tool_result = { ...ids, result: (JSON.stringify(event.rawOutput ?? event.content ?? '') || '""').slice(0, 4096) }
+                if (event.status === 'completed' || (event.status === 'failed' && tool.result !== undefined)) {
+                    const tool_result = { ...ids, result: (JSON.stringify(tool.result ?? '') || '""').slice(0, 4096) }
                     await record(key, ctx, state, { role: 'assistant', event_type: 'chat.tool_result', tool_result })
                     yield { event: 'chat.tool_result', data: { ...correlation, ...tool_result } }
                 }
@@ -184,19 +168,21 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                     yield { event: channel === 'message' ? 'chat.delta' : 'chat.reasoning', data: { ...correlation, content } }
                 }
             }
+            if (state.diagnostics)
+                console.info('[reasoning-diagnostics]', { stage: 'managed-chat', chars: Math.max(state.sent.thought, result.thought.length) })
             yield { event: 'chat.final', data: { ...correlation, is_complete: true } }
         }
     }
 
-    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
+    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>, playground = false) {
         const key = keyFor(ctx)
         if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
         active.set(key, null)
         let turn: TurnHandle | undefined
         try {
             turn = await launch()
-            const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
-                startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
+            const state: ActiveTurn = { diagnostics: playground && process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true', turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
+                startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new ToolDisplay(), usage: [] }
             await record(key, ctx, state, { role: 'user', content: query })
             active.set(key, state)
             state.executionDone = turn.result.then(async result => {
@@ -218,6 +204,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
 
     return mountManagedChatHttp(app, {
         authenticate,
+        playgroundLimits: playgroundLimits(process.env),
         playgroundErrorMessages: PLAYGROUND_ERRORS,
         startChat(body, ctx) {
             return startTurn(body.query, ctx, () => runner.runManagedTurn({
@@ -227,7 +214,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             }, ctx.signal))
         },
         startPlayground(body, ctx) {
-            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, mode))
+            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, mode), true)
         },
         async answerQuestion(body, ctx) {
             const key = keyFor(ctx)
@@ -272,35 +259,6 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 totalPages: Math.min(10000, Math.max(1, Math.ceil(rows.length / pageSize))) }
         },
     })
-}
-
-function permissionQuestion(turn: TurnHandle, event: Extract<RuntimeEvent, { type: 'permission_request' }>):
-PendingQuestion | undefined {
-    const options = new Map<string, string>()
-    for (const option of event.options) {
-        const choice = option as { optionId?: string; kind?: string }
-        if (choice.optionId && choice.kind === 'allow_once') options.set('Allow once', choice.optionId)
-        if (choice.optionId && choice.kind === 'reject_once') options.set('Reject', choice.optionId)
-    }
-    if (!options.size) return
-    return {
-        resumeId: event.requestId,
-        source: APPROVAL,
-        questions: [{ question: 'Allow this tool to execute?', options: [...options.keys()].map(label => ({ label })) }],
-        answer: answers => turn.answerPermission(event.requestId,
-            options.get(answers[0]?.selected_options[0]) ?? null),
-    }
-}
-
-function validateAnswers(pending: PendingQuestion, answers: ManagedQuestionAnswer[]) {
-    if (answers.length !== pending.questions.length || answers.some((answer, index) => {
-        const question = pending.questions[index]
-        const selected = answer.selected_options
-        return selected.some(label => !question.options?.some(option => option.label === label)) ||
-            (!question.multi_select && selected.length > 1) ||
-            (pending.source === APPROVAL ? selected.length !== 1 || Boolean(answer.custom_input)
-                : !selected.length && !answer.custom_input?.trim())
-    })) throw new ProtocolHttpError(400, 'INVALID_ANSWER', 'Answer each question with valid choices or text')
 }
 
 async function interruptTurn(state: ActiveTurn, intent: 'cancel' | 'supplement' | 'pause' | 'resume',

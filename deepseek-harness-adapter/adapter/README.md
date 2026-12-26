@@ -59,20 +59,24 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ### Playground 调试
 
-Adapter 使用 Managed Chat 协议包 `0.1.1` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+Adapter 使用 Managed Chat 协议包 `0.1.3` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
-请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
+请求支持 `query`、`system_prompt`、`allowed_tools`、技能和插件的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
 
 技能的 `skills[].obs.obs_url` 已包含签名时，Adapter 原样下载。未包含签名时，Adapter 在容器内为华为云 OBS 桶域名下的 HTTPS 对象生成短期 GET 签名。容器身份需要该技能包的 OBS 对象读取权限。签名仅用于本次下载。
 
+插件使用扁平的 `plugins[]` 对象，示例见下方 AG-UI 请求。每项必填无签名、无凭据的 HTTPS 直链 `obs_url` 和真实包名 `name`（支持 `@scope/package`）。可选字段包括普通字符串 `id`、开放字符串 `type` 和 `description`。名称与提供的 ID 各自唯一。插件 ZIP 根目录或单层包装目录应包含可直接加载的 DSH 插件，入口为 `package.json` 的 `main` 或默认 `index.mjs`、`index.js`、`index.cjs`。依赖需要随包提供，不执行安装脚本。插件在本轮 ACP 子进程内执行，有权访问该进程的文件、环境变量与凭据。网关必须校验插件来源、版本和执行权限，只放行可信代码。调试结束后删除解压目录。
+
+两类压缩包共用 OBS 下载逻辑。连接重置、临时 DNS 错误、传输超时及 HTTP 408、429、500、502、503、504 最多尝试三次，指数退避并加入随机延迟。日志仅输出阶段、尝试次数、状态码、已知错误码和重试决定。标准 OBS 对象按桶、解码后的对象键和 `versionId` 在进程内缓存已验证的压缩包，最多 64 项、64 MiB。指定版本缓存 5 分钟，未指定或 null 版本缓存 30 秒。签名变化不影响命中，每次请求仍须通过网关授权。更新同名对象时建议传入新版本 ID。
+
 #### 网关资源授权
 
-Playground 复用 Managed Chat 的鉴权模式。启动时优先读取 `AGENTARTS_MANAGED_CHAT_AUTH_MODE`，未设置时继承 `AGENTARTS_PROTOCOL_AUTH_MODE`。客户端不能通过请求头或请求体切换模式。
+Managed Chat Playground 复用 Managed Chat 的鉴权模式。启动时优先读取 `AGENTARTS_MANAGED_CHAT_AUTH_MODE`，未设置时继承 `AGENTARTS_PROTOCOL_AUTH_MODE`。客户端不能通过请求头或请求体切换模式。
 
 | 生效模式 | 本轮资源配置 |
 | --- | --- |
-| `trusted_gateway` | 网关完成授权后，可传入模型、MCP、浏览器、代码解释器和技能。沿用现有 `Authorization` 转发方式，无需额外的 Playground JWT、公钥或受众配置。 |
-| `bearer_token`（默认） | 可使用部署默认资源，也可传 `skills: []` 或 `tools.mcp_config: []` 停用对应资源。指定模型、浏览器、代码解释器或传入非空 MCP、技能列表时，Adapter 在取证和下载前返回 HTTP `403`，业务码为 `playground_gateway_authorization_required`。 |
+| `trusted_gateway` | 网关完成授权后，可传入模型、MCP、浏览器、代码解释器、技能和插件。沿用现有 `Authorization` 转发方式，无需额外的 Playground JWT、公钥或受众配置。 |
+| `bearer_token`（默认） | 可使用部署默认资源，也可传 `skills: []` 或 `tools.mcp_config: []` 停用对应资源。指定模型、浏览器、代码解释器或传入非空 MCP、技能或插件列表时，Adapter 在取证和下载前返回 HTTP `403`，业务码为 `playground_gateway_authorization_required`。 |
 
 启用 `trusted_gateway` 前，部署方须保证容器路由仅对可信网关开放。网关须在转发前校验调用者对所选资源、实际访问端点和出站身份的权限，包括技能下载地址及允许容器补签的 OBS 对象。Adapter 信任网关的授权结果，继续校验 URL 格式、技能名称和包内容。使用 `credential_provider_name` 时，仍须转发本次请求的 WAT，缺失时返回 HTTP `401`。
 
@@ -81,6 +85,73 @@ Playground 复用 Managed Chat 的鉴权模式。启动时优先读取 `AGENTART
 Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。同一轮的代码解释器调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
 
 收到 `chat.ask_user_question` 后，使用同一会话头向 `POST /v1/chat/completions` 提交回答。取消、暂停和继续使用 `POST /v1/chat/interrupt`。
+
+#### Playground 资源上限和工具事件
+
+两个 Playground 入口都在启动时加载以下配置。使用非负整数，0 表示禁止非空列表。修改配置并重启实例即可，无需重新发包。
+
+| 环境变量 | 默认值 |
+|---|---:|
+| AGENTARTS_PLAYGROUND_MAX_PLUGINS | 10 |
+| AGENTARTS_PLAYGROUND_MAX_SKILLS | 50 |
+| AGENTARTS_PLAYGROUND_MAX_MCP_SERVERS | 50 |
+| AGENTARTS_PLAYGROUND_MAX_ALLOWED_TOOLS | 100 |
+
+OBS 下载对瞬态网络故障、超时及 HTTP 408、429、500、502、503、504 最多尝试三次。进程内以桶、对象键和 versionId 缓存通过校验的压缩包，版本化对象缓存 5 分钟，未指定版本时缓存 30 秒。解压目录按轮次隔离。
+
+MCP 与插件工具按调用 ID 关联调用、进度和结果。Managed Chat 使用 chat.tool_call、chat.tool_update、chat.tool_result，历史保留调用与结果。AG-UI Playground 通过 CUSTOM 事件 chat.tool_update 表示执行进度。动态工具没有统一公开字段契约，仅传递布尔标志 ok、success、isError、dryRun 和整数 count、limit、offset 以及终态，省略原始载荷。事件展示不授予工具执行权限。
+
+#### Playground 思考事件与诊断
+
+使用 `model_config.credential_provider_name` 时，网关传递的工作负载令牌和 Runtime 执行身份都要可用。
+若 Managed Chat 在输出正文前返回 502 且 AG-UI 直接出现 `RUN_ERROR`，先核对执行委托及其读取目标凭据的权限。
+在使用标准执行委托的部署中，可检查 `execution_agency_name` 是否为 `DefaultAgentArtsRuntimeAgency`。
+只有工作负载令牌时，SDK 仍可能无法取得签名所需的身份凭据。请勿把云账号 AK/SK 写入镜像或请求。
+
+Managed Chat 通过 `chat.reasoning` 返回模型公开的思考文本。AG-UI Playground 使用独立的
+`REASONING_START`、`REASONING_MESSAGE_START/CONTENT/END` 和 `REASONING_END` 事件。
+模型未返回思考文本时不产生这些事件。Adapter 保留上游的思考开关和强度默认值。
+
+显式指定 Playground 模型时，独立的 ACP 子进程仅对该模型的 Chat Completions SSE 处理
+`delta.reasoning_token_text`，以及缺少 delta 的 chat.completion.chunk 中的
+`message.reasoning_token_text`。标准字段优先。不解析不透明状态、工具参数或加密内容。
+
+设置 `AGENTARTS_REASONING_DIAGNOSTICS=true` 后启动测试实例，按
+`[reasoning-diagnostics]` 筛选日志。默认关闭。请求引用凭据时，credentials 只记录工作负载令牌是否存在、请求和成功解析的凭据数量以及是否超时。使用显式模型配置时，model 记录标准思考块数和长度、
+兼容字段块数及正文长度。dsh 记录思考增量长度，acp 区分预览和提交事件，managed-chat 或 agui
+记录协议层思考输出长度。长度按 UTF-16 代码单元统计，预览与提交不能相加。使用部署默认模型时
+不拦截模型 HTTP，缺少 model 记录不代表没有思考。建议在隔离实例上单请求复现，排查完关闭开关。
+日志不包含消息内容、地址、请求标识、工具输入输出或认证材料。
+
+#### AG-UI Playground
+
+网关入口为 `POST /runtimes/{runtime}/invocations/ag-ui/playground`，容器路由为 `POST /ag-ui/playground`。使用 `AGENTARTS_PROTOCOL_AUTH_MODE`。网关需要对 `forwardedProps.playground` 执行与 Managed Chat 相同的资源授权。普通 `/ag-ui` 忽略调试配置。最后一条用户文本作为 query，省略配置时使用部署默认值。调试请求与普通 AG-UI 各自保存运行记录。
+
+```json
+{
+  "threadId": "debug-1",
+  "runId": "run-1",
+  "messages": [{ "id": "u1", "role": "user", "content": "检查代码" }],
+  "forwardedProps": {
+    "playground": {
+      "allowed_tools": ["code-linter"],
+      "plugins": [{
+        "obs_url": "https://agentarts-studio.obs.dualstack.cn-southwest-301.beta.myhuaweicloud.com:443/{domain_id}/{project_id}/plugins/3f2b8a1c-1234-5678-9abc-def012345678/{version}/code-linter.zip",
+        "name": "code-linter",
+        "id": "3f2b8a1c-1234-5678-9abc-def012345678",
+        "description": "代码检查插件",
+        "type": "tool"
+      }]
+    }
+  }
+}
+```
+
+返回 AG-UI SSE。遇到 `RUN_FINISHED.outcome.type = interrupt` 时读取 `outcome.interrupts[0]` 的 `id` 和 `metadata.questions`。在同一实例、同一线程使用新的 runId 恢复，payload 沿用 Managed Chat 的 answers 数组。等待最长 5 分钟，进程重启后不能恢复。流开始后的执行错误通过 `RUN_ERROR` 返回。
+
+```json
+{"threadId":"debug-1","runId":"run-2","messages":[],"resume":[{"interruptId":"<id>","status":"resolved","payload":[{"selected_options":["Allow once"]}]}]}
+```
 
 ## A2A 与 AG-UI
 
@@ -118,7 +189,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.13` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.15` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。
@@ -133,7 +204,7 @@ dsh --profile agentarts
 
 WebSocket 请求携带 `eventId` 时，adapter 对同一 sessionId 和 eventId 做原子认领。成功结果和不可重试失败会重放终态。已结算的 502、503、504（包括 runner 的结果 Promise 拒绝）只允许更高的 `attempt` 重新认领，同一次和更早的 attempt 重放已有终态。在途请求或崩溃后结果不确定的事件返回 `event_pending`，相同键对应不同输入返回 `event_conflict`。上层只应在可接受重做轮次时增加 attempt。设置 `AGENTARTS_EVENT_STORAGE_DIR` 将记录保存在持久化目录，默认 .agentarts-events。单一进程独占目录，存储保留周期需要覆盖平台的重试窗口。
 
-配置可由 `agent_metadata`、`AGENT_METADATA`、`AGENT_METADATA_FILE` 或 `AGENTRUN_CONFIG_FILE` 提供，支持直接对象或 `agent_metadata` 包装。默认 ACP 入口读取模型、system prompt、多个 MCP gateway、记忆和技能配置。显式 `DSH_ACP_MODEL_PROVIDER` 会限定模型路由。默认优先匹配 ACP profile 提供的 `agentarts-model`。
+配置可由 `agent_metadata`、`AGENT_METADATA`、`AGENT_METADATA_FILE` 或 `AGENTRUN_CONFIG_FILE` 提供，支持直接对象或 `agent_metadata` 包装。默认 ACP 入口读取模型、system prompt、多个 MCP gateway、记忆、技能、`browser_config` 和 `code_interpreter_config`。浏览器与代码解释器的 `API_KEY` 均由 `credential_provider_name` 经 Agent Identity 换取，真实 SDK 调用由各自的独立插件完成；`storage_config` 原样透传。显式 `DSH_ACP_MODEL_PROVIDER` 会限定模型路由。默认优先匹配 ACP profile 提供的 `agentarts-model`。
 
 创建会话时合并请求级 MCP、单网关配置和部署级 MCP。部署级 MCP 优先于同名请求配置，请求改用其他网关目标时使用请求自身凭据。子进程仅接收部署白名单和 `DSH_ACP_CHILD_ENV` 的显式覆盖，OBS 使用仅含 skills 和 user_bucket 的 metadata。`DSH_ACP_CHILD_ENV` 接受 JSON 对象中的字符串值，JSON 格式错误时启动会报告该变量名。
 

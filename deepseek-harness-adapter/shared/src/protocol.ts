@@ -12,6 +12,14 @@ export type ExecuteProtocolTurn = (
     publish: (event: ProtocolEvent) => void | Promise<void>,
 ) => Promise<{ output: string; stopReason: string }>
 
+export type ExecutePlayground = (
+    prompt: string, configuration: unknown, signal: AbortSignal,
+    publish: (event: ProtocolEvent) => void,
+    resume?: { interruptId: string; status: string; payload?: unknown },
+) => Promise<{ output: string; stopReason: string } | {
+    interrupt: { id: string; reason: string; message: string; metadata: { questions: unknown[] }; expiresAt: string }
+}>
+
 export interface ProtocolContext<Host> {
     get(name: 'agentArtsHost'): Host
     effect(setup: () => () => Promise<void>, name: string): void

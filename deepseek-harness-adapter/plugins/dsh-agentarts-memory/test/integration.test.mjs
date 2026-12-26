@@ -6,10 +6,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { apply } from '../index.js'
 import { resolveConfig } from '../src/config.js'
 import { actorSessionId } from '../src/gateway.js'
+import { apply as applyTurnControl } from '../../dsh-agentarts-turn-control/index.mjs'
 
 const RECORD = { id: 'mem-1', content: '用户偏好 TypeScript 做新项目', strategy_type: 'user_preference' }
 
@@ -178,7 +183,7 @@ test('recall injects a memory returned by the stub data plane', async () => {
     let nextCalls = 0
     const next = async () => {
       nextCalls += 1
-      return { kind: 'enter', messages: 'NEXT' }
+      return { kind: 'enter', messages: [userMessage('帮我写个 TypeScript 项目')] }
     }
     // One agent object across both calls: the dedupe map is keyed by identity.
     const agent = { id: 'agent-1' }
@@ -191,6 +196,9 @@ test('recall injects a memory returned by the stub data plane', async () => {
     assert.equal(injected.role, 'user')
     assert.equal(typeof injected.id, 'string')
     assert.ok(Object.isFrozen(injected))
+    // Attributed to the plugin, not the human, so titles/capture skip it.
+    assert.notEqual(injected.source.kind, 'user')
+    assert.equal(injected.source.form, 'recall')
     assert.match(injected.content[0].text, /AgentArts memory/)
     assert.match(injected.content[0].text, /TypeScript/)
     assert.match(injected.content[0].text, /0\.91/)
@@ -203,9 +211,11 @@ test('recall injects a memory returned by the stub data plane', async () => {
     assert.equal(request.body.top_k, 3)
     assert.equal(request.body.min_score, 0.3)
 
-    // The same memory must not be injected twice within one agent's lifetime.
+    // The same memory must not be injected twice within one turn (same agent,
+    // no turn change): the downstream batch is returned untouched.
     const second = await preStep.handler({ agent, messages: [userMessage('再说一次 TypeScript 项目')] }, next)
-    assert.equal(second.messages, 'NEXT', 'no re-injection for an already-seen memory')
+    assert.equal(second.messages.length, 1, 'no re-injection for an already-seen memory in the same turn')
+    assert.equal(nextCalls, 2, 'next() runs on every step, hit or not')
   } finally {
     delete process.env.STUB_MEMORY_KEY
     await stub.close()
@@ -233,7 +243,7 @@ test('a hit dropped by the token budget is still eligible in a later step', asyn
     }))
 
     const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
-    const next = async () => ({ kind: 'enter', messages: 'NEXT' })
+    const next = async () => ({ kind: 'enter', messages: [userMessage('enter')] })
     const agent = { id: 'agent-budget' }
 
     const first = await preStep.handler({ agent, messages: [userMessage('first question')] }, next)
@@ -274,12 +284,12 @@ test('recall degrades to next() when the data plane errors', async () => {
     let nextCalls = 0
     const next = async () => {
       nextCalls += 1
-      return { kind: 'enter', messages: 'NEXT' }
+      return { kind: 'enter', messages: [userMessage('anything at all')] }
     }
 
     const decision = await preStep.handler({ agent: {}, messages: [userMessage('anything at all')] }, next)
     assert.equal(nextCalls, 1)
-    assert.equal(decision.messages, 'NEXT')
+    assert.equal(decision.messages.length, 1, 'a cloud error leaves the downstream batch untouched')
   } finally {
     delete process.env.STUB_MEMORY_KEY
     await stub.close()
@@ -294,7 +304,7 @@ test('recall short-circuits a query below minQueryChars without calling the clou
     apply(ctx, CONFIGURED(stub.url, { recall: { enabled: true, minQueryChars: 50 }, tools: { enabled: false } }))
 
     const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
-    await preStep.handler({ agent: {}, messages: [userMessage('short')] }, async () => ({ kind: 'enter', messages: 'NEXT' }))
+    await preStep.handler({ agent: {}, messages: [userMessage('short')] }, async () => ({ kind: 'enter', messages: [userMessage('short')] }))
     assert.equal(stub.requests.length, 0)
   } finally {
     delete process.env.STUB_MEMORY_KEY
@@ -485,7 +495,7 @@ test('recall partitions identical queries and cached hits by session actor', asy
     actors.set(sessionA, 'user-a')
     actors.set(sessionB, 'user-b')
     const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
-    const next = async () => ({ kind: 'enter', messages: 'NEXT' })
+    const next = async () => ({ kind: 'enter', messages: [userMessage('same question')] })
     const recall = (session, suffix = '') => preStep.handler({
       agent: { session, id: `agent-${session.id}-${suffix}` }, messages: [userMessage('same question')],
     }, next)
@@ -561,5 +571,221 @@ test('search, save and capture keep each session actor on every cloud write', as
   } finally {
     delete process.env.STUB_MEMORY_KEY
     await stub.close()
+  }
+})
+
+test('recall preserves a downstream reject and never calls next() twice', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub()
+  try {
+    const { ctx, log } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, { recall: { mode: 'auto', minQueryChars: 1 }, tools: { enabled: false } }))
+    const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
+
+    let nextCalls = 0
+    const reject = async () => {
+      nextCalls += 1
+      return { kind: 'reject' }
+    }
+    const decision = await preStep.handler({ agent: {}, messages: [userMessage('a long enough question')] }, reject)
+    assert.deepEqual(decision, { kind: 'reject' }, 'a downstream reject is returned intact')
+    assert.equal(nextCalls, 1)
+    assert.equal(stub.requests.length, 0, 'no cloud search when the step is rejected')
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+test('recall keeps downstream message rewrites and the startsRequestSeries flag', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub()
+  try {
+    const { ctx, log } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, { recall: { mode: 'auto', minQueryChars: 1 }, tools: { enabled: false } }))
+    const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
+
+    const rewritten = [userMessage('rewritten by a downstream listener')]
+    const next = async () => ({ kind: 'enter', messages: rewritten, startsRequestSeries: true })
+    const decision = await preStep.handler({ agent: {}, messages: [userMessage('original question')] }, next)
+
+    assert.equal(decision.kind, 'enter')
+    assert.equal(decision.startsRequestSeries, true, 'the downstream flag is preserved')
+    assert.equal(decision.messages.length, 2)
+    assert.equal(decision.messages[0].source.kind, 'dsh-agentarts-memory', 'memory is prepended')
+    assert.equal(decision.messages[1], rewritten[0], 'the downstream rewrite is kept, not the original payload')
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+test('a reused Agent re-injects the same memory in a later turn but not within one turn', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub()
+  try {
+    const { ctx, log } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, {
+      recall: { mode: 'auto', minQueryChars: 1, cacheMs: 0 }, tools: { enabled: false },
+    }))
+    const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
+    const next = async () => ({ kind: 'enter', messages: [userMessage('question')] })
+    // ACP reuses one Agent object across turns.
+    const agent = { id: 'agent-reused' }
+    const step = (turn, stepNo) => preStep.handler({
+      agent, turn, step: stepNo, messages: [userMessage('question')],
+    }, next)
+
+    const turn1Step1 = await step(1, 1)
+    assert.equal(turn1Step1.messages.length, 2, 'first step of turn 1 injects')
+    const turn1Step2 = await step(1, 2)
+    assert.equal(turn1Step2.messages.length, 1, 'a second step of the same turn does not repeat')
+
+    const turn2Step1 = await step(2, 1)
+    assert.equal(turn2Step1.messages.length, 2, 'a new turn re-injects even after compaction dropped it')
+    assert.match(turn2Step1.messages[0].content[0].text, /TypeScript/)
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+test('capture does not upload the injected recall block as user dialogue', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
+  try {
+    const { ctx, log } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, { recall: { mode: 'off' }, capture: { enabled: true }, tools: { enabled: false } }))
+    const sessionEvent = log.listeners.find((listener) => listener.name === 'session/event')
+    const disposed = log.listeners.find((listener) => listener.name === 'session/disposed')
+    const session = { id: 'session-cap', seq: 3 }
+
+    // The injected recall context precedes the real question, exactly as pre-step
+    // prepends it; only the human's words may be uploaded.
+    sessionEvent.handler(session, {
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: '[AgentArts memory] recalled fact' }], source: { kind: 'dsh-agentarts-memory', form: 'recall' } },
+    })
+    sessionEvent.handler(session, {
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: '整理文档' }], source: { kind: 'user' } },
+    })
+    sessionEvent.handler(session, {
+      type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好的' }] } },
+    })
+    disposed.handler(session)
+
+    for (let attempt = 0; attempt < 100 && stub.requests.length < 2; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(stub.requests.length, 2)
+    assert.deepEqual(stub.requests[1].body.messages, [
+      { role: 'user', parts: [{ type: 'text', text: '整理文档' }], actor_id: 'dsh-user', assistant_id: 'dsh' },
+      { role: 'assistant', parts: [{ type: 'text', text: '好的' }], actor_id: 'dsh-user', assistant_id: 'dsh' },
+    ])
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+/**
+ * Combination test for the severe review finding: with the memory plugin
+ * registered before turn-control, a recall hit on the turn after a supplement
+ * must still let turn-control restore the Todo snapshot and clean it up.
+ */
+test('a recall hit after supplement still restores the Todo and clears the snapshot', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub()
+  const root = mkdtempSync(join(tmpdir(), 'agentarts-combo-'))
+  const mailbox = join(root, 'mailbox')
+  const store = join(root, 'store')
+  mkdirSync(mailbox, { recursive: true })
+  mkdirSync(store, { recursive: true })
+  process.env.DSH_AGENTARTS_CONTROL_DIR = mailbox
+  process.env.DSH_AGENTARTS_CONTROL_STORE = store
+
+  // Shared service registry so memory can resolve the actor turn-control provides.
+  const services = new Map()
+  const tcListeners = []
+  const appended = []
+  let flushes = 0
+  const session = {
+    id: 'session-combo', seq: 5, header: {},
+    append(type, data) { appended.push({ type, data }) },
+  }
+  const agent = { id: 'agent-combo', session, status: 'idle' }
+  const tcCtx = {
+    on(name, handler) { tcListeners.push({ name, handler }); return () => {} },
+    provide(name, value) { services.set(name, value) },
+    get(name) { return services.get(name) },
+    sessions: { get: () => undefined, flush: async () => { flushes += 1 } },
+    skills: { get: async () => undefined },
+    logger: { warn: () => {} },
+  }
+  const memCtx = makeCtx()
+  // Let memory resolve the actor service turn-control provides.
+  const baseGet = memCtx.ctx.get
+  memCtx.ctx.get = (name) => (name === 'agentartsMemoryActor' ? services.get(name) : baseGet(name))
+
+  const emit = (name, ...args) => {
+    for (const listener of tcListeners.filter((listener) => listener.name === name)) listener.handler(...args)
+  }
+  const sendControl = async (command, runId, payload = {}) => {
+    const id = randomUUID()
+    writeFileSync(join(mailbox, `${id}.request`), JSON.stringify({ command, sessionId: session.id, runId, payload }))
+    const responseFile = join(mailbox, `${id}.response`)
+    for (let attempt = 0; attempt < 200 && !existsSync(responseFile); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.ok(existsSync(responseFile), `control ${command} produced no response`)
+    return JSON.parse(readFileSync(responseFile, 'utf8'))
+  }
+  const snapshotFile = () => join(store, createHash('sha256').update(session.id).digest('hex') + '.json')
+
+  try {
+    applyTurnControl(tcCtx)
+    apply(memCtx.ctx, CONFIGURED(stub.url, {
+      recall: { mode: 'auto', minQueryChars: 1, cacheMs: 0 }, tools: { enabled: false }, capture: { enabled: false },
+    }))
+    const memPreStep = memCtx.log.listeners.find((listener) => listener.name === 'agent/pre-step')
+    const tcPreStep = tcListeners.find((listener) => listener.name === 'agent/pre-step')
+    assert.ok(memPreStep && tcPreStep)
+
+    emit('agent/created', { agent })
+    assert.deepEqual(await sendControl('prepare', 'run-1'), { ok: true })
+    emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+    const todos = [{ content: '整理文档', status: 'in_progress' }]
+    emit('session/event', session, { type: 'todo/write', data: { todos } })
+
+    // Supplement snapshots the Todo and stops the turn; the ACP owner then cancels.
+    assert.deepEqual(await sendControl('supplement', 'run-1'), { ok: true })
+    assert.ok(existsSync(snapshotFile()), 'supplement wrote the snapshot')
+    emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+
+    // The next turn prepares from the snapshot, then a recall hit must not block
+    // turn-control's restore. Memory is registered first, so it wraps turn-control.
+    assert.deepEqual(await sendControl('prepare', 'run-2'), { ok: true })
+    const payload = { agent, turn: 2, step: 1, messages: [userMessage('继续整理文档')], signal: new AbortController().signal }
+    const baseEnter = async () => ({ kind: 'enter', messages: payload.messages })
+    const decision = await memPreStep.handler(payload, () => tcPreStep.handler(payload, baseEnter))
+
+    assert.equal(decision.kind, 'enter')
+    assert.equal(decision.messages[0].source.kind, 'dsh-agentarts-memory', 'recall still injected on the hit')
+    assert.match(decision.messages[0].content[0].text, /TypeScript/)
+    // turn-control round-trips the snapshot through JSON, so compare by value.
+    const restored = appended.find((event) => event.type === 'todo/write')
+    assert.ok(restored, 'turn-control restored the Todo despite the recall hit')
+    assert.deepEqual(restored.data.todos, todos)
+    assert.ok(flushes >= 1, 'the restored Todo was flushed')
+    assert.ok(!existsSync(snapshotFile()), 'the snapshot was cleaned up after restore')
+    assert.ok(stub.requests.some((request) => request.url.endsWith('/memories/search')), 'recall searched the cloud')
+  } finally {
+    emit('dispose')
+    delete process.env.STUB_MEMORY_KEY
+    delete process.env.DSH_AGENTARTS_CONTROL_DIR
+    delete process.env.DSH_AGENTARTS_CONTROL_STORE
+    await stub.close()
+    rmSync(root, { recursive: true, force: true })
   }
 })
