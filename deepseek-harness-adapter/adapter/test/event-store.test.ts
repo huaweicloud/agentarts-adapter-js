@@ -91,6 +91,12 @@ it.each([502, 503, 504, 'rejected'] as const)('only a higher attempt can retry %
     expect(calls).toBe(1)
     const run = vi.spyOn(inner, 'runTurn')
     const latest = { ...request, prompt: 'edited', options: { traceId: 'new' }, attempt: 2 }
+    run.mockRejectedValueOnce(Object.assign(new Error('Invalid timeout'), { statusCode: 400 }))
+    await expect(runner.runTurn({ ...latest, options: { timeoutMs: 0 } })).rejects.toMatchObject({ statusCode: 400 })
+    runner = new EventStoreRunner(inner, new FileProtocolStorage(dir))
+    const replay = await runner.runTurn(request)
+    expect((await replay.result).error?.statusCode).toBe(failure === 'rejected' ? 502 : failure)
+    expect(run).toHaveBeenCalledTimes(1)
     const retry = await runner.runTurn(latest)
     expect(run).toHaveBeenCalledWith(latest, undefined)
     await expect(runner.runTurn({ ...request, attempt: 3 })).rejects.toMatchObject({ code: 'event_pending' })

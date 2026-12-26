@@ -19,8 +19,10 @@ export class EventStoreRunner implements HarnessRunner {
         const key = protocolFingerprint(request.eventId)
         // Redeliveries may carry a new envelope. Ignore legacy content fingerprints.
         const attempt = request.attempt ?? 1
+        let settled: RecordValue | undefined
         const claimed = await this.storage.update<RecordValue>(scope, key, previous => {
             if (!previous || (attempt > previous.attempt && retryable(previous.result))) {
+                settled = previous
                 return { owner, attempt }
             }
             return previous
@@ -34,8 +36,8 @@ export class EventStoreRunner implements HarnessRunner {
         try {
             turn = await this.inner.runTurn(request, signal)
         } catch (error) {
-            // runTurn rejects before handing off execution. No prompt was admitted.
-            await this.storage.update<RecordValue>(scope, key, previous => previous?.owner === owner ? undefined : previous)
+            // Admission failed. Restore the last settled attempt without replacing a newer owner.
+            await this.storage.update<RecordValue>(scope, key, previous => previous?.owner === owner ? settled : previous)
             throw error
         }
         const result = turn.result.catch((error: unknown): HarnessResult => ({
