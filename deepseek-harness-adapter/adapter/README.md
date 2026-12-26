@@ -59,7 +59,7 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ### Playground 调试
 
-Adapter 使用 Managed Chat 协议包 `0.1.3` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+Adapter 使用 Managed Chat 协议包 `0.1.5` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
 请求支持 `query`、`system_prompt`、`allowed_tools`、技能和插件的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
 
@@ -195,6 +195,7 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 | `AGENTARTS_PROTOCOL_STORAGE_DIR` | SDK 任务和线程存储目录，默认 .agentarts-protocol，每个目录由单一服务进程使用 |
 | `AGENTARTS_PROTOCOL_STORAGE_KEY` | 可选的 64 位十六进制存储加密密钥 |
 | `AGENTARTS_PROTOCOL_ORIGINS` | 浏览器跨域请求允许的来源，以逗号分隔 |
+| `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` | 调试开关，默认关闭。设为 `1` 或 `true` 后，AG-UI 可按 runId 回放已保留的 run 快照，不再要求原请求指纹一致；仍按认证身份与平台会话隔离，只用于排查 |
 
 A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询或重新订阅任务，显式 CancelTask 会取消执行。AG-UI 使用认证身份与 threadId 定位会话，支持文本、工具调用和工具结果，断连会取消运行。两个入口目前接收文本输入。ACP 工具授权走 DSH permission 策略或回调。
 
@@ -219,7 +220,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.16` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.17` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。

@@ -7,7 +7,16 @@ import type { HarnessEvent, HarnessRunner } from './runner.js'
 const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
 const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
+const AGUI_REPLAY_BY_RUN_ID = 'AGENTARTS_AGUI_REPLAY_BY_RUN_ID'
 export type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
+
+/** Read the opt-in debug switch for AG-UI runId-only replay. */
+export function readAguiReplayByRunId(env: NodeJS.ProcessEnv): boolean {
+    const value = env[AGUI_REPLAY_BY_RUN_ID]?.trim().toLowerCase()
+    if (value === undefined || value === '' || value === '0' || value === 'false') return false
+    if (value === '1' || value === 'true') return true
+    throw new Error(`${AGUI_REPLAY_BY_RUN_ID} must be 1, true, 0 or false`)
+}
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
     key: typeof PROTOCOL_AUTH_MODE | typeof MANAGED_CHAT_AUTH_MODE = PROTOCOL_AUTH_MODE): ProtocolAuthMode {
@@ -43,6 +52,8 @@ export interface PlatformSessionPolicy {
 
 export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env), policy?: PlatformSessionPolicy) {
     const authenticate = createProtocolAuthenticator(env, authMode)
+    const replayByRunId = readAguiReplayByRunId(env)
+    if (replayByRunId) console.warn('[agentarts] AGENTARTS_AGUI_REPLAY_BY_RUN_ID is enabled: AG-UI runId replay bypasses input fingerprint checks and is intended for debugging only')
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
     const storage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
@@ -80,7 +91,7 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
     })
     const start = runner.runPlayground?.bind(runner)
     const executePlayground = start && createPlaygroundExecutor(start, authMode, env)
-    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground, executeAgui }
+    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground, executeAgui, replayByRunId }
 }
 
 export type ProtocolOptions = ReturnType<typeof createProtocolOptions>
