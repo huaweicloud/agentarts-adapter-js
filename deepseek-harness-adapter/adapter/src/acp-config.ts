@@ -22,6 +22,8 @@ export interface HostedDshConfig extends RuntimeConfig {
     memoryActorIdLocked?: boolean
     /** Resolve a project's memory space and knowledge bases when a request carries `x-hw-agentarts-project-id`. */
     prepareProject?: (projectId: string, signal: AbortSignal) => Promise<ProjectScoping>
+    /** Whether a selected set of deployment credentials still needs Agent Identity. */
+    requiresCredentials?: (selection: DeploymentCredentialSelection) => boolean
 }
 
 function memoryActorLock(env: NodeJS.ProcessEnv, childEnvOverrides: Record<string, string> = {},
@@ -83,6 +85,7 @@ export async function loadHostedDshConfig(
     return {
         ...runtimeConfig,
         prepareCredentials,
+        requiresCredentials: selection => needsDeploymentCredentials(config, selection),
         async preparePlaygroundDefaults(selection, signal) {
             if (!needsDeploymentCredentials(config, selection)) return
             return prepareCredentials(requireDeploymentWorkloadAccessToken(), signal, selection)

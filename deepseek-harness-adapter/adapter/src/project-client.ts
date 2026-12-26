@@ -1,6 +1,6 @@
 import { createCredential } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
 import { signRequest } from '@huaweicloud/agentarts-sdk/sdk/utils/signer'
-import { resolveRegion } from './credential.js'
+import { resolveRegion, waitForCredentialSetup } from './credential.js'
 import type { MemorySettings } from './types.js'
 
 /** Minimal credential surface the control-plane SDK-HMAC-SHA256 signer reads. */
@@ -74,7 +74,7 @@ export class ProjectClient {
 
         try {
             combined.throwIfAborted()
-            const credentials = await this.credentialFactory()
+            const credentials = await waitForCredentialSetup(this.credentialFactory(), combined)
             combined.throwIfAborted()
             if (!credentials?.ak || !credentials?.sk) {
                 throw new ProjectError(
@@ -85,14 +85,14 @@ export class ProjectClient {
             }
 
             const headers: Record<string, string> = { 'content-type': 'application/json' }
-            await signRequest(
+            await waitForCredentialSetup(signRequest(
                 'GET',
                 url,
                 headers,
                 null,
                 undefined,
                 credentials as unknown as Parameters<typeof signRequest>[5],
-            )
+            ), combined)
 
             const response = await this.fetchImpl(url, { method: 'GET', headers, signal: combined })
             const text = await response.text()
@@ -116,6 +116,9 @@ export class ProjectClient {
                         ? record['error_msg']
                         : `HTTP ${response.status}`
                 throw new ProjectError(response.status, errorCode, errorMsg)
+            }
+            if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+                throw new ProjectError(response.status, 'protocol', 'project control-plane returned an invalid success response')
             }
             return payload as T
         } catch (error) {
@@ -197,16 +200,21 @@ export interface ProjectScoping {
 }
 
 function memoryFromSpace(space: CoreSpace, fallbackSpaceId: string): MemorySettings {
+    const authType = typeof space.auth_type === 'string' ? space.auth_type.trim().toLowerCase() : ''
+    if (authType !== 'iam') {
+        throw new ProjectError(502, 'unsupported_memory_auth',
+            `Project memory space "${fallbackSpaceId}" uses unsupported auth type "${authType || 'unknown'}"; only iam is supported`)
+    }
     const endpoint = firstNonEmpty(space.private_access?.domain_name, space.public_access?.domain_name)
+    if (!endpoint) {
+        throw new ProjectError(502, 'protocol', `Project memory space "${fallbackSpaceId}" has no usable endpoint`)
+    }
     const spaceId = typeof space.id === 'string' && space.id !== '' ? space.id : fallbackSpaceId
-    const authType = typeof space.auth_type === 'string' && space.auth_type.trim() !== ''
-        ? space.auth_type.trim().toLowerCase()
-        : undefined
     return {
         spaceId,
         ...(typeof space.name === 'string' && space.name !== '' ? { name: space.name } : {}),
-        ...(endpoint ? { endpoint } : {}),
-        ...(authType ? { authType } : {}),
+        endpoint,
+        authType,
     }
 }
 
@@ -214,7 +222,21 @@ function knowledgeFromDetail(kb: CoreKnowledgeBase, fallbackId: string): Knowled
     const id = typeof kb.id === 'string' && kb.id !== '' ? kb.id : fallbackId
     const name = typeof kb.name === 'string' && kb.name !== '' ? kb.name : id
     const endpoint = firstNonEmpty(kb.private_access?.domain_name, kb.public_access?.domain_name)
-    return { id, name, auth_type: 'IAM', endpoint: endpoint ?? '' }
+    if (!endpoint) {
+        throw new ProjectError(502, 'protocol', `Project knowledge base "${fallbackId}" has no usable endpoint`)
+    }
+    return { id, name, auth_type: 'IAM', endpoint }
+}
+
+function boundIds(value: unknown, field: string, maximum?: number): string[] {
+    if (value === undefined) return []
+    if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || id.trim() === '')) {
+        throw new ProjectError(502, 'protocol', `Project response field ${field} must be an array of resource ids`)
+    }
+    if (maximum !== undefined && value.length > maximum) {
+        throw new ProjectError(502, 'protocol', `Project response field ${field} has too many entries`)
+    }
+    return value.map(id => id.trim())
 }
 
 /**
@@ -228,15 +250,17 @@ export async function resolveProjectScoping(
     signal: AbortSignal,
 ): Promise<ProjectScoping> {
     const project = await client.showAgentProject(projectId, signal)
+    const memoryIds = boundIds(project.memory_ids, 'memory_ids', 1)
+    const knowledgeBaseIds = boundIds(project.knowledge_base_ids, 'knowledge_base_ids')
 
-    const spaceId = project.memory_ids?.[0]
+    const spaceId = memoryIds[0]
     const memoryPromise =
-        spaceId === undefined || spaceId === ''
+        spaceId === undefined
             ? Promise.resolve(undefined)
             : client.showCoreSpace(spaceId, signal).then(space => memoryFromSpace(space, spaceId))
 
     const knowledgePromise = Promise.all(
-        (project.knowledge_base_ids ?? []).map(id =>
+        knowledgeBaseIds.map(id =>
             client.showKnowledgeBase(id, signal).then(kb => knowledgeFromDetail(kb, id)),
         ),
     )

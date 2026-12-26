@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { applyMonitoringContext, applyProjectKnowledgeBases, applyProjectMemory, MEMORY_AUTH_TYPE_ENV } from '../src/config.js';
 import { ProjectClient, ProjectError, resolveProjectScoping } from '../src/project-client.js';
@@ -68,6 +68,37 @@ describe('ProjectClient', () => {
     const client = new ProjectClient({ region: 'cn-north-4' });
     expect(client.baseUrl).toBe('https://agentarts.cn-north-4.myhuaweicloud.com');
   });
+
+  it.each([
+    ['non-JSON text', new Response('not-json', { status: 200 })],
+    ['an array', jsonResponse(200, [])],
+  ])('rejects %s as an invalid success response', async (_label, response) => {
+    const client = new ProjectClient({
+      region: 'cn-north-4', endpoint: 'https://agentarts.example',
+      credentialFactory: async () => credential(), fetch: (async () => response) as typeof fetch,
+    });
+    await expect(client.showAgentProject('p1', new AbortController().signal))
+      .rejects.toMatchObject({ name: 'ProjectError', errorCode: 'protocol' });
+  });
+
+  it.each(['success', 'failure'] as const)('honours the timeout during slow credential %s', async outcome => {
+    const fetchImpl = vi.fn();
+    const started = Date.now();
+    const client = new ProjectClient({
+      region: 'cn-north-4', endpoint: 'https://agentarts.example', timeoutMs: 30,
+      credentialFactory: () => new Promise((resolve, reject) => setTimeout(() => {
+        if (outcome === 'success') resolve(credential())
+        else reject(new Error('late credential failure'))
+      }, 200)),
+      fetch: fetchImpl as typeof fetch,
+    });
+    await expect(client.showAgentProject('p1', new AbortController().signal))
+      .rejects.toMatchObject({ errorCode: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(180);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // Let the late SDK result settle as well; it must not become unhandled.
+    await new Promise(resolve => setTimeout(resolve, 220));
+  });
 });
 
 describe('resolveProjectScoping', () => {
@@ -114,6 +145,33 @@ describe('resolveProjectScoping', () => {
     await expect(
       resolveProjectScoping(client, 'p1', new AbortController().signal),
     ).resolves.toEqual({ memory: undefined, knowledgeBases: [] });
+  });
+
+  it('fails the whole resolution when project memory is not IAM', async () => {
+    const client = {
+      showAgentProject: async () => ({ project_id: 'p1', memory_ids: ['space-1'], knowledge_base_ids: [] }),
+      showCoreSpace: async () => ({
+        id: 'space-1', auth_type: 'api_key', public_access: { domain_name: 'memory.example.com' },
+      }),
+    } as unknown as ProjectClient;
+    await expect(resolveProjectScoping(client, 'p1', new AbortController().signal))
+      .rejects.toMatchObject({ name: 'ProjectError', errorCode: 'unsupported_memory_auth' });
+  });
+
+  it('rejects bound resources without a usable endpoint', async () => {
+    const memoryClient = {
+      showAgentProject: async () => ({ project_id: 'p1', memory_ids: ['space-1'], knowledge_base_ids: [] }),
+      showCoreSpace: async () => ({ id: 'space-1', auth_type: 'iam', public_access: {} }),
+    } as unknown as ProjectClient;
+    await expect(resolveProjectScoping(memoryClient, 'p1', new AbortController().signal))
+      .rejects.toMatchObject({ errorCode: 'protocol' });
+
+    const knowledgeClient = {
+      showAgentProject: async () => ({ project_id: 'p1', memory_ids: [], knowledge_base_ids: ['kb-1'] }),
+      showKnowledgeBase: async () => ({ id: 'kb-1', name: 'KB' }),
+    } as unknown as ProjectClient;
+    await expect(resolveProjectScoping(knowledgeClient, 'p1', new AbortController().signal))
+      .rejects.toMatchObject({ errorCode: 'protocol' });
   });
 });
 

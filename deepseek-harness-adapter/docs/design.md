@@ -8,8 +8,8 @@
 
 当请求携带 `x-hw-agentarts-project-id` 时，Adapter 走**项目作用域**：`ShowCoreAgentProject`
 取 `memory_ids` / `knowledge_base_ids`，再分别经 `ShowCoreSpace` / `ShowCoreKnowledgeBase`
-解析出项目记忆库与知识库，覆盖 agent 自身的 `memory_config` / `knowledge_config`，子进程
-spawn 前写入 child env；无 project-id 时保持现状。控制面三个详情接口用 SDK-HMAC-SHA256
+解析出项目记忆库与知识库，并使用独立的项目 `AcpRuntime` 和 child env；无 project-id 与
+Playground 继续使用部署级配置。有/无内联凭据都在首个请求才启动 ACP。控制面三个详情接口用 SDK-HMAC-SHA256
 签名，记忆/知识库数据面用 V11-HMAC-SHA256。详见 [project-memory-plan.md](project-memory-plan.md)。
 
 ## 代码落点
@@ -20,7 +20,7 @@ spawn 前写入 child env；无 project-id 时保持现状。控制面三个详�
 | `adapter/src/config.ts` | `agent_metadata` 解析与校验、`buildChildEnv`（memory/skills/凭证/MCP headers）、诊断脱敏 |
 | `adapter/src/credential.ts` | `resolveCredentials`：经 identity 服务换模型/记忆/MCP 的 key |
 | `adapter/src/project-client.ts` | 项目控制面客户端（`ShowCoreAgentProject` + `ShowCoreSpace` + `ShowCoreKnowledgeBase`，IAM SDK-HMAC-SHA256 签名）+ `resolveProjectScoping` |
-| `adapter/src/dsh.ts` | `DshRunner`：首轮 `ensureCredentials`/`ensureProject`，项目记忆/知识库解析结果在子进程 spawn 前覆盖 `acpEnv` |
+| `adapter/src/dsh.ts` | `DshRunner`：部署级与项目级 runtime 隔离；首轮先 `ensureProject` 再按需 `ensureCredentials`，Playground 始终用部署级配置 |
 | `adapter/src/acp-config.ts` | **翻译层**：`agent_metadata` → `DSH_ACP_CHILD_ENV` + `DSH_ACP_MODEL` + `DSH_SYSTEM_PROMPT` + `AGENTRUN_ACP_MCP_SERVERS`；暴露 `prepareProject` |
 | `adapter/src/patch.ts` + `profile/` | `materializeProfile`：生成 `DSH_HOME/profiles/acp/`（bundles + vendor 依赖落地，指纹未变跳过安装） |
 | `adapter/src/ops.ts` | 解析 DSH dump，核对实际加载的插件和配置 |

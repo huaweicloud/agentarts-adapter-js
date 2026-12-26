@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { AcpError } from './errors.js'
-import { redactSensitive } from './redact.js'
+import { StreamingRedactor } from './redact.js'
 
 type JsonObject = Record<string, unknown>
 type NotificationHandler = (params: unknown) => void
@@ -61,6 +61,7 @@ export class AcpClient {
     private notifications = new Map<string, Set<NotificationHandler>>()
     private requests = new Map<string, RequestHandler>()
     private stderrTail = ''
+    private readonly stderrRedactor = new StreamingRedactor()
     private malformedLines = 0
     private nextMalformedWarning = 0
     private closed: Error | null = null
@@ -136,6 +137,7 @@ export class AcpClient {
         this.started = true
         child.on('error', (error) => this.finish(error))
         child.on('close', (code, signal) => {
+            publishStderr(this.stderrRedactor.end())
             const reason = this.stopping
                 ? null
                 : new AcpError(
@@ -146,11 +148,15 @@ export class AcpClient {
                   )
             this.finish(reason)
         })
-        child.stderr.on('data', (chunk: Buffer) => {
-            const text = redactSensitive(chunk.toString('utf8'))
+        const publishStderr = (text: string) => {
+            if (text === '') return
             this.stderrTail = (this.stderrTail + text).slice(-16_384)
             if (this.options.forwardStderr) writeProcessStderr(`[dsh-acp] ${text}`)
+        }
+        child.stderr.on('data', (chunk: Buffer) => {
+            publishStderr(this.stderrRedactor.push(chunk))
         })
+        child.stderr.on('end', () => publishStderr(this.stderrRedactor.end()))
         const lines = createInterface({ input: child.stdout })
         lines.on('line', (line) => { void this.handleLine(line) })
         child.stdin.on('error', () => undefined)

@@ -32,6 +32,35 @@ function credentialsMissing(detail) {
   return detail === '' ? GUIDANCE : `${GUIDANCE}: ${detail}`
 }
 
+/** Race an SDK operation that has no AbortSignal support without losing late rejections. */
+async function cancellable(work, signal) {
+  if (!signal) return work
+  let abort
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+  })
+  try {
+    return await Promise.race([Promise.resolve(work), cancelled])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+const REGION_LABEL = /^[a-z]{2,4}(?:-[a-z0-9]+)+-\d+$/
+
+/** Prefer the region of the host the request actually reaches over the deployment region. */
+export function regionFromEndpoint(endpoint) {
+  let host = ''
+  try {
+    host = new URL(endpoint).hostname
+  } catch {
+    host = String(endpoint).replace(/^https?:\/\//i, '').split(/[/:]/)[0]
+  }
+  return host.split('.').find(label => REGION_LABEL.test(label)) ?? ''
+}
+
 async function loadMetadataModule() {
   return import('@huaweicloud/agentarts-sdk/sdk/utils/metadata')
 }
@@ -56,9 +85,9 @@ export async function resolveSigningCredentials(options = {}) {
   signal?.throwIfAborted()
   let credentials
   try {
-    const createCredential = credentialFactory ?? (await loadModule()).createCredential
+    const createCredential = credentialFactory ?? (await cancellable(loadModule(), signal)).createCredential
     signal?.throwIfAborted()
-    credentials = await createCredential()
+    credentials = await cancellable(createCredential(), signal)
   } catch (cause) {
     signal?.throwIfAborted()
     throw new IamAuthError(credentialsMissing(messageOf(cause)))
@@ -111,17 +140,19 @@ export class IamAuth {
     })
     signal?.throwIfAborted()
     const loadSigner = this.#loadSignerModule ?? loadSignerModule
-    const { createV11Signer } = await loadSigner()
+    const { createV11Signer } = await cancellable(loadSigner(), signal)
     signal?.throwIfAborted()
 
     const parsed = new URL(fullUrl)
+    const region = regionFromEndpoint(parsed.hostname) || this.#regionId
+    if (!region) throw new IamAuthError('memory IAM signing requires the region of the endpoint')
     const headers = { ...(requestHeaders ?? {}) }
     headers['host'] = parsed.host
     headers['x-sdk-content-sha256'] = 'UNSIGNED-PAYLOAD'
     const token = credentials.securityToken ?? credentials.security_token
     if (token) headers['X-Security-Token'] = token
 
-    const signer = createV11Signer(credentials.ak, credentials.sk, this.#regionId)
+    const signer = createV11Signer(credentials.ak, credentials.sk, region)
     return signer.sign(method, parsed.pathname || '/', undefined, headers)
   }
 }

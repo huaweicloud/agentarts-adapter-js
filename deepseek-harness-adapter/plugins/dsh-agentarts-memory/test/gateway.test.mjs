@@ -17,6 +17,7 @@ import {
   resolveBaseUrl,
 } from '../src/gateway.js'
 import { resolveConfig } from '../src/config.js'
+import { IamAuth } from '../src/iam-auth.js'
 
 const RECORD = { id: 'mem-1', content: '用户偏好 TypeScript 做新项目', strategy_type: 'user_preference' }
 
@@ -197,6 +198,21 @@ test('IAM mode signs the request instead of sending a Bearer key', async () => {
   } finally {
     await stub.close()
   }
+})
+
+test('a slow IAM credential failure still returns at the search deadline', async () => {
+  const auth = new IamAuth('cn-north-4', {
+    credentialFactory: () => new Promise((_, reject) => setTimeout(() => reject(new Error('late failure')), 200)),
+  })
+  const gateway = new MemoryGateway(
+    resolveConfig({ spaceId: 'space-1', authType: 'iam', endpoint: 'https://memory.example.com', timeoutMs: 30 }, {}),
+    {},
+    auth,
+  )
+  const started = Date.now()
+  await assert.rejects(gateway.search('q', { timeoutMs: 30 }), error => error?.code === 'timeout')
+  assert.ok(Date.now() - started < 180)
+  await new Promise(resolve => setTimeout(resolve, 220))
 })
 
 test('remove issues a DELETE on the record path', async () => {

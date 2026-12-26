@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder'
+
 /**
  * Best-effort redaction for child stderr text.
  *
@@ -19,4 +21,60 @@ export function redactSensitive(text: string): string {
       /\b(api[_-]?key|access[_-]?key|secret[_-]?key|access[_-]?token|security[_-]?token|refresh[_-]?token|access[_-]?code|token|password|credential|secret|signature|x-security-token)\b\s*[:=]\s*[^\s,;\]\}\)]+/gi,
       '$1=<redacted>',
     )
+}
+
+const MAX_PENDING_LINE = 16_384
+
+/**
+ * Incremental stderr sanitizer. Chunks are decoded across byte boundaries and
+ * only complete lines are redacted, so a credential split across chunks cannot
+ * leak. An overlong line is dropped as a whole rather than exposing a prefix that
+ * might contain the credential's field name.
+ */
+export class StreamingRedactor {
+  private readonly decoder = new StringDecoder('utf8')
+  private pending = ''
+  private discarding = false
+  private ended = false
+
+  push(chunk: Buffer | string): string {
+    if (this.ended) return ''
+    this.pending += typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
+    let output = ''
+    for (;;) {
+      const match = /[\r\n]/.exec(this.pending)
+      if (!match) break
+      const line = this.pending.slice(0, match.index + 1)
+      this.pending = this.pending.slice(match.index + 1)
+      if (this.discarding) {
+        this.discarding = false
+        continue
+      }
+      if (line.length > MAX_PENDING_LINE) {
+        output += '<redacted: overlong log line>\n'
+        continue
+      }
+      output += redactSensitive(line)
+    }
+    if (!this.discarding && this.pending.length > MAX_PENDING_LINE) {
+      this.pending = ''
+      this.discarding = true
+      output += '<redacted: overlong log line>\n'
+    }
+    return output
+  }
+
+  /** Flush the final unterminated line once, after the child closes stderr. */
+  end(): string {
+    if (this.ended) return ''
+    this.ended = true
+    this.pending += this.decoder.end()
+    if (this.discarding) {
+      this.pending = ''
+      return ''
+    }
+    const rest = this.pending
+    this.pending = ''
+    return redactSensitive(rest)
+  }
 }

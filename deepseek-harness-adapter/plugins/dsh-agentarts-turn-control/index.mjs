@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { acceptAnswer, mountManagedChatHooks } from './managed-chat.mjs'
+import { applyMonitoringEnv, restoreMonitoringEnv } from './monitoring.mjs'
 
 export const name = 'dsh-agentarts-turn-control'
 export const inject = ['agents', 'sessions', 'skills', 'userQuestions']
@@ -60,6 +61,7 @@ export function apply(ctx) {
 
     function forget(id) {
         const state = turns.get(id)
+        if (state?.monitoringRestore) restoreMonitoringEnv(state.monitoringRestore)
         state?.pause?.entered.resolve(inactive)
         state?.pause?.released.resolve()
         state?.question?.reply.resolve({ answers: [] })
@@ -147,7 +149,8 @@ export function apply(ctx) {
             } catch (error) {
                 if (error.code !== 'ENOENT') throw error
             }
-            turns.set(sessionId, { runId, restore, todos: restore ?? [] })
+            const monitoringRestore = applyMonitoringEnv(payload?.monitoringEnv)
+            turns.set(sessionId, { runId, restore, todos: restore ?? [], monitoringRestore })
             return success
         }
         if (!previous || previous.runId !== runId) return inactive

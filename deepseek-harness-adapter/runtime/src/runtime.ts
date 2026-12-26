@@ -229,6 +229,7 @@ export class AcpRuntime {
                 controls: options?.turnControl ? this.controls : undefined,
                 skills: options?.skills,
                 memoryActorId: options?.memoryActorId,
+                monitoringEnv: options?.monitoringEnv,
                 committedTextOnly: options?.committedTextOnly,
                 queue,
             })
@@ -323,7 +324,7 @@ export class AcpRuntime {
         }
     }
 
-    private async ensureClient(): Promise<AcpClient> {
+    private async ensureClient(initialEnv?: Record<string, string>): Promise<AcpClient> {
         if (this.clientPromise !== null) return this.clientPromise
         if (this.disposed) {
             throw new RuntimeError('runtime is shutting down', {
@@ -346,6 +347,9 @@ export class AcpRuntime {
             cwd: this.runnerDir,
             env: {
                 ...this.config.acpEnv,
+                // Only the first spawn can consume process-level monitoring env.
+                // Later turns update the same values through turn-control.
+                ...initialEnv,
                 ...controls?.env,
                 ...bootstrap.env,
                 DSH_ACP_TOKEN_STREAM: this.config.tokenStream ? '1' : '0',
@@ -420,7 +424,7 @@ export class AcpRuntime {
         if (previousAcpId && this.byAcp.has(previousAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
-        const client = await waitForSetup(this.ensureClient(), signal)
+        const client = await waitForSetup(this.ensureClient(options?.monitoringEnv), signal)
         if (signal?.aborted) throw cancelledBeforeStart()
         let mcpServers = normalizeMcpServers(request.mcpServers)
         const gateway = await waitForSetup(this.gateway.resolve(request.gateway ?? {}), signal)
@@ -586,6 +590,7 @@ interface PromptRunOptions {
     controls?: TurnControlClient
     skills?: readonly string[]
     memoryActorId?: string
+    monitoringEnv?: Record<string, string>
     committedTextOnly?: boolean
     queue: AsyncQueue<RuntimeEvent>
 }
@@ -603,6 +608,7 @@ class PromptRun implements PromptRunHooks {
     private readonly controls?: TurnControlClient
     private readonly skills: readonly string[]
     private readonly memoryActorId?: string
+    private readonly monitoringEnv: Record<string, string>
     private readonly committedTextOnly: boolean
     private controlReady = false
     private readonly queue: AsyncQueue<RuntimeEvent>
@@ -633,6 +639,7 @@ class PromptRun implements PromptRunHooks {
         this.controls = options.controls
         this.skills = options.skills ?? []
         this.memoryActorId = options.memoryActorId
+        this.monitoringEnv = options.monitoringEnv ?? {}
         this.committedTextOnly = options.committedTextOnly ?? false
         this.queue = options.queue
         this.timeRemaining = this.request.timeoutMs ?? this.runtime.config.promptTimeoutMs
@@ -642,7 +649,7 @@ class PromptRun implements PromptRunHooks {
         const cancellation = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal
         try {
             const result = await this.controls?.request('prepare', this.entry.acpSessionId, this.runId, cancellation,
-                { skills: this.skills, memoryActorId: this.memoryActorId })
+                { skills: this.skills, memoryActorId: this.memoryActorId, monitoringEnv: this.monitoringEnv })
             if (result?.ok === false) {
                 throw new RuntimeError(result.message, { code: result.code ?? 'dsh_control_unavailable',
                     statusCode: result.code === 'invalid_skill' ? 400 : 503 })
@@ -654,6 +661,11 @@ class PromptRun implements PromptRunHooks {
             if (this.memoryActorId !== undefined && !this.controlReady) {
                 throw new RuntimeError('Memory user isolation requires the DSH Managed Chat plugin', {
                     code: 'memory_actor_unavailable', statusCode: 503,
+                })
+            }
+            if (Object.keys(this.monitoringEnv).length > 0 && !this.controlReady) {
+                throw new RuntimeError('Monitoring context requires the DSH Managed Chat plugin', {
+                    code: 'monitoring_context_unavailable', statusCode: 503,
                 })
             }
             if (this.skills.length && !this.controlReady) {

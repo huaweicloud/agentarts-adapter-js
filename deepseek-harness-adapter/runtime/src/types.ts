@@ -198,6 +198,8 @@ export interface TurnOptions {
     skills?: readonly string[]
     /** Fully resolved memory actor for this turn; bound to the DSH session by turn-control. */
     memoryActorId?: string
+    /** Request-scoped monitoring values; installed by turn-control for this turn only. */
+    monitoringEnv?: Record<string, string>
     requestId?: string
     /** Apply the transport's workspace rules to requested and persisted directories. */
     resolveCwd?: (cwd: string) => Promise<string>
