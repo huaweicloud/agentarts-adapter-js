@@ -4,7 +4,7 @@ import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime
 import type { ExecutePlayground, ProtocolEvent, ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
 
 type AguiOptions = Parameters<typeof createAguiAgent>[0]
-type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins'> & { executeTurn: ExecuteProtocolTurn; executeAgui?: ExecutePlayground; executePlayground?: ExecutePlayground }
+type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins' | 'replayByRunId'> & { executeTurn: ExecuteProtocolTurn; executeAgui?: ExecutePlayground; executePlayground?: ExecutePlayground }
 interface AgentArtsHost {
     app: AgentArtsRuntimeApp
     protocolOptions(): ProtocolOptions

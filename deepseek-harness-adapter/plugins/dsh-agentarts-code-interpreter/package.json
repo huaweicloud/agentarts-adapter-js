@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@agentarts/harness-dsh-shared": "workspace:*",
-    "@huaweicloud/agentarts-sdk": "0.0.16"
+    "@huaweicloud/agentarts-sdk": "0.0.17"
   },
   "dsh": {
     "bundle": {
