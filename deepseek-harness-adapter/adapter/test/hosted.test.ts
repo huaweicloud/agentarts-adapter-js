@@ -371,7 +371,7 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
     let service: ReturnType<typeof startHostedHarness> | undefined
     try {
         const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
-            DSH_ACP_PROMPT_TIMEOUT_MS: '3000', DSH_ACP_APPROVAL_TIMEOUT_MS: '2500',
+            DSH_ACP_PROMPT_TIMEOUT_MS: '3000', DSH_ACP_APPROVAL_TIMEOUT_MS: '2500', DSH_ACP_PERMISSION_MODE: 'allow',
             DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
         const dsh = new DshRunner(config)
         const debug = vi.spyOn(dsh, 'runPlayground')
@@ -433,6 +433,41 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             expect(remaining).toBeLessThanOrEqual(1350)
             return interrupt
         }
+        const normal = await send('/ag-ui', input)
+        const approvalId = frames(normal).at(-1).outcome.interrupts[0].id
+        expect(normal).toContain('permission_interrupt')
+        const approval = await send('/ag-ui', { ...answer, messages: [],
+            resume: [{ ...answer.resume[0], interruptId: approvalId }] })
+        expect(approval).toContain('allow-once')
+        expect(debug).toHaveBeenCalledTimes(1)
+        for (const route of ['/ag-ui', '/ag-ui/playground']) {
+            const ask = { threadId: 'ask', runId: 'ask1', messages: [{ id: 'q', role: 'user', content: 'agui-question' }] }
+            const first = frames(await send(route, ask))
+            const usage = [{ inputTokens: 7, outputTokens: 3, totalTokens: 10 }, { inputTokens: 9, outputTokens: 3, totalTokens: 12 }]
+            expect(first.filter(event => event.name === 'chat.usage_metadata')).toHaveLength(2)
+            expect(first.at(-1).usage).toEqual(usage)
+            const replay = frames(await send(route, ask))
+            expect(replay.at(-1).usage).toEqual(usage)
+            expect(replay.some(event => event.name === 'chat.usage_metadata')).toBe(false)
+            const resume = { interruptId: first.at(-1).outcome.interrupts[0].id, status: 'resolved',
+                payload: [{ selected_options: ['Yes'] }] }
+            const after = await send(route, { threadId: 'ask', runId: 'ask2', messages: [], resume: [resume] })
+            expect(after).toContain('answered')
+            expect(frames(after).at(-1).usage).toEqual([{ inputTokens: 3, outputTokens: 3, totalTokens: 6 }])
+            const failure = { threadId: 'fail', runId: 'err', messages: [{ id: 'e', role: 'user', content: 'agui-error' }] }
+            const failed = await send(route, failure)
+            expect(failed).not.toMatch(/hidden-secret|private\/credentials/)
+            expect(frames(failed).at(-1)).toMatchObject({ type: 'RUN_ERROR', usage })
+            expect(frames(await send(route, failure)).at(-1)).toEqual(frames(failed).at(-1))
+        }
+        const retry = await send('/ag-ui', { threadId: 'retry', runId: 'retry', messages: [{ id: 'r', role: 'user', content: 'live-retry' }] })
+        expect(retry).toContain('MESSAGES_SNAPSHOT')
+        const retriedFrames = frames(retry)
+        expect(retriedFrames.slice(retriedFrames.findIndex(e => e.type === 'MESSAGES_SNAPSHOT'))
+            .filter(e => e.type === 'REASONING_MESSAGE_CONTENT').map(e => e.delta).join('')).toBe('think😀')
+        const timeout = await send('/ag-ui', { threadId: 'timeout', runId: 'r', messages: [{ id: 'u', role: 'user', content: 'hang' }] })
+        expect(frames(timeout).at(-1)).toMatchObject({ type: 'RUN_ERROR', code: 'PROMPT_TIMEOUT' })
+        expect(retry).toContain('RUN_FINISHED')
         const late = await lateApproval('late')
         const accepted = await send('/ag-ui/playground', { threadId: 'debug', runId: 'accept-late', messages: [],
             resume: [{ interruptId: late.id, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] })
@@ -559,6 +594,11 @@ it('delivers platform and headerless identifiers to DSH for concurrent A2A and A
         expect(ids).toEqual(expect.arrayContaining(['platform-a2a', 'platform-agui']))
         expect(ids.filter(id => /^[a-f0-9]{64}$/.test(id))).toHaveLength(2)
         expect(new Set(ids).size).toBe(4)
+        const policy = await send('/ag-ui', { threadId: 'policy', runId: 'p',
+            messages: [{ id: 'u', role: 'user', content: 'permission' }] })
+        expect(policy).not.toContain('permission_interrupt')
+        expect(policy).not.toContain('allow-once')
+        expect(policy).toContain('RUN_FINISHED')
     } finally {
         await service?.stop()
         vi.unstubAllEnvs()

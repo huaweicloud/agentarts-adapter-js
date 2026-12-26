@@ -1,4 +1,4 @@
-import { createPlaygroundExecutor } from './agui-playground.js'
+import { createAguiExecutor, createPlaygroundExecutor } from './agui-playground.js'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticator, type ProtocolSessionOptions, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
@@ -59,7 +59,7 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
             return id
         },
     } : {}
-    const execute: ExecuteProtocolTurn = (protocol, principal, id, prompt, signal, publish) => {
+    const sessionKey = (protocol: string, principal: ExecutionPrincipal, id: string) => {
         // Keep protocol conversations separate even when threadId and contextId
         // coincide. The same key also identifies a headerless DSH archive on restart.
         const platform = policy && AgentArtsRuntimeContext.getSessionId()
@@ -68,11 +68,19 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
                 ? ['platform', principal.tenantId, principal.subject, platform]
                 : [protocol, principal.tenantId, principal.subject, id]))
             .digest('hex')
-        return executeTurn(runner, sessionId, prompt, signal, publish)
+        return sessionId
     }
+    const execute: ExecuteProtocolTurn = (protocol, principal, id, prompt, signal, publish) =>
+        executeTurn(runner, sessionKey(protocol, principal, id), prompt, signal, publish)
+    const normal = runner.runAgui?.bind(runner)
+    const executeAgui = normal && createAguiExecutor((prompt, context, signal, committed) => {
+        const { principal, threadId } = context as { principal: ExecutionPrincipal; threadId: string }
+        const id = sessionKey('agui', principal, threadId)
+        return normal(id, AgentArtsRuntimeContext.getSessionId() || id, prompt, signal, committed)
+    })
     const start = runner.runPlayground?.bind(runner)
     const executePlayground = start && createPlaygroundExecutor(start, authMode, env)
-    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground }
+    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground, executeAgui }
 }
 
 export type ProtocolOptions = ReturnType<typeof createProtocolOptions>

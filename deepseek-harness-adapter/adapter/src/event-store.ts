@@ -7,6 +7,7 @@ interface RecordValue { owner: string; attempt: number; result?: HarnessResult }
 /** One managed process owns a storage directory. An interrupted claim requires reconciliation. */
 export class EventStoreRunner implements HarnessRunner {
     constructor(private readonly inner: HarnessRunner, private readonly storage: ProtocolStorage) {}
+    get runAgui() { return this.inner.runAgui?.bind(this.inner) }
     get runPlayground() { return this.inner.runPlayground?.bind(this.inner) }
     start() { return this.inner.start() }
     get ready() { return this.inner.ready }

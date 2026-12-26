@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { EventType, createAguiAgent } from '@huaweicloud/agentarts-protocol-agui'
+import { AguiExecutionError, type TokenUsage, EventType, createAguiAgent } from '@huaweicloud/agentarts-protocol-agui'
 import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ExecutePlayground, ProtocolEvent, ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
 
 type AguiOptions = Parameters<typeof createAguiAgent>[0]
-type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins'> & { executeTurn: ExecuteProtocolTurn; executePlayground?: ExecutePlayground }
+type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins'> & { executeTurn: ExecuteProtocolTurn; executeAgui?: ExecutePlayground; executePlayground?: ExecutePlayground }
 interface AgentArtsHost {
     app: AgentArtsRuntimeApp
     protocolOptions(): ProtocolOptions
@@ -38,10 +38,13 @@ export function createAguiPlaygroundProtocol(options: ProtocolOptions, maxReques
     return protocol(options, maxRequests, true)
 }
 
-function protocol({ executeTurn, executePlayground, ...options }: ProtocolOptions, maxRequests: number | undefined, debug: boolean) {
+function protocol({ executeTurn, executeAgui, executePlayground, ...options }: ProtocolOptions, maxRequests: number | undefined, debug: boolean) {
     const path = debug ? '/ag-ui/playground' : '/ag-ui'
     return createAguiAgent({ ...options, path, maxRequests, async execute(input, ctx) {
-        const resume = debug ? ctx.resume[0] : undefined
+        const executor = debug ? executePlayground : executeAgui
+        const live = !!executor
+        const usage: TokenUsage[] = []
+        const resume = live ? ctx.resume[0] : undefined
         const last = input.messages.at(-1)
         if (!resume && last?.role !== 'user') throw new Error('Expected a user message at the end of the turn')
         const content = last?.role === 'user' && !resume ? last.content : ''
@@ -84,7 +87,7 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         // A correction includes the entire input. Reserve room for both channels,
         // tools and framing in the SDK's 512 KiB live window and 1 MiB run budget.
         const snapshotBudget = 128 * 1024
-        const committedTextOnly = debug && Buffer.byteLength(JSON.stringify(history)) > snapshotBudget
+        const committedTextOnly = live && Buffer.byteLength(JSON.stringify(history)) > snapshotBudget
         // A resumed child retains its initial stream mode. If the new request has
         // grown too large, hold its speculative suffix until the next boundary.
         let defer = committedTextOnly && !!resume
@@ -109,13 +112,23 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             }
         }
         const publish = (e: ProtocolEvent) => {
+            if (live && e.type === 'model_usage') {
+                const counts = e.counts as { input_tokens: number; output_tokens: number; total_tokens: number }
+                usage.push({ inputTokens: counts.input_tokens, outputTokens: counts.output_tokens, totalTokens: counts.total_tokens })
+                ctx.emit({ type: EventType.CUSTOM, name: 'chat.usage_metadata', value: e.metadata ?? { usage_metadata: counts } })
+                return
+            }
+            if (live && e.type === 'event_dropped') {
+                ctx.emit({ type: EventType.CUSTOM, name: 'chat.event_dropped', value: { reason: 'event_exceeds_buffer_limit' } })
+                return
+            }
             if (e.type !== 'text_correction' && e.type !== 'text_end' && e.type !== 'text_start') flushSnapshot()
             if (defer && (e.type === 'text_delta' || e.type === 'text_correction')) {
                 const channel = e.channel === 'thought' ? 'thought' : 'message'
                 deferred[channel] = e.type === 'text_correction' ? String(e.text) : deferred[channel] + String(e.delta)
                 return
             }
-            if (debug && e.type === 'text_correction') {
+            if (live && e.type === 'text_correction') {
                 endReasoning()
                 endText()
                 if (e.channel === 'thought') thought = String(e.text)
@@ -124,12 +137,12 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
                 snapshotPending = true
                 return
             }
-            if (debug && e.type === 'text_delta' && e.channel === 'thought') {
+            if (live && e.type === 'text_delta' && e.channel === 'thought') {
                 endText()
                 if (!e.token && typeof e.delta === 'string') reasoning(e.delta)
                 return
             }
-            if (debug && (e.type === 'tool_call' || e.type === 'tool_call_update')) endText()
+            if (live && (e.type === 'tool_call' || e.type === 'tool_call_update')) endText()
             if (e.type === 'tool_call' || e.type === 'tool_call_update' ||
                 (e.type === 'text_delta' && e.channel === 'message')) endReasoning()
             if (e.type === 'text_delta' && e.channel === 'message') {
@@ -149,7 +162,7 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
                 ctx.emit({ type: EventType.TOOL_CALL_ARGS, toolCallId: id, delta: args })
                 ctx.emit({ type: EventType.TOOL_CALL_END, toolCallId: id })
                 history.push({ role: 'assistant', id: randomUUID(), toolCalls: [{ id, type: 'function', function: { name, arguments: args } }] })
-            } else if (debug && e.type === 'tool_call_update' && e.status === 'in_progress') {
+            } else if (live && e.type === 'tool_call_update' && e.status === 'in_progress') {
                 ctx.emit({ type: EventType.CUSTOM, name: 'chat.tool_update', value: {
                     tool_call_id: e.toolCallId, status: e.status,
                 } })
@@ -161,9 +174,22 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             }
         }
         const props: unknown = input.forwardedProps
-        const configuration = props && typeof props === 'object' && 'playground' in props ? props.playground : {}
-        const result = debug
-            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume, committedTextOnly).finally(flushSnapshot)
+        const configuration = debug
+            ? (props && typeof props === 'object' && 'playground' in props ? props.playground : {})
+            : { principal: ctx.principal, threadId: input.threadId }
+        const totals = () => usage.length ? { usage } : {}
+        const result = executor
+            ? await executor(prompt, configuration, ctx.signal, publish, resume, committedTextOnly).finally(flushSnapshot)
+                .catch((error: unknown) => {
+                    const status = (error as { statusCode?: number })?.statusCode
+                    const [code, message] = status === 504 || status === 408 ? ['PROMPT_TIMEOUT', 'Agent request timed out']
+                        : status === 403 ? ['PERMISSION_DENIED', 'Operation denied']
+                        : status === 400 ? ['INVALID_INPUT', 'Invalid agent input']
+                        : status === 409 ? ['SESSION_CONFLICT', 'Session unavailable']
+                        : status === 502 || status === 503 ? ['AGENT_UNAVAILABLE', 'Agent temporarily unavailable']
+                        : ['EXECUTION_FAILED', 'Agent execution failed']
+                    throw new AguiExecutionError({ code, message, ...totals() })
+                })
             : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
         if (defer) {
             defer = false
@@ -182,8 +208,9 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         endReasoning()
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
         if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }
-        if ('interrupt' in result) return ctx.interrupt([result.interrupt])
-        if (debug && text === result.output) return { result: { stopReason: result.stopReason } }
+        if ('interrupt' in result) return { ...ctx.interrupt([result.interrupt]), ...totals() }
+        if (live && result.stopReason === 'cancelled') return { outcome: { type: 'cancelled' }, ...totals() }
+        if (live && text === result.output) return { result: { stopReason: result.stopReason }, ...totals() }
         if (!opened && result.output) ctx.emitText(result.output)
         else if (corrected || text !== result.output) {
             history.push({ role: 'assistant', id: textId, content: result.output })

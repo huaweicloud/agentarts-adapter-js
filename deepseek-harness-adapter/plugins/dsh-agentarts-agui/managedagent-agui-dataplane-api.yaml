@@ -198,10 +198,11 @@ components:
         protocolVersion: { type: string, example: '1.0' }
         messages:
           type: array
-          minItems: 1
-          description: 最后一条消息必须是 user，并提供非空文本。其他消息按 AG-UI 定义编码。
+          description: 新轮次最后一条消息必须提供 user 文本。恢复时可传空数组。
           items:
             $ref: '#/components/schemas/Message'
+        resume:
+          $ref: '#/components/schemas/PlaygroundInput/properties/resume'
         context:
           type: array
           items:
@@ -235,6 +236,8 @@ components:
       description: |
         事件字段按 AG-UI 1.0 定义。类型包含运行状态、文本、思考、工具活动和快照。
         文本修正或已完成 runId 的重放可产生快照。
+        CUSTOM 名称包括 chat.tool_update、chat.usage_metadata 和 chat.event_dropped。
+        RUN_FINISHED 的 outcome.type 为 interrupt 时，在同一线程以新 runId 提交 resume。
       properties:
         type:
           type: string
@@ -243,6 +246,15 @@ components:
                  CUSTOM, TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END, TOOL_CALL_RESULT, MESSAGES_SNAPSHOT, STATE_SNAPSHOT]
         threadId: { type: string }
         runId: { type: string }
+        usage:
+          type: array
+          description: RUN_FINISHED 或 RUN_ERROR 中本次运行各模型调用的用量。恢复后仅统计新增调用。
+          items:
+            type: object
+            properties:
+              inputTokens: { type: integer, minimum: 0 }
+              outputTokens: { type: integer, minimum: 0 }
+              totalTokens: { type: integer, minimum: 0 }
         messageId: { type: string }
         toolCallId: { type: string }
         delta: { type: string }

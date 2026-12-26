@@ -169,6 +169,17 @@ export class DshRunner implements HarnessRunner {
             .catch(error => { throw toRuntimeError(error) })
     }
 
+    async runAgui(sessionId: string, assignedSessionId: string, prompt: string, signal: AbortSignal, committedTextOnly: boolean) {
+        const monitoring = readMonitoringContext()
+        const { runtime } = await this.selectScope(monitoring.projectId ?? null, signal)
+        // Only an already permitted operation may be delegated to the UI.
+        // Reject, cancel and external callback decisions stay with the deployment.
+        const interactivePermissions = runtime.config.permission.mode === 'allow'
+        return runtime.runTurn({ sessionId, assignedSessionId, prompt }, signal, {
+            turnControl: true, interactivePermissions, committedTextOnly, monitoringEnv: this.monitoringEnv(monitoring),
+        })
+    }
+
     async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
         authMode: ProtocolAuthMode = 'bearer_token', committedTextOnly = false) {
         const execution = AbortSignal.any([signal, this.shutdown.signal])

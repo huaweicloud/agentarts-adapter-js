@@ -43,6 +43,7 @@ if (bootstrapMailbox !== undefined && bootstrapMailbox !== '') {
 const controlMailbox = process.env.DSH_AGENTARTS_CONTROL_DIR
 const MONITORING_KEYS = ['AGENTARTS_AGENT_PROJECT_ID', 'AGENTARTS_WORKSPACE_ID', 'AGENTARTS_USER_ID', 'AGENTARTS_CHANNEL_ID']
 const monitoringRestores = new Map()
+const questions = new Map()
 function restoreMonitoring(sessionId) {
     const previous = monitoringRestores.get(sessionId)
     if (!previous) return
@@ -62,6 +63,10 @@ if (controlMailbox !== undefined && controlMailbox !== '') {
             const response = join(controlMailbox, name.replace(/\.request$/, '.response'))
             try {
                 const body = JSON.parse(readFileSync(join(controlMailbox, name), 'utf8'))
+                if (body.command === 'answer') {
+                    questions.get(body.sessionId)?.()
+                    questions.delete(body.sessionId)
+                }
                 if (body.command === 'prepare') {
                     const previous = {}
                     for (const key of MONITORING_KEYS) {
@@ -232,6 +237,28 @@ lines.on('line', async (line) => {
             const { text } = JSON.parse(readFileSync(source, 'utf8'))
             update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
             reply({ stopReason: 'end_turn' })
+            return
+        }
+        const query = message.params.prompt[0]?.text
+        if (query === 'agui-question' || query === 'agui-error') {
+            const sample = inputTokens => update({ sessionUpdate: 'agentarts_model_usage', model: 'test-model',
+                latency: 20, firstToken: 10, resultType: 'answer', usage: { inputTokens, cacheReadTokens: 2, outputTokens: 3 } })
+            sample(5)
+            update({ sessionUpdate: 'usage_update', used: 999, size: 1000 })
+            sample(7)
+            if (query === 'agui-error') {
+                send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'hidden-secret /private/credentials' } })
+                return
+            }
+            pending.set(sessionId, reply)
+            questions.set(sessionId, () => {
+                pending.delete(message.params.sessionId)
+                sample(1)
+                update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answered' } })
+                reply({ stopReason: 'end_turn' })
+            })
+            update({ sessionUpdate: 'agentarts_question', id: 'question', source: 'ask_user_interrupt',
+                questions: [{ question: 'Choose', options: [{ label: 'Yes' }] }] })
             return
         }
         if (message.params.prompt[0]?.text === 'public-reasoning') {
