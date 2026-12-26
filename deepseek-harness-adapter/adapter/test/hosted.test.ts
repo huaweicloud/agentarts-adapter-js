@@ -2,7 +2,7 @@ import { parse } from 'yaml'
 import { zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { on, once } from 'node:events'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -237,6 +237,95 @@ it('derives a stable headerless DSH id scoped by protocol, tenant, subject and c
     ]).size).toBe(5)
 })
 
+function diagnosticData(value: unknown) {
+    return typeof value === 'string' ? JSON.parse(value) : value
+}
+
+it.each(['managed-chat', 'agui'])('streams both %s Playground channels before commit and reconciles retries', async protocol => {
+    const dir = await mkdtemp(join(tmpdir(), 'live-playground-'))
+    const gate = join(dir, 'commit')
+    const agui = protocol === 'agui'
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', undefined)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', 'true')
+    const logs = vi.spyOn(console, 'info').mockImplementation(() => {})
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
+        config.acpEnv.FAKE_ACP_STREAM_GATE = gate
+        service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0, maxConcurrency: 2 })
+        await once(service.main, 'listening')
+        const base = 'http://127.0.0.1:' + (service.main.address() as { port: number }).port
+        const request = async (query: string) => {
+            const response = await fetch(base + (agui ? '/ag-ui/playground' : '/v1/chat/playground'), {
+                method: 'POST', signal: AbortSignal.timeout(8000),
+                headers: { 'content-type': 'application/json', authorization: 'Bearer fixture', 'x-hw-agentarts-session-id': query },
+                body: JSON.stringify(agui ? { threadId: query, runId: query, messages: [{ id: 'u', role: 'user', content: query }] } : { query }),
+            })
+            expect(response.status).toBe(200)
+            return response
+        }
+        for (const query of ['live-preview', 'live-retry', 'live-diverge']) {
+            const response = await request(query)
+            let buffer = '', thought = '', message = '', changes = 0, done = false, released = false
+            const stream = response.body!.pipeThrough(new TextDecoderStream())
+            for await (const part of stream) {
+                const blocks = (buffer + part).split(/\r?\n\r?\n/)
+                buffer = blocks.pop()!
+                for (const block of blocks) {
+                    const data = JSON.parse(block.match(/^data: (.+)$/m)![1])
+                    const type = agui ? data.type : block.match(/^event: (.+)$/m)![1]
+                    if (type === 'MESSAGES_SNAPSHOT') {
+                        const messages: { role: string; content: string }[] = data.messages
+                        thought = messages.filter(m => m.role === 'reasoning').map(m => m.content).join('')
+                        message = messages.filter(m => m.role === 'assistant').map(m => m.content).join('')
+                        changes++
+                    }
+                    if (type === 'chat.reasoning' || type === 'REASONING_MESSAGE_CONTENT')
+                        thought = (data.replace ? '' : thought) + (data.delta ?? data.content)
+                    if (type === 'chat.delta' || type === 'TEXT_MESSAGE_CONTENT')
+                        message = (data.replace ? '' : message) + (data.delta ?? data.content)
+                    if (data.replace) changes++
+                    if (type === 'RUN_FINISHED' || type === 'chat.final') done = true
+                    if (query === 'live-preview' && !released && thought === 'think😀' && message === 'hihi') {
+                        expect(done).toBe(false)
+                        await writeFile(gate, '')
+                        released = true
+                    }
+                }
+            }
+            expect(done).toBe(true)
+            expect(released).toBe(query === 'live-preview')
+            expect(changes).toBe(query === 'live-preview' ? 0 : query === 'live-retry' ? 2 : 1)
+            expect(thought).toBe(query === 'live-diverge' ? 'correct' : 'think😀')
+            expect(message).toBe(query === 'live-diverge' ? 'hihi!' : 'hihi')
+            if (agui) {
+                const replay = await (await request(query)).text()
+                expect(replay).not.toContain('discard-')
+                expect(replay.match(/hihi/g)).toHaveLength(1)
+                expect(replay.match(/think😀|correct/g)).toHaveLength(1)
+                expect(replay).toContain(thought)
+            }
+        }
+        const diagnostics = logs.mock.calls.filter(args => args[0] === '[reasoning-diagnostics]').map(args => diagnosticData(args[1]))
+        expect(JSON.stringify(diagnostics)).not.toMatch(/discard-|think|hihi/)
+        expect(diagnostics.filter(d => d.stage === protocol)).toMatchObject([
+            { chars: 7, messageChars: 4, thought: { previewChunks: 2, firstDeltaMs: expect.any(Number) } },
+            { thought: { resets: 1 }, message: { resets: 1 } },
+            { thought: { replacements: 1 }, message: { fallbackChars: 1 } },
+        ])
+    } finally {
+        logs.mockRestore()
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+}, 30000)
+
 it('runs isolated AG-UI Playground turns, resumes permissions and validates plugins', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
     const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
@@ -353,8 +442,9 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             ])
             expect(chat.match(/event: chat.reasoning/g)).toHaveLength(1)
             expect(chat.match(/PUBLIC_FIXTURE/g)).toHaveLength(1)
-            expect(diagnostics().map(args => args[1])).toEqual([
-                { stage: 'acp', token: false, chars: 14 }, { stage: 'managed-chat', chars: 14 },
+            expect(diagnostics().map(args => diagnosticData(args[1]))).toEqual([
+                { stage: 'acp', token: false, chars: 14 }, expect.objectContaining({ stage: 'managed-chat', chars: 14,
+                        message: expect.objectContaining({ previewChunks: 2, streamedChars: 5, fallbackChars: 0 }) }),
             ])
         } finally {
             logs.mockRestore()

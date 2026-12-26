@@ -1,3 +1,4 @@
+import { PlaygroundText, type TextChange } from './playground-text.js'
 import { ToolDisplay } from './tool-display.js'
 import { playgroundLimits } from './playground-resources.js'
 import { join } from 'node:path'
@@ -12,7 +13,7 @@ import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './mana
 import { createManagedChatAuth } from './protocol-options.js'
 
 type ActiveTurn = {
-    diagnostics: boolean
+    live?: PlaygroundText
     turn: TurnHandle
     requestId: string
     executionDone: Promise<void>
@@ -79,10 +80,22 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
 
     async function* events(key: string, state: ActiveTurn, ctx: ManagedChatContext, initial: boolean): AsyncGenerator<ManagedChatCallbackEvent> {
         const correlation = { session_id: ctx.sessionId, request_id: state.requestId }
+        function* emitChange(change?: TextChange): Generator<ManagedChatCallbackEvent> {
+            if (!change) return
+            // Only the first frame replaces the channel, including a reset to empty.
+            let replace = change.replace
+            for (const content of change.content ? chunks(change.content) : ['']) {
+                yield { event: change.channel === 'message' ? 'chat.delta' : 'chat.reasoning',
+                    data: { ...correlation, content, ...(replace ? { replace: true } : {}) } }
+                replace = false
+            }
+        }
         if (initial) yield { event: 'chat.processing_status', data: { ...correlation, is_processing: true, is_complete: false } }
         for await (const event of state.turn.events) {
             if (event.type === 'invocation_paused') {
                 yield { event: 'chat.invocation_paused', data: { ...correlation, awaiting_user_input: true } }
+            } else if (state.live && (event.type === 'text_delta' || event.type === 'text_correction')) {
+                yield* emitChange(state.live.accept(event))
             } else if (event.type === 'text_delta' && !event.token && event.channel !== 'user') {
                 const { channel, delta, offset } = event
                 // If the queue omitted a chunk, the final result will supply the remaining text.
@@ -164,12 +177,15 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             yield { event: 'chat.error', data: { ...correlation, error: 'DSH execution did not complete' } }
         } else {
             for (const [channel, text] of [['thought', result.thought], ['message', result.output]] as const) {
+                if (state.live) {
+                    yield* emitChange(state.live.reconcile(channel, text))
+                    continue
+                }
                 for (const content of chunks(text.slice(state.sent[channel]))) {
                     yield { event: channel === 'message' ? 'chat.delta' : 'chat.reasoning', data: { ...correlation, content } }
                 }
             }
-            if (state.diagnostics)
-                console.info('[reasoning-diagnostics]', { stage: 'managed-chat', chars: Math.max(state.sent.thought, result.thought.length) })
+            state.live?.report('managed-chat')
             yield { event: 'chat.final', data: { ...correlation, is_complete: true } }
         }
     }
@@ -181,7 +197,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         let turn: TurnHandle | undefined
         try {
             turn = await launch()
-            const state: ActiveTurn = { diagnostics: playground && process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true', turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
+            const state: ActiveTurn = { live: playground ? new PlaygroundText() : undefined, turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
                 startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new ToolDisplay(), usage: [] }
             await record(key, ctx, state, { role: 'user', content: query })
             active.set(key, state)

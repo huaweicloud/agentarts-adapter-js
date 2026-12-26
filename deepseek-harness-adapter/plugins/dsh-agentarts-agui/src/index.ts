@@ -51,12 +51,19 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         }).join('\n')
         // Emit server-side tool activity with the harness call ID. These tools already ran on the server.
         const history = [...input.messages]
-        const textId = randomUUID()
+        let textId = randomUUID()
         let text = ''
         let opened = false
         let corrected = false
         let reasoningId: string | undefined
-        let sent = 0
+        let thought = ''
+        let snapshotReasoningId: string | undefined
+        const endText = () => {
+            if (!opened) return
+            ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
+            opened = false
+            textId = randomUUID()
+        }
         const endReasoning = () => {
             if (!reasoningId) return
             ctx.emit({ type: EventType.REASONING_MESSAGE_END, messageId: reasoningId })
@@ -67,17 +74,35 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             if (!delta) return
             if (!reasoningId) {
                 reasoningId = randomUUID()
+                snapshotReasoningId = reasoningId
                 ctx.emit({ type: EventType.REASONING_START, messageId: reasoningId })
                 ctx.emit({ type: EventType.REASONING_MESSAGE_START, role: 'reasoning', messageId: reasoningId })
             }
             ctx.emit({ type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta })
-            sent += delta.length
+            thought += delta
         }
         const publish = (e: ProtocolEvent) => {
+            if (debug && e.type === 'text_correction') {
+                endReasoning()
+                endText()
+                if (e.channel === 'thought') thought = String(e.text)
+                else text = String(e.text)
+                // A retry can retract both channels. Close open message IDs before
+                // replacing the current run's text and keep prior messages/tools.
+                const messages = [...history]
+                // AG-UI preserves old reasoning when a snapshot omits that role.
+                // An explicit empty message retracts a failed attempt on replay.
+                if (snapshotReasoningId) messages.push({ role: 'reasoning', id: snapshotReasoningId, content: thought })
+                if (text) messages.push({ role: 'assistant', id: randomUUID(), content: text })
+                ctx.emit({ type: EventType.MESSAGES_SNAPSHOT, messages })
+                return
+            }
             if (debug && e.type === 'text_delta' && e.channel === 'thought') {
+                endText()
                 if (!e.token && typeof e.delta === 'string') reasoning(e.delta)
                 return
             }
+            if (debug && (e.type === 'tool_call' || e.type === 'tool_call_update')) endText()
             if (e.type === 'tool_call' || e.type === 'tool_call_update' ||
                 (e.type === 'text_delta' && e.channel === 'message')) endReasoning()
             if (e.type === 'text_delta' && e.channel === 'message') {
@@ -114,11 +139,10 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume)
             : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
         endReasoning()
-        if (debug && process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true')
-            console.info('[reasoning-diagnostics]', { stage: 'agui', chars: sent })
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
         if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }
         if ('interrupt' in result) return ctx.interrupt([result.interrupt])
+        if (debug && text === result.output) return { result: { stopReason: result.stopReason } }
         if (!opened && result.output) ctx.emitText(result.output)
         else if (corrected || text !== result.output) {
             history.push({ role: 'assistant', id: textId, content: result.output })

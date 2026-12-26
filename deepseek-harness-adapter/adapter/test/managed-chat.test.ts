@@ -154,6 +154,17 @@ it('streams the committed long answer when the DSH preview differs, and records 
     expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(output)
 })
 
+it('replaces only the first frame of a long correction and stores the committed answer', async () => {
+    const live = await frames(await request('playground', { body: { query: 'long-correction' } }))
+    const deltas = live.filter(frame => frame.event === 'chat.delta').map(frame => frame.data)
+    expect(deltas.slice(0, 2).map(frame => frame.content)).toEqual(['Hel', 'lo'])
+    expect(deltas.filter(frame => frame.replace)).toEqual([deltas[2]])
+    const answer = 'Answer ' + '界😀'.repeat(1500)
+    expect(deltas.reduce((text, frame) => (frame.replace ? '' : text) + frame.content, '')).toBe(answer)
+    const history = await frames(await request('history?page_idx=1'))
+    expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(answer)
+})
+
 it('runs the SDK Playground route and resumes approval through completions', async () => {
     const first = await frames(await request('playground', {
         body: { query: 'permission', system_prompt: 'Playground only', skills: [], tools: { mcp_config: [] } },

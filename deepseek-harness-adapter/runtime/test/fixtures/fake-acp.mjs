@@ -4,7 +4,7 @@
  * Emits token-marked chunks followed by the committed block, then end_turn.
  */
 import { createInterface } from 'node:readline'
-import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Stand in for the session-bootstrap Host plugin so resume tests can attach an
@@ -209,6 +209,32 @@ lines.on('line', async (line) => {
         if (message.params.prompt[0]?.text === 'ignore-cancel') return
         if (message.params.prompt[0]?.text === 'flood') {
             for (let i = 0; i < 1200; i++) update({ sessionUpdate: 'usage_update', used: i, size: 2000 })
+        }
+        const scenario = message.params.prompt[0]?.text
+        if (['live-preview', 'live-retry', 'live-diverge'].includes(scenario)) {
+            const preview = (channel, text, attemptId, reset = false) => update({
+                sessionUpdate: 'agent_' + channel + '_chunk', content: { type: 'text', text },
+                _meta: { 'dsh-acp/token': true, attemptId, ...(reset ? { 'dsh-acp/attempt-reset': 'retry' } : {}) },
+            })
+            if (scenario === 'live-retry') {
+                preview('thought', 'discard-reason', 'failed')
+                preview('message', 'discard-text', 'failed')
+                preview('message', '', 'failed', true)
+            }
+            preview('thought', 'think', 'good')
+            preview('thought', '😀', 'good')
+            preview('message', 'hi', 'good')
+            preview('message', 'hi', 'good')
+            if (scenario === 'live-preview') {
+                // Neither commit is possible until the HTTP client sees BOTH previews.
+                while (!existsSync(process.env.FAKE_ACP_STREAM_GATE))
+                    await new Promise(resolve => setTimeout(resolve, 10))
+            }
+            const changed = scenario === 'live-diverge'
+            update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: changed ? 'correct' : 'think😀' } })
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: changed ? 'hihi!' : 'hihi' } })
+            reply({ stopReason: 'end_turn' })
+            return
         }
         if (message.params.prompt[0]?.text === 'retry-preview') {
             for (const text of ['Discard me', '']) {

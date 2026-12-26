@@ -255,7 +255,7 @@ export async function runPlaygroundTurn(
         runtime = new AcpRuntime(config, true)
         const turn = await runtime.runTurn({
             sessionId: requestId, prompt: body.query, systemPrompt: body.system_prompt,
-        }, signal, { requestId, interactivePermissions: true, turnControl: true, committedTextOnly: true })
+        }, signal, { requestId, interactivePermissions: true, turnControl: true })
         return { ...turn, result: turn.result.finally(cleanup) }
     } catch (error) {
         await cleanup()

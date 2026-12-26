@@ -112,6 +112,23 @@ Managed Chat 通过 `chat.reasoning` 返回模型公开的思考文本。AG-UI P
 `REASONING_START`、`REASONING_MESSAGE_START/CONTENT/END` 和 `REASONING_END` 事件。
 模型未返回思考文本时不产生这些事件。Adapter 保留上游的思考开关和强度默认值。
 
+两个 Playground 入口收到 ACP 预览增量后立即发送正文和思考。部署需启用 stream 插件并保持
+`DSH_ACP_TOKEN_STREAM` 开启。上游只发提交块时仍可返回完整内容。预览与提交相同时仅发送一次，
+提交只增加后缀时补发后缀。模型重试或校正时，已显示的预览可能撤回。
+
+- Managed Chat 按本轮请求分别维护 `chat.reasoning` 和 `chat.delta` 的文本。
+  收到 `data.replace === true` 时，用 `content` 覆盖该通道本轮的已有文本，空串表示清空。
+  其余帧继续追加。只做追加的旧客户端在重试时可能保留过期预览。Python 客户端可以这样处理：
+
+  ```python
+  if event in ("chat.reasoning", "chat.delta"):
+      previous = "" if data.get("replace") else buffers.get(event, "")
+      buffers[event] = previous + data["content"]
+  ```
+
+- AG-UI 使用 `MESSAGES_SNAPSHOT` 校正消息。收到快照后按快照刷新，
+  包括清空已撤回的 reasoning 内容，再继续接收新消息增量。
+
 显式指定 Playground 模型时，独立的 ACP 子进程仅对该模型的 Chat Completions SSE 处理
 `delta.reasoning_token_text`，以及缺少 delta 的 chat.completion.chunk 中的
 `message.reasoning_token_text`。标准字段优先。不解析不透明状态、工具参数或加密内容。
@@ -119,7 +136,11 @@ Managed Chat 通过 `chat.reasoning` 返回模型公开的思考文本。AG-UI P
 设置 `AGENTARTS_REASONING_DIAGNOSTICS=true` 后启动测试实例，按
 `[reasoning-diagnostics]` 筛选日志。默认关闭。请求引用凭据时，credentials 只记录工作负载令牌是否存在、请求和成功解析的凭据数量以及是否超时。使用显式模型配置时，model 记录标准思考块数和长度、
 兼容字段块数及正文长度。dsh 记录思考增量长度，acp 区分预览和提交事件，managed-chat 或 agui
-记录协议层思考输出长度。长度按 UTF-16 代码单元统计，预览与提交不能相加。使用部署默认模型时
+在成功结束时输出单行 JSON，包含最终思考和正文长度（chars、messageChars），
+以及 thought 和 message 各自的预览块数 previewChunks、增量长度 streamedChars（含后来撤回的内容）、
+补发长度 fallbackChars、替换次数 replacements、重试或放弃时的撤回次数 resets。
+firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到增量时为 null。
+长度按 UTF-16 代码单元统计，预览与提交不能相加。使用部署默认模型时
 不拦截模型 HTTP，缺少 model 记录不代表没有思考。建议在隔离实例上单请求复现，排查完关闭开关。
 日志不包含消息内容、地址、请求标识、工具输入输出或认证材料。
 
