@@ -35,7 +35,7 @@ export interface HarnessTurn {
 
 export interface HarnessRunner {
     runPlayground?(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
-        authMode?: ProtocolAuthMode): Promise<TurnHandle>
+        authMode?: ProtocolAuthMode, committedTextOnly?: boolean): Promise<TurnHandle>
     runTurn(request: HarnessRequest, signal?: AbortSignal): Promise<HarnessTurn>
     start(): Promise<void>
     readonly ready: boolean

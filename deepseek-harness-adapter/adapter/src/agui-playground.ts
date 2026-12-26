@@ -1,3 +1,4 @@
+import { PlaygroundText, type TextChange } from './playground-text.js'
 import { ToolDisplay } from './tool-display.js'
 import { randomUUID } from 'node:crypto'
 import { playgroundLimits } from './playground-resources.js'
@@ -13,8 +14,7 @@ interface Paused {
     iterator: AsyncIterator<RuntimeEvent>
     question: NonNullable<ReturnType<typeof turnQuestion>>
     timer: NodeJS.Timeout
-    messageOffset: number
-    thoughtOffset: number
+    live: PlaygroundText
     tools: ToolDisplay
 }
 
@@ -32,7 +32,7 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
     // The AG-UI host admits only resume IDs pending on the authenticated thread.
     // Never persist child handles, credentials or configuration in a checkpoint.
     const paused = new Map<string, Paused>()
-    return async (prompt, configuration, signal, publish, resume) => {
+    return async (prompt, configuration, signal, publish, resume, committedTextOnly = false) => {
         let turn: TurnHandle
         let iterator: AsyncIterator<RuntimeEvent>
         const pending = resume && paused.get(resume.interruptId)
@@ -62,7 +62,7 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
             const abort = () => execution.abort()
             signal.throwIfAborted()
             signal.addEventListener('abort', abort, { once: true })
-            try { turn = await start(body, randomUUID(), execution.signal, mode) }
+            try { turn = await start(body, randomUUID(), execution.signal, mode, committedTextOnly) }
             finally { signal.removeEventListener('abort', abort) }
             iterator = turn.events[Symbol.asyncIterator]()
         }
@@ -70,9 +70,14 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
         signal.addEventListener('abort', cancel, { once: true })
         const tools = pending?.tools ?? new ToolDisplay()
         // Runtime results span the entire turn, while each resume opens a new AG-UI message.
-        const messageStart = pending?.messageOffset ?? 0
-        let messageOffset = messageStart
-        let thoughtOffset = pending?.thoughtOffset ?? 0
+        const live = pending?.live ?? new PlaygroundText()
+        const startAt = { message: live.text.message.length, thought: live.text.thought.length }
+        const emitChange = (change?: TextChange) => {
+            if (!change) return
+            const { channel, content, replace } = change
+            if (replace) publish({ type: 'text_correction', channel, text: content.slice(startAt[channel]) })
+            else publish({ type: 'text_delta', channel, delta: content })
+        }
         let suspended = false
         try {
             signal.throwIfAborted()
@@ -88,20 +93,16 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
                     const now = Date.now()
                     const expiresAt = Math.min(now + 300_000, event.type === 'permission_request' ? event.expiresAt : Infinity)
                     const timer = setTimeout(() => { paused.delete(id); cancel() }, Math.max(0, expiresAt - now)).unref()
-                    paused.set(id, { turn, iterator, question, timer, messageOffset, thoughtOffset, tools })
+                    paused.set(id, { turn, iterator, question, timer, live, tools })
                     const clear = () => { clearTimeout(timer); paused.delete(id) }
                     void turn.result.then(clear, clear)
                     suspended = true
                     return { interrupt: { id, reason: question.source, message: question.questions[0]?.question ?? '',
                         metadata: { questions: question.questions }, expiresAt: new Date(expiresAt).toISOString() } }
                 }
-                if (event.type === 'text_delta' && event.channel === 'thought') {
-                    if (event.token || (event.offset !== undefined && event.offset !== thoughtOffset)) continue
-                    thoughtOffset += event.delta.length
-                }
-                if (event.type === 'text_delta' && event.channel === 'message') {
-                    if (event.token || (event.offset !== undefined && event.offset !== messageOffset)) continue
-                    messageOffset += event.delta.length
+                if (event.type === 'text_delta' || event.type === 'text_correction') {
+                    emitChange(live.accept(event))
+                    continue
                 }
                 if (event.type === 'tool_call') {
                     const call = tools.start(event.toolCallId, event.name ?? event.title, event.rawInput)
@@ -120,9 +121,12 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
             }
             const result = await turn.result
             if (!result.ok && !signal.aborted) throw new Error('Playground turn failed')
-            if (result.ok && !signal.aborted && result.thought?.length > thoughtOffset)
-                publish({ type: 'text_delta', channel: 'thought', delta: result.thought.slice(thoughtOffset) })
-            return { output: result.output.slice(messageStart), stopReason: result.stopReason }
+            if (result.ok && !signal.aborted) {
+                emitChange(live.reconcile('thought', result.thought))
+                emitChange(live.reconcile('message', result.output))
+                live.report('agui')
+            }
+            return { output: result.output.slice(startAt.message), stopReason: result.stopReason }
         } finally {
             signal.removeEventListener('abort', cancel)
             if (!suspended) {

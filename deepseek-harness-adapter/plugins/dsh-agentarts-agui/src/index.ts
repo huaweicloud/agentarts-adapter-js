@@ -51,12 +51,19 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         }).join('\n')
         // Emit server-side tool activity with the harness call ID. These tools already ran on the server.
         const history = [...input.messages]
-        const textId = randomUUID()
+        let textId = randomUUID()
         let text = ''
         let opened = false
         let corrected = false
         let reasoningId: string | undefined
-        let sent = 0
+        let thought = ''
+        let snapshotReasoningId: string | undefined
+        const endText = () => {
+            if (!opened) return
+            ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
+            opened = false
+            textId = randomUUID()
+        }
         const endReasoning = () => {
             if (!reasoningId) return
             ctx.emit({ type: EventType.REASONING_MESSAGE_END, messageId: reasoningId })
@@ -67,17 +74,62 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             if (!delta) return
             if (!reasoningId) {
                 reasoningId = randomUUID()
+                snapshotReasoningId = reasoningId
                 ctx.emit({ type: EventType.REASONING_START, messageId: reasoningId })
                 ctx.emit({ type: EventType.REASONING_MESSAGE_START, role: 'reasoning', messageId: reasoningId })
             }
             ctx.emit({ type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta })
-            sent += delta.length
+            thought += delta
+        }
+        // A correction includes the entire input. Reserve room for both channels,
+        // tools and framing in the SDK's 512 KiB live window and 1 MiB run budget.
+        const snapshotBudget = 128 * 1024
+        const committedTextOnly = debug && Buffer.byteLength(JSON.stringify(history)) > snapshotBudget
+        // A resumed child retains its initial stream mode. If the new request has
+        // grown too large, hold its speculative suffix until the next boundary.
+        let defer = committedTextOnly && !!resume
+        let snapshotBytes = 0
+        const deferred = { thought: '', message: '' }
+        let snapshotPending = false
+        const flushSnapshot = () => {
+            if (!snapshotPending) return
+            snapshotPending = false
+            const messages = [...history]
+            // Omitting reasoning preserves it on replay. Explicitly clear a withdrawn attempt.
+            if (snapshotReasoningId) messages.push({ role: 'reasoning', id: snapshotReasoningId, content: thought })
+            if (text) messages.push({ role: 'assistant', id: randomUUID(), content: text })
+            ctx.emit({ type: EventType.MESSAGES_SNAPSHOT, messages })
+            snapshotBytes += Buffer.byteLength(JSON.stringify(messages))
+            if (snapshotBytes >= snapshotBudget) {
+                // Corrections contain the whole segment, including any earlier
+                // committed steps. Keep the visible prefix as the delta baseline.
+                deferred.thought = thought
+                deferred.message = text
+                defer = true
+            }
         }
         const publish = (e: ProtocolEvent) => {
+            if (e.type !== 'text_correction' && e.type !== 'text_end' && e.type !== 'text_start') flushSnapshot()
+            if (defer && (e.type === 'text_delta' || e.type === 'text_correction')) {
+                const channel = e.channel === 'thought' ? 'thought' : 'message'
+                deferred[channel] = e.type === 'text_correction' ? String(e.text) : deferred[channel] + String(e.delta)
+                return
+            }
+            if (debug && e.type === 'text_correction') {
+                endReasoning()
+                endText()
+                if (e.channel === 'thought') thought = String(e.text)
+                else text = String(e.text)
+                // One retry can retract both channels. Publish one atomic replacement.
+                snapshotPending = true
+                return
+            }
             if (debug && e.type === 'text_delta' && e.channel === 'thought') {
+                endText()
                 if (!e.token && typeof e.delta === 'string') reasoning(e.delta)
                 return
             }
+            if (debug && (e.type === 'tool_call' || e.type === 'tool_call_update')) endText()
             if (e.type === 'tool_call' || e.type === 'tool_call_update' ||
                 (e.type === 'text_delta' && e.channel === 'message')) endReasoning()
             if (e.type === 'text_delta' && e.channel === 'message') {
@@ -111,14 +163,27 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         const props: unknown = input.forwardedProps
         const configuration = props && typeof props === 'object' && 'playground' in props ? props.playground : {}
         const result = debug
-            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume)
+            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume, committedTextOnly).finally(flushSnapshot)
             : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
+        if (defer) {
+            defer = false
+            if (deferred.thought.startsWith(thought) && deferred.message.startsWith(text)) {
+                reasoning(deferred.thought.slice(thought.length))
+                const delta = deferred.message.slice(text.length)
+                if (delta) publish({ type: 'text_delta', channel: 'message', delta })
+            } else {
+                // A final authoritative correction can also replace the prefix.
+                thought = deferred.thought
+                text = deferred.message
+                snapshotPending = true
+                flushSnapshot()
+            }
+        }
         endReasoning()
-        if (debug && process.env.AGENTARTS_REASONING_DIAGNOSTICS === 'true')
-            console.info('[reasoning-diagnostics]', { stage: 'agui', chars: sent })
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
         if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }
         if ('interrupt' in result) return ctx.interrupt([result.interrupt])
+        if (debug && text === result.output) return { result: { stopReason: result.stopReason } }
         if (!opened && result.output) ctx.emitText(result.output)
         else if (corrected || text !== result.output) {
             history.push({ role: 'assistant', id: textId, content: result.output })

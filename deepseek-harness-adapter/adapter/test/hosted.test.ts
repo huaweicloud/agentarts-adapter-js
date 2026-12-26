@@ -2,7 +2,7 @@ import { parse } from 'yaml'
 import { zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { on, once } from 'node:events'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -240,6 +240,127 @@ it('derives a stable headerless DSH id scoped by protocol, tenant, subject and c
     ]).size).toBe(5)
 })
 
+function diagnosticData(value: unknown) {
+    return typeof value === 'string' ? JSON.parse(value) : value
+}
+
+it.each(['managed-chat', 'agui'])('streams both %s Playground channels before commit and reconciles retries', async protocol => {
+    const dir = await mkdtemp(join(tmpdir(), 'live-playground-'))
+    const gate = join(dir, 'commit')
+    const agui = protocol === 'agui'
+    const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('AGENTARTS_PROTOCOL_PUBLIC_ORIGIN', undefined)
+    vi.stubEnv('AGENTARTS_PROTOCOL_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', dir)
+    vi.stubEnv('AGENTARTS_REASONING_DIAGNOSTICS', 'true')
+    const logs = vi.spyOn(console, 'info').mockImplementation(() => {})
+    let service: ReturnType<typeof startHostedHarness> | undefined
+    try {
+        const config = await loadHostedDshConfig({ AGENTRUN_DIR: dir, DSH_AGENT_CWD: dir,
+            DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: JSON.stringify(fakeAcp.replaceAll('\\', '/')) })
+        config.acpEnv.FAKE_ACP_STREAM_GATE = gate
+        service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0, maxConcurrency: 2 })
+        await once(service.main, 'listening')
+        const base = 'http://127.0.0.1:' + (service.main.address() as { port: number }).port
+        const request = async (query: string, size = 0) => {
+            const history = size ? [{ role: 'user', id: 'prior', content: 'x'.repeat(size) }] : []
+            const response = await fetch(base + (agui ? '/ag-ui/playground' : '/v1/chat/playground'), {
+                method: 'POST', signal: AbortSignal.timeout(8000),
+                headers: { 'content-type': 'application/json', authorization: 'Bearer fixture', 'x-hw-agentarts-session-id': query },
+                body: JSON.stringify(agui ? { threadId: query + size, runId: query + size, messages: [...history, { id: 'u', role: 'user', content: query }] } : { query }),
+            })
+            expect(response.status).toBe(200)
+            return response
+        }
+        for (const query of ['live-preview', 'live-retry', 'live-diverge']) {
+            const response = await request(query)
+            let buffer = '', thought = '', message = '', changes = 0, done = false, released = false
+            const stream = response.body!.pipeThrough(new TextDecoderStream())
+            for await (const part of stream) {
+                const blocks = (buffer + part).split(/\r?\n\r?\n/)
+                buffer = blocks.pop()!
+                for (const block of blocks) {
+                    const data = JSON.parse(block.match(/^data: (.+)$/m)![1])
+                    const type = agui ? data.type : block.match(/^event: (.+)$/m)![1]
+                    if (type === 'MESSAGES_SNAPSHOT') {
+                        const messages: { role: string; content: string }[] = data.messages
+                        thought = messages.filter(m => m.role === 'reasoning').map(m => m.content).join('')
+                        message = messages.filter(m => m.role === 'assistant').map(m => m.content).join('')
+                        changes++
+                    }
+                    if (type === 'chat.reasoning' || type === 'REASONING_MESSAGE_CONTENT')
+                        thought = (data.replace ? '' : thought) + (data.delta ?? data.content)
+                    if (type === 'chat.delta' || type === 'TEXT_MESSAGE_CONTENT')
+                        message = (data.replace ? '' : message) + (data.delta ?? data.content)
+                    if (data.replace) changes++
+                    if (type === 'RUN_FINISHED' || type === 'chat.final') done = true
+                    if (query === 'live-preview' && !released && thought === 'think😀' && message === 'hihi') {
+                        expect(done).toBe(false)
+                        await writeFile(gate, '')
+                        released = true
+                    }
+                }
+            }
+            expect(done).toBe(true)
+            expect(released).toBe(query === 'live-preview')
+            expect(changes).toBe(query === 'live-preview' ? 0 : query === 'live-retry' && !agui ? 2 : 1)
+            expect(thought).toBe(query === 'live-diverge' ? 'correct' : 'think😀')
+            expect(message).toBe(query === 'live-diverge' ? 'hihi!' : 'hihi')
+            if (agui) {
+                const replay = await (await request(query)).text()
+                expect(replay).not.toContain('discard-')
+                expect(replay.match(/hihi/g)).toHaveLength(1)
+                expect(replay.match(/think😀|correct/g)).toHaveLength(1)
+                expect(replay).toContain(thought)
+            }
+        }
+        const diagnostics = logs.mock.calls.filter(args => args[0] === '[reasoning-diagnostics]').map(args => diagnosticData(args[1]))
+        expect(JSON.stringify(diagnostics)).not.toMatch(/discard-|think|hihi/)
+        expect(diagnostics.filter(d => d.stage === protocol)).toMatchObject([
+            { chars: 7, messageChars: 4, thought: { previewChunks: 2, firstDeltaMs: expect.any(Number) } },
+            { thought: { resets: 1 }, message: { resets: 1 } },
+            { thought: { replacements: 1 }, message: { fallbackChars: 1 } },
+        ])
+        if (agui) {
+            const prefixed = await (await request('live-prefix-retries', 100000)).text()
+            expect(prefixed.match(/MESSAGES_SNAPSHOT/g)).toHaveLength(2)
+            expect(prefixed).toContain('RUN_FINISHED')
+            expect(prefixed).toContain('"delta":"hihi"')
+            expect(prefixed).toContain('"delta":"think😀"')
+            const restored = await (await request('live-prefix-retries', 100000)).text()
+            expect(restored).not.toMatch(/discard-|cancelled|RUN_ERROR/)
+            for (const part of ['prefix', 'plan-', 'hihi', 'think😀']) {
+                expect(restored.split('"' + part + '"')).toHaveLength(2)
+            }
+            const multiple = await (await request('live-many-retries', 100000)).text()
+            expect(multiple.match(/MESSAGES_SNAPSHOT/g)).toHaveLength(2)
+            expect(multiple).toContain('RUN_FINISHED')
+            const retried = await (await request('live-many-retries', 100000)).text()
+            expect(retried).not.toContain('discard-')
+            expect(retried).toContain('hihi')
+            expect(retried).toContain('think😀')
+            for (const [query, size] of [['live-retry', 300000], ['live-retry', 530000], ['live-diverge', 530000]] as const) {
+                const first = await (await request(query, size)).text()
+                expect(first).not.toMatch(/MESSAGES_SNAPSHOT|discard-|RUN_ERROR/)
+                const replay = await (await request(query, size)).text()
+                expect(replay).toContain('x'.repeat(size))
+                for (const frames of [first, replay]) {
+                    expect(frames).toContain('RUN_FINISHED')
+                    expect(frames).not.toMatch(/discard-|RUN_ERROR/)
+                    expect(frames).toContain(query === 'live-retry' ? 'think😀' : 'correct')
+                    expect(frames).toContain(query === 'live-retry' ? 'hihi' : 'hihi!')
+                }
+            }
+        }
+    } finally {
+        logs.mockRestore()
+        await service?.stop()
+        vi.unstubAllEnvs()
+        await rm(dir, { recursive: true, force: true })
+    }
+}, 30000)
+
 it('runs isolated AG-UI Playground turns, resumes permissions and validates plugins', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hosted-session-ids-'))
     const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
@@ -275,23 +396,27 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
         const first = await send('/ag-ui/playground', input)
         expect(first).toContain('permission_interrupt')
         expect(debug).toHaveBeenCalledWith({ query: 'permission-after-text', system_prompt: 'debug only', allowed_tools: [] },
-            expect.any(String), expect.any(AbortSignal), 'trusted_gateway')
+            expect.any(String), expect.any(AbortSignal), 'trusted_gateway', false)
         const { id: interruptId, expiresAt } = frames(first).at(-1).outcome.interrupts[0]
         expect(Date.parse(expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
         expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now())
-        const before = frames(first).find(frame => frame.type === 'TEXT_MESSAGE_CONTENT')
-        expect(before.delta).toBe('BEFORE')
+        const before = frames(first).filter(frame => frame.type === 'MESSAGES_SNAPSHOT')
+        expect(before).toHaveLength(1)
+        expect(before[0].messages).toMatchObject([...input.messages,
+            { role: 'reasoning', content: 'plan' }, { role: 'assistant', content: 'BEFORE' }])
         const rejected = await send('/ag-ui/playground', { threadId: 'debug', runId: 'bad-answer', messages: [],
             resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Always allow'] }] }] })
         expect(rejected).toContain('RUN_ERROR')
         const answer = { threadId: 'debug', runId: 'second',
-            messages: [...input.messages, { role: 'assistant', id: before.messageId, content: before.delta }],
+            messages: before[0].messages,
             resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] }
         const resumed = await send('/ag-ui/playground', answer)
         expect(resumed).not.toContain('BEFORE')
         const replay = await send('/ag-ui/playground', answer)
         expect(replay).toContain('allow-once')
         expect(replay.match(/BEFORE/g)).toHaveLength(1)
+        expect(replay).not.toContain('-preview')
+        expect(replay.match(/"plan"/g)).toHaveLength(1)
         expect(resumed).toContain('allow-once')
         expect(resumed).toContain('RUN_FINISHED')
         const invalid = await send('/ag-ui/playground', { ...input, runId: 'third',
@@ -356,8 +481,9 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
             ])
             expect(chat.match(/event: chat.reasoning/g)).toHaveLength(1)
             expect(chat.match(/PUBLIC_FIXTURE/g)).toHaveLength(1)
-            expect(diagnostics().map(args => args[1])).toEqual([
-                { stage: 'acp', token: false, chars: 14 }, { stage: 'managed-chat', chars: 14 },
+            expect(diagnostics().map(args => diagnosticData(args[1]))).toEqual([
+                { stage: 'acp', token: false, chars: 14 }, expect.objectContaining({ stage: 'managed-chat', chars: 14,
+                        message: expect.objectContaining({ previewChunks: 2, streamedChars: 5, fallbackChars: 0 }) }),
             ])
         } finally {
             logs.mockRestore()

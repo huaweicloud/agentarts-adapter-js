@@ -16,6 +16,7 @@ export type ExecutePlayground = (
     prompt: string, configuration: unknown, signal: AbortSignal,
     publish: (event: ProtocolEvent) => void,
     resume?: { interruptId: string; status: string; payload?: unknown },
+    committedTextOnly?: boolean,
 ) => Promise<{ output: string; stopReason: string } | {
     interrupt: { id: string; reason: string; message: string; metadata: { questions: unknown[] }; expiresAt: string }
 }>
