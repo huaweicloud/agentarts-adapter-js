@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { acceptAnswer, mountManagedChatHooks } from './managed-chat.mjs'
-import { applyMonitoringEnv, restoreMonitoringEnv } from './monitoring.mjs'
+import { createMonitoringGate } from './monitoring.mjs'
 
 export const name = 'dsh-agentarts-turn-control'
 export const inject = ['agents', 'sessions', 'skills', 'userQuestions']
@@ -23,15 +23,7 @@ export function apply(ctx) {
 
     const bySession = new Map()
     const turns = new Map()
-    // Process env is global, so monitoring turns must not overlap across sessions.
-    // Non-monitoring turns retain their existing concurrency.
-    let monitoringTail = Promise.resolve()
-    function acquireMonitoringLock() {
-        let release
-        const previous = monitoringTail
-        monitoringTail = new Promise(resolve => { release = resolve })
-        return previous.then(() => release)
-    }
+    const acquireMonitoring = createMonitoringGate()
     // A Chat user override is bound to the exact top-level DSH Session object.
     // WeakMap retention covers post-turn session/disposed capture without any
     // process-global current user. Subagents inherit through their live ancestry.
@@ -70,7 +62,6 @@ export function apply(ctx) {
 
     function forget(id) {
         const state = turns.get(id)
-        if (state?.monitoringRestore) restoreMonitoringEnv(state.monitoringRestore)
         state?.releaseMonitoring?.()
         state?.pause?.entered.resolve(inactive)
         state?.pause?.released.resolve()
@@ -146,12 +137,6 @@ export function apply(ctx) {
             }
             signal.throwIfAborted()
             if (turns.has(sessionId) || bySession.get(sessionId) !== agent || agent.status !== 'idle') return inactive
-            if (typeof payload?.memoryActorId === 'string' && payload.memoryActorId.trim() !== '') {
-                memoryActors.set(agent.session, payload.memoryActorId.trim())
-            } else {
-                // A later turn without a user must not inherit a previous turn's actor.
-                memoryActors.delete(agent.session)
-            }
             let restore
             try {
                 restore = JSON.parse(readFileSync(snapshotPath(sessionId), 'utf8'))
@@ -159,17 +144,17 @@ export function apply(ctx) {
             } catch (error) {
                 if (error.code !== 'ENOENT') throw error
             }
-            const monitoringValues = Object.values(payload?.monitoringEnv ?? {})
-            const hasMonitoring = monitoringValues.some(value => typeof value === 'string' && value.trim() !== '')
-            const releaseMonitoring = hasMonitoring ? await acquireMonitoringLock() : undefined
-            let monitoringRestore
+            const releaseMonitoring = await acquireMonitoring(payload?.monitoringEnv, signal)
             try {
-                monitoringRestore = hasMonitoring ? applyMonitoringEnv(payload.monitoringEnv) : undefined
-            } catch (error) {
-                releaseMonitoring?.()
-                throw error
+                signal.throwIfAborted()
+                if (turns.has(sessionId) || bySession.get(sessionId) !== agent || agent.status !== 'idle') return inactive
+                const actor = payload?.memoryActorId
+                if (typeof actor === 'string' && actor.trim()) memoryActors.set(agent.session, actor.trim())
+                else memoryActors.delete(agent.session)
+                turns.set(sessionId, { runId, restore, todos: restore ?? [], releaseMonitoring })
+            } finally {
+                if (turns.get(sessionId)?.releaseMonitoring !== releaseMonitoring) releaseMonitoring()
             }
-            turns.set(sessionId, { runId, restore, todos: restore ?? [], monitoringRestore, releaseMonitoring })
             return success
         }
         if (!previous || previous.runId !== runId) return inactive
@@ -232,6 +217,7 @@ export function apply(ctx) {
             result = await control(JSON.parse(contents), signal)
         } catch (error) {
             if (error.code === 'ENOENT') return
+            if (signal.aborted) return
             ctx.logger.warn('DSH turn control failed: %s', error instanceof Error ? error.message : String(error))
             result = { ok: false, message: 'DSH turn control failed' }
         }

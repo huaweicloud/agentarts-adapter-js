@@ -324,7 +324,7 @@ export class AcpRuntime {
         }
     }
 
-    private async ensureClient(initialEnv?: Record<string, string>): Promise<AcpClient> {
+    private async ensureClient(): Promise<AcpClient> {
         if (this.clientPromise !== null) return this.clientPromise
         if (this.disposed) {
             throw new RuntimeError('runtime is shutting down', {
@@ -347,9 +347,6 @@ export class AcpRuntime {
             cwd: this.runnerDir,
             env: {
                 ...this.config.acpEnv,
-                // Only the first spawn can consume process-level monitoring env.
-                // Later turns update the same values through turn-control.
-                ...initialEnv,
                 ...controls?.env,
                 ...bootstrap.env,
                 DSH_ACP_TOKEN_STREAM: this.config.tokenStream ? '1' : '0',
@@ -451,7 +448,7 @@ export class AcpRuntime {
         if (previousAcpId && this.byAcp.has(previousAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
-        const client = await waitForSetup(this.ensureClient(options?.monitoringEnv), signal)
+        const client = await waitForSetup(this.ensureClient(), signal)
         if (signal?.aborted) throw cancelledBeforeStart()
         let mcpServers = normalizeMcpServers(request.mcpServers)
         const gateway = await waitForSetup(this.gateway.resolve(request.gateway ?? {}), signal)
@@ -699,7 +696,9 @@ class PromptRun implements PromptRunHooks {
                 throw new RuntimeError('Skill selection requires the DSH Managed Chat plugin', { statusCode: 503 })
             }
         } catch (error) {
-            if (this.controlReady || cancellation.aborted) await this.releaseControl()
+            // The mailbox deadline may expire after the child acquired its lease
+            // but before the response was read. Release only this exact run.
+            if (this.controls) await this.releaseControl()
             if (cancellation.aborted) throw cancelledBeforeStart()
             throw error
         }

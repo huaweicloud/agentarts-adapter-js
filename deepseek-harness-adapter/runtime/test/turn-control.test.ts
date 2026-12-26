@@ -143,6 +143,38 @@ it('serializes monitoring turns across sessions so their process env never overl
     expect(process.env.AGENTARTS_USER_ID).toBeUndefined()
 })
 
+it.each([true, false])('isolates empty contexts in either arrival order (named first: %s)', async namedFirst => {
+    const { client, createAgent } = startPlugin()
+    createAgent('a')
+    createAgent('b')
+    const named = { monitoringEnv: { AGENTARTS_USER_ID: 'alice', AGENTARTS_CHANNEL_ID: 'web' } }
+    expect(await client.request('prepare', 'a', 'one', undefined, namedFirst ? named : {})).toEqual({ ok: true })
+    const pending = client.request('prepare', 'b', 'two', undefined, namedFirst ? {} : named)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(process.env.AGENTARTS_USER_ID).toBe(namedFirst ? 'alice' : undefined)
+    expect(await client.request('release', 'a', 'one')).toEqual({ ok: true })
+    expect(await pending).toEqual({ ok: true })
+    expect(process.env.AGENTARTS_CHANNEL_ID).toBe(namedFirst ? undefined : 'web')
+    await client.request('release', 'b', 'two')
+    expect(process.env.AGENTARTS_USER_ID).toBeUndefined()
+})
+
+it('withdraws a timed out prepare without binding the actor or blocking later sessions', async () => {
+    const { client, createAgent, actorFor } = startPlugin()
+    createAgent('holder')
+    const expired = createAgent('expired')
+    createAgent('next')
+    const payload = (id: string) => ({ monitoringEnv: { AGENTARTS_USER_ID: id }, memoryActorId: id })
+    expect(await client.request('prepare', 'holder', 'one', undefined, payload('alice'))).toEqual({ ok: true })
+    await expect(client.request('prepare', 'expired', 'two', undefined, payload('bob'))).rejects.toThrow()
+    expect(actorFor(expired.agent.session)).toBeUndefined()
+    await client.request('release', 'holder', 'one')
+    expect(await client.request('prepare', 'next', 'three', AbortSignal.timeout(1500), payload('carol'))).toEqual({ ok: true })
+    expect(process.env.AGENTARTS_USER_ID).toBe('carol')
+    await client.request('release', 'next', 'three')
+    expect(process.env.AGENTARTS_USER_ID).toBeUndefined()
+}, 10000)
+
 it('retains the supplement Todo across plugin restart until the owning session flushes the restored plan', async () => {
     const plan = [{ content: 'Carry this across turns', status: 'in_progress' }]
     const first = startPlugin()
