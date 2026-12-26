@@ -129,7 +129,7 @@ Managed Chat 通过 `chat.reasoning` 返回模型公开的思考文本。AG-UI P
 - AG-UI 使用 `MESSAGES_SNAPSHOT` 校正消息。收到快照后按快照刷新，
   包括清空已撤回的 reasoning 内容，再继续接收新消息增量。审批或提问前先对齐已提交内容。
   为给 SDK 的事件窗口留出空间，输入消息序列化后超过 128 KiB 时只推送已提交内容。
-  多次重试的校正快照累计达到 128 KiB 且两路预览均已撤回时，后续文本在中断或结束时发送。
+  多次重试的校正快照累计达到 128 KiB  时，保留已显示前缀，后续文本在中断或结束时发送。
 
 显式指定 Playground 模型时，独立的 ACP 子进程仅对该模型的 Chat Completions SSE 处理
 `delta.reasoning_token_text`，以及缺少 delta 的 chat.completion.chunk 中的

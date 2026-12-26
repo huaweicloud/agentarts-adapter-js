@@ -216,12 +216,16 @@ lines.on('line', async (line) => {
             for (let i = 0; i < 1200; i++) update({ sessionUpdate: 'usage_update', used: i, size: 2000 })
         }
         const scenario = message.params.prompt[0]?.text
-        if (['live-preview', 'live-retry', 'live-diverge', 'live-many-retries'].includes(scenario)) {
+        if (['live-preview', 'live-retry', 'live-diverge', 'live-many-retries', 'live-prefix-retries'].includes(scenario)) {
             const preview = (channel, text, attemptId, reset = false) => update({
                 sessionUpdate: 'agent_' + channel + '_chunk', content: { type: 'text', text },
                 _meta: { 'dsh-acp/token': true, attemptId, ...(reset ? { 'dsh-acp/attempt-reset': 'retry' } : {}) },
             })
-            const retries = scenario === 'live-many-retries' ? 8 : scenario === 'live-retry' ? 1 : 0
+            if (scenario === 'live-prefix-retries') {
+                update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'prefix' } })
+                update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'plan-' } })
+            }
+            const retries = scenario.endsWith('-retries') ? 8 : scenario === 'live-retry' ? 1 : 0
             for (let i = 0; i < retries; i++) {
                 preview('thought', 'discard-reason', 'failed')
                 preview('message', 'discard-text', 'failed')

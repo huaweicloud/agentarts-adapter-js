@@ -320,6 +320,16 @@ it.each(['managed-chat', 'agui'])('streams both %s Playground channels before co
             { thought: { replacements: 1 }, message: { fallbackChars: 1 } },
         ])
         if (agui) {
+            const prefixed = await (await request('live-prefix-retries', 100000)).text()
+            expect(prefixed.match(/MESSAGES_SNAPSHOT/g)).toHaveLength(2)
+            expect(prefixed).toContain('RUN_FINISHED')
+            expect(prefixed).toContain('"delta":"hihi"')
+            expect(prefixed).toContain('"delta":"think😀"')
+            const restored = await (await request('live-prefix-retries', 100000)).text()
+            expect(restored).not.toMatch(/discard-|cancelled|RUN_ERROR/)
+            for (const part of ['prefix', 'plan-', 'hihi', 'think😀']) {
+                expect(restored.split('"' + part + '"')).toHaveLength(2)
+            }
             const multiple = await (await request('live-many-retries', 100000)).text()
             expect(multiple.match(/MESSAGES_SNAPSHOT/g)).toHaveLength(2)
             expect(multiple).toContain('RUN_FINISHED')

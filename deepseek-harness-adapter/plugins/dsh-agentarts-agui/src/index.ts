@@ -100,7 +100,13 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             if (text) messages.push({ role: 'assistant', id: randomUUID(), content: text })
             ctx.emit({ type: EventType.MESSAGES_SNAPSHOT, messages })
             snapshotBytes += Buffer.byteLength(JSON.stringify(messages))
-            if (!text && !thought && snapshotBytes >= snapshotBudget) defer = true
+            if (snapshotBytes >= snapshotBudget) {
+                // Corrections contain the whole segment, including any earlier
+                // committed steps. Keep the visible prefix as the delta baseline.
+                deferred.thought = thought
+                deferred.message = text
+                defer = true
+            }
         }
         const publish = (e: ProtocolEvent) => {
             if (e.type !== 'text_correction' && e.type !== 'text_end' && e.type !== 'text_start') flushSnapshot()
@@ -161,8 +167,17 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
         if (defer) {
             defer = false
-            if (deferred.thought) reasoning(deferred.thought)
-            if (deferred.message) publish({ type: 'text_delta', channel: 'message', delta: deferred.message })
+            if (deferred.thought.startsWith(thought) && deferred.message.startsWith(text)) {
+                reasoning(deferred.thought.slice(thought.length))
+                const delta = deferred.message.slice(text.length)
+                if (delta) publish({ type: 'text_delta', channel: 'message', delta })
+            } else {
+                // A final authoritative correction can also replace the prefix.
+                thought = deferred.thought
+                text = deferred.message
+                snapshotPending = true
+                flushSnapshot()
+            }
         }
         endReasoning()
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
