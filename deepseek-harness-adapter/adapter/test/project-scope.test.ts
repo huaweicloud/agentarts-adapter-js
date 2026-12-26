@@ -71,10 +71,12 @@ it('starts project ACP lazily and keeps Playground on the deployment resources',
         expect(launched).toMatchObject({
             memorySpace: 'project-space', memoryAuthType: 'iam',
             knowledgeBases: JSON.stringify(projectScoping.knowledgeBases),
-            monitoring: {
-                AGENTARTS_AGENT_PROJECT_ID: 'project-1', AGENTARTS_WORKSPACE_ID: 'workspace-1',
-                AGENTARTS_USER_ID: 'alice', AGENTARTS_CHANNEL_ID: 'web',
-            },
+            monitoring: {},
+        })
+        expect(launched.monitoring).toEqual({})
+        expect(JSON.parse(await readFile(join(dir, 'monitor.json'), 'utf8'))).toMatchObject({
+            AGENTARTS_AGENT_PROJECT_ID: 'project-1', AGENTARTS_WORKSPACE_ID: 'workspace-1',
+            AGENTARTS_USER_ID: 'alice', AGENTARTS_CHANNEL_ID: 'web',
         })
         expect(launched.memoryApiKey).toBeUndefined()
         expect(runner.runtime.config.acpEnv.AGENTARTS_MEMORY_SPACE_ID).toBe('agent-space')

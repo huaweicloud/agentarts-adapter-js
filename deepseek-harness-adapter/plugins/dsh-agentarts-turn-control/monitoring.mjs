@@ -21,6 +21,44 @@ export function applyMonitoringEnv(values) {
     return previous
 }
 
+// Process-wide instrumentation can share a lease only for identical contexts.
+// Empty contexts participate too. A queued writer cannot be bypassed by new readers.
+export function createMonitoringGate() {
+    const queue = new Set()
+    let active, previous, holders = 0
+    function drain() {
+        for (const waiter of queue) {
+            if (holders && active !== waiter.key) break
+            queue.delete(waiter)
+            waiter.signal.removeEventListener('abort', waiter.cancel)
+            if (!holders) {
+                active = waiter.key
+                previous = applyMonitoringEnv(waiter.values)
+            }
+            holders++
+            waiter.resolve(() => {
+                if (--holders) return
+                restoreMonitoringEnv(previous)
+                previous = active = undefined
+                drain()
+            })
+        }
+    }
+    return (values, signal) => new Promise((resolve, reject) => {
+        signal.throwIfAborted()
+        const key = JSON.stringify(MONITORING_ENV_KEYS.map(name =>
+            typeof values?.[name] === 'string' ? values[name].trim() : ''))
+        const waiter = { key, values, resolve, signal, cancel() {
+            queue.delete(waiter)
+            reject(signal.reason)
+            drain()
+        } }
+        queue.add(waiter)
+        signal.addEventListener('abort', waiter.cancel, { once: true })
+        drain()
+    })
+}
+
 /** Restore the process environment captured before a turn. */
 export function restoreMonitoringEnv(previous) {
     if (!previous) return
