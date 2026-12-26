@@ -90,6 +90,7 @@ export class DshRunner implements HarnessRunner {
     private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
     private readonly credentialStates = new Map<AcpRuntime, CredentialState>()
     private projectSetup?: Promise<ProjectScoping>
+    private projectSetupId?: string
     private projectScoping?: ProjectScoping
     private boundProjectId?: string
     private readonly memoryUserIsolationEnabled: boolean
@@ -226,13 +227,26 @@ export class DshRunner implements HarnessRunner {
     }
 
     private async ensureProject(projectId: string, signal?: AbortSignal): Promise<ProjectScoping> {
+        if (this.projectSetupId !== undefined && this.projectSetupId !== projectId) {
+            // The pending id is assigned before the first await, so a cancelled or
+            // concurrent request can never receive another project's in-flight result.
+            throw new RuntimeError('A different project is already being resolved', {
+                code: 'project_conflict', statusCode: 409,
+            })
+        }
         if (this.projectScoping) return this.projectScoping
         this.shutdown.signal.throwIfAborted()
         const cancelled = () => new RuntimeError('round cancelled before prompt', { code: 'cancelled', statusCode: 499 })
         if (signal?.aborted) throw cancelled()
 
+        this.projectSetupId ??= projectId
         this.projectSetup ??= this.prepareProject!(projectId, this.shutdown.signal)
             .then(scoping => {
+                if (this.projectSetupId !== projectId) {
+                    throw new RuntimeError('Project resolution changed while it was in flight', {
+                        code: 'project_conflict', statusCode: 409,
+                    })
+                }
                 this.shutdown.signal.throwIfAborted()
                 this.boundProjectId = projectId
                 this.projectScoping = scoping
@@ -248,7 +262,10 @@ export class DshRunner implements HarnessRunner {
                 }
                 throw error
             })
-            .finally(() => { this.projectSetup = undefined })
+            .finally(() => {
+                this.projectSetup = undefined
+                this.projectSetupId = undefined
+            })
 
         try {
             if (signal) return await waitForCredentialSetup(this.projectSetup, signal)

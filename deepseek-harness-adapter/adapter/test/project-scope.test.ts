@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AgentArtsRuntimeContext } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import { AcpRuntime } from '@agentarts/harness-dsh-runtime'
+import { AcpRuntime, loadConfig } from '@agentarts/harness-dsh-runtime'
 import { expect, it, vi } from 'vitest'
 import { loadHostedDshConfig, type HostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
-import type { ProjectScoping } from '../src/project-client.js'
+import { ProjectError, type ProjectScoping } from '../src/project-client.js'
 
 const acp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 const projectScoping: ProjectScoping = {
@@ -140,7 +140,7 @@ it('does not resolve the replaced agent memory credential for a project turn', a
 
 it('binds project memory actors and monitoring values per request', async () => {
     const config = {
-        ...(await import('@agentarts/harness-dsh-runtime')).loadConfig({}),
+        ...loadConfig({}),
         memoryUserIsolationEnabled: false,
         prepareProject: vi.fn(async () => projectScoping),
     } satisfies HostedDshConfig
@@ -162,6 +162,82 @@ it('binds project memory actors and monitoring values per request', async () => 
         expect(calls.map(call => call.memoryActorId)).toEqual(['alice', 'bob'])
         expect(calls.map(call => call.monitoringEnv?.AGENTARTS_USER_ID)).toEqual(['alice', 'bob'])
         expect(calls.map(call => call.monitoringEnv?.AGENTARTS_CHANNEL_ID)).toEqual(['channel-alice', 'channel-bob'])
+    } finally {
+        runTurn.mockRestore()
+        await runner.dispose()
+    }
+})
+
+it('never shares an in-flight resolution across different project ids', async () => {
+    let resolveFirst!: (scoping: ProjectScoping) => void
+    const prepareProject = vi.fn(() => new Promise<ProjectScoping>(resolve => { resolveFirst = resolve }))
+    const runner = new DshRunner({ ...loadConfig({}), prepareProject })
+    const runTurn = vi.spyOn(AcpRuntime.prototype, 'runTurn')
+        .mockImplementation(async function (this: AcpRuntime, request) { return turnResult(request.sessionId) })
+    const cancellation = new AbortController()
+    try {
+        const first = AgentArtsRuntimeContext.runInNewContext(async () => {
+            AgentArtsRuntimeContext.setProjectId('project-1')
+            await runner.runTurn({ sessionId: 'first', prompt: 'hello' }, cancellation.signal)
+        })
+        await vi.waitFor(() => expect(prepareProject).toHaveBeenCalledTimes(1))
+        cancellation.abort()
+        await expect(first).rejects.toMatchObject({ code: 'cancelled', statusCode: 499 })
+
+        // The first caller was cancelled, but its query is still in flight. A
+        // different id must not wait on or receive that eventual result.
+        await expect(inContext({ project: 'project-2' }, async () => {
+            await runner.runTurn({ sessionId: 'second', prompt: 'hello' })
+        })).rejects.toMatchObject({ code: 'project_conflict', statusCode: 409 })
+        expect(prepareProject).toHaveBeenCalledTimes(1)
+        expect(runTurn).not.toHaveBeenCalled()
+
+        resolveFirst(projectScoping)
+        await new Promise(resolve => setImmediate(resolve))
+        await expect(inContext({ project: 'project-2' }, async () => {
+            await runner.runTurn({ sessionId: 'third', prompt: 'hello' })
+        })).rejects.toMatchObject({ code: 'project_conflict', statusCode: 409 })
+    } finally {
+        resolveFirst?.(projectScoping)
+        runTurn.mockRestore()
+        await runner.dispose()
+    }
+})
+
+it('fails the whole project request for non-IAM memory without starting a turn', async () => {
+    const prepareProject = vi.fn(async () => {
+        throw new ProjectError(502, 'unsupported_memory_auth', 'Project memory auth type api_key is unsupported')
+    })
+    const runner = new DshRunner({ ...loadConfig({}), prepareProject })
+    const runTurn = vi.spyOn(AcpRuntime.prototype, 'runTurn')
+    try {
+        await expect(inContext({ project: 'project-1' }, async () => {
+            await runner.runTurn({ sessionId: 'non-iam', prompt: 'must not run' })
+        })).rejects.toMatchObject({ code: 'project_unavailable', statusCode: 502 })
+        expect(prepareProject).toHaveBeenCalledTimes(1)
+        expect(runTurn).not.toHaveBeenCalled()
+    } finally {
+        runTurn.mockRestore()
+        await runner.dispose()
+    }
+})
+
+it('clears a failed pending project binding so another id can retry', async () => {
+    const prepareProject = vi.fn()
+        .mockRejectedValueOnce(new Error('first failed'))
+        .mockResolvedValueOnce(projectScoping)
+    const runner = new DshRunner({ ...loadConfig({}), prepareProject })
+    const runTurn = vi.spyOn(AcpRuntime.prototype, 'runTurn')
+        .mockImplementation(async function (this: AcpRuntime, request) { return turnResult(request.sessionId) })
+    try {
+        await expect(inContext({ project: 'project-1' }, async () => {
+            await runner.runTurn({ sessionId: 'first', prompt: 'hello' })
+        })).rejects.toThrow('first failed')
+        await inContext({ project: 'project-2' }, async () => {
+            await runner.runTurn({ sessionId: 'second', prompt: 'hello' })
+        })
+        expect(prepareProject).toHaveBeenCalledTimes(2)
+        expect(runTurn).toHaveBeenCalledTimes(1)
     } finally {
         runTurn.mockRestore()
         await runner.dispose()

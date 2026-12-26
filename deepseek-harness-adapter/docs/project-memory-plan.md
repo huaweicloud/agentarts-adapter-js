@@ -85,15 +85,15 @@
 
 ## 四、2026-12-26 评审修订（最终实现）
 
-- **部署/项目配置隔离**：保留部署级 `DshRunner.runtime`，项目请求使用独立 `AcpRuntime` 与 child env；Playground 永远从部署级配置派生。项目 id 发生变化时返回 409，失败解析不缓存。
+- **部署/项目配置隔离**：保留部署级 `DshRunner.runtime`，项目请求使用独立 `AcpRuntime` 与 child env；Playground 永远从部署级配置派生。项目 id 发生变化时返回 409；待查询任务也绑定项目 id，异 ID 不共享，失败时清理临时绑定。
 - **统一懒启动**：有/无内联凭据都在首个请求才启动 ACP，避免预热后无法注入项目资源与监控上下文。
 - **凭据裁剪**：项目请求先解析项目，再只解析仍使用的模型/MCP 凭据；项目替代 agent 记忆库后不解析其 `credential_provider_name`，无其他凭据需求时也不需要 WAT。
 - **记忆用户隔离**：按项目实际绑定的记忆库决定是否绑定 trusted-gateway 用户，agent 无记忆库而项目有库时也可按用户隔离。
 - **非 IAM 直接失败**：`ShowCoreSpace.auth_type` 非 `iam` 或资源详情缺可用 endpoint 时抛 `ProjectError`，不静默停用记忆/知识库；合法空绑定仍被接受。
 - **响应与超时校验**：控制面 200 非 JSON、数组、非法 ID 列表均视为协议错误；等待 SDK 凭据/签名也受同一 deadline 约束，慢成功/慢失败都不阻塞后续重试。
 - **跨 region 签名**：记忆数据面 V11 签名 region 从实际 endpoint host 推导，host 不含 region 才回退部署 region。
-- **监控按轮绑定**：project/workspace/user/channel 随每轮 `prepare` 经 turn-control 安装，轮次结束恢复，不再只取首个请求；首个子进程 spawn 也携带该轮上下文。
-- **跨块日志脱敏**：stderr 先经 `StringDecoder` 跨块组行，整行脱敏后再 forward/capture；超长行丢弃或遮盖至换行，末行在关闭时安全 flush。
+- **监控按轮绑定**：project/workspace/user/channel 随每轮 `prepare` 经 turn-control 安装，轮次结束恢复，不再只取首个请求；首个子进程 spawn 也携带该轮上下文。带监控值的轮次在子进程内互斥，避免并发会话覆盖全局 process env。
+- **跨块日志脱敏**：stderr 先经 `StringDecoder` 跨块组行，整行脱敏后再 forward/capture；超长行丢弃或遮盖至换行，丢弃期间只扫描当前块中的换行，不累积 pending，末行在关闭时安全 flush。
 
 ## 五、风险 / 待定
 

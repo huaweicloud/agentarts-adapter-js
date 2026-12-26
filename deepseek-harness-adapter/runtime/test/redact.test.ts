@@ -61,4 +61,13 @@ describe('StreamingRedactor', () => {
     expect(redactor.end()).toBe('authorization: <redacted>');
     expect(redactor.end()).toBe('');
   });
+
+  it('never accumulates pending text while discarding an overlong line', () => {
+    const redactor = new StreamingRedactor();
+    const block = 'x'.repeat(16_385);
+    const output = Array.from({ length: 17 }, () => redactor.push(block)).join('');
+    expect(output.match(/overlong log line/g)).toHaveLength(1);
+    expect((redactor as unknown as { pending: string }).pending).toBe('');
+    expect(redactor.push('\nsafe\n')).toBe('safe\n');
+  });
 });

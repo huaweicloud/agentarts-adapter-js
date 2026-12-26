@@ -121,6 +121,28 @@ it('does not execute a parked step after the owning turn is cancelled', async ()
     expect(next).toHaveBeenCalledTimes(1)
 })
 
+it('serializes monitoring turns across sessions so their process env never overlaps', async () => {
+    const { client, createAgent } = startPlugin()
+    createAgent('session-a')
+    createAgent('session-b')
+    expect(await client.request('prepare', 'session-a', 'a', undefined,
+        { monitoringEnv: { AGENTARTS_USER_ID: 'alice', AGENTARTS_CHANNEL_ID: 'web' } })).toEqual({ ok: true })
+    let settled = false
+    const second = client.request('prepare', 'session-b', 'b', undefined,
+        { monitoringEnv: { AGENTARTS_USER_ID: 'bob', AGENTARTS_CHANNEL_ID: 'mobile' } })
+    void second.then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(settled).toBe(false)
+    expect(process.env.AGENTARTS_USER_ID).toBe('alice')
+
+    expect(await client.request('release', 'session-a', 'a')).toEqual({ ok: true })
+    expect(await second).toEqual({ ok: true })
+    expect(process.env.AGENTARTS_USER_ID).toBe('bob')
+    expect(process.env.AGENTARTS_CHANNEL_ID).toBe('mobile')
+    expect(await client.request('release', 'session-b', 'b')).toEqual({ ok: true })
+    expect(process.env.AGENTARTS_USER_ID).toBeUndefined()
+})
+
 it('retains the supplement Todo across plugin restart until the owning session flushes the restored plan', async () => {
     const plan = [{ content: 'Carry this across turns', status: 'in_progress' }]
     const first = startPlugin()

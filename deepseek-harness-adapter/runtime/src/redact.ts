@@ -39,7 +39,17 @@ export class StreamingRedactor {
 
   push(chunk: Buffer | string): string {
     if (this.ended) return ''
-    this.pending += typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
+    const decoded = typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
+    if (this.discarding) {
+      // While discarding, never append or rescan a pending buffer: look only for
+      // the first newline in this decoded chunk, then resume after it.
+      const newline = /[\r\n]/.exec(decoded)
+      if (!newline) return ''
+      this.discarding = false
+      this.pending = decoded.slice(newline.index + 1)
+    } else {
+      this.pending += decoded
+    }
     let output = ''
     for (;;) {
       const match = /[\r\n]/.exec(this.pending)
