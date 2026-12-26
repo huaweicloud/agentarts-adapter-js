@@ -260,11 +260,12 @@ it.each(['managed-chat', 'agui'])('streams both %s Playground channels before co
         service = startHostedHarness(new DshRunner(config), { ...config, host: '127.0.0.1', port: 0, maxConcurrency: 2 })
         await once(service.main, 'listening')
         const base = 'http://127.0.0.1:' + (service.main.address() as { port: number }).port
-        const request = async (query: string) => {
+        const request = async (query: string, size = 0) => {
+            const history = size ? [{ role: 'user', id: 'prior', content: 'x'.repeat(size) }] : []
             const response = await fetch(base + (agui ? '/ag-ui/playground' : '/v1/chat/playground'), {
                 method: 'POST', signal: AbortSignal.timeout(8000),
                 headers: { 'content-type': 'application/json', authorization: 'Bearer fixture', 'x-hw-agentarts-session-id': query },
-                body: JSON.stringify(agui ? { threadId: query, runId: query, messages: [{ id: 'u', role: 'user', content: query }] } : { query }),
+                body: JSON.stringify(agui ? { threadId: query + size, runId: query + size, messages: [...history, { id: 'u', role: 'user', content: query }] } : { query }),
             })
             expect(response.status).toBe(200)
             return response
@@ -300,7 +301,7 @@ it.each(['managed-chat', 'agui'])('streams both %s Playground channels before co
             }
             expect(done).toBe(true)
             expect(released).toBe(query === 'live-preview')
-            expect(changes).toBe(query === 'live-preview' ? 0 : query === 'live-retry' ? 2 : 1)
+            expect(changes).toBe(query === 'live-preview' ? 0 : query === 'live-retry' && !agui ? 2 : 1)
             expect(thought).toBe(query === 'live-diverge' ? 'correct' : 'think😀')
             expect(message).toBe(query === 'live-diverge' ? 'hihi!' : 'hihi')
             if (agui) {
@@ -318,6 +319,27 @@ it.each(['managed-chat', 'agui'])('streams both %s Playground channels before co
             { thought: { resets: 1 }, message: { resets: 1 } },
             { thought: { replacements: 1 }, message: { fallbackChars: 1 } },
         ])
+        if (agui) {
+            const multiple = await (await request('live-many-retries', 100000)).text()
+            expect(multiple.match(/MESSAGES_SNAPSHOT/g)).toHaveLength(2)
+            expect(multiple).toContain('RUN_FINISHED')
+            const retried = await (await request('live-many-retries', 100000)).text()
+            expect(retried).not.toContain('discard-')
+            expect(retried).toContain('hihi')
+            expect(retried).toContain('think😀')
+            for (const [query, size] of [['live-retry', 300000], ['live-retry', 530000], ['live-diverge', 530000]] as const) {
+                const first = await (await request(query, size)).text()
+                expect(first).not.toMatch(/MESSAGES_SNAPSHOT|discard-|RUN_ERROR/)
+                const replay = await (await request(query, size)).text()
+                expect(replay).toContain('x'.repeat(size))
+                for (const frames of [first, replay]) {
+                    expect(frames).toContain('RUN_FINISHED')
+                    expect(frames).not.toMatch(/discard-|RUN_ERROR/)
+                    expect(frames).toContain(query === 'live-retry' ? 'think😀' : 'correct')
+                    expect(frames).toContain(query === 'live-retry' ? 'hihi' : 'hihi!')
+                }
+            }
+        }
     } finally {
         logs.mockRestore()
         await service?.stop()
@@ -361,23 +383,27 @@ it('runs isolated AG-UI Playground turns, resumes permissions and validates plug
         const first = await send('/ag-ui/playground', input)
         expect(first).toContain('permission_interrupt')
         expect(debug).toHaveBeenCalledWith({ query: 'permission-after-text', system_prompt: 'debug only', allowed_tools: [] },
-            expect.any(String), expect.any(AbortSignal), 'trusted_gateway')
+            expect.any(String), expect.any(AbortSignal), 'trusted_gateway', false)
         const { id: interruptId, expiresAt } = frames(first).at(-1).outcome.interrupts[0]
         expect(Date.parse(expiresAt) - Date.now()).toBeLessThanOrEqual(2500)
         expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now())
-        const before = frames(first).find(frame => frame.type === 'TEXT_MESSAGE_CONTENT')
-        expect(before.delta).toBe('BEFORE')
+        const before = frames(first).filter(frame => frame.type === 'MESSAGES_SNAPSHOT')
+        expect(before).toHaveLength(1)
+        expect(before[0].messages).toMatchObject([...input.messages,
+            { role: 'reasoning', content: 'plan' }, { role: 'assistant', content: 'BEFORE' }])
         const rejected = await send('/ag-ui/playground', { threadId: 'debug', runId: 'bad-answer', messages: [],
             resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Always allow'] }] }] })
         expect(rejected).toContain('RUN_ERROR')
         const answer = { threadId: 'debug', runId: 'second',
-            messages: [...input.messages, { role: 'assistant', id: before.messageId, content: before.delta }],
+            messages: before[0].messages,
             resume: [{ interruptId, status: 'resolved', payload: [{ selected_options: ['Allow once'] }] }] }
         const resumed = await send('/ag-ui/playground', answer)
         expect(resumed).not.toContain('BEFORE')
         const replay = await send('/ag-ui/playground', answer)
         expect(replay).toContain('allow-once')
         expect(replay.match(/BEFORE/g)).toHaveLength(1)
+        expect(replay).not.toContain('-preview')
+        expect(replay.match(/"plan"/g)).toHaveLength(1)
         expect(resumed).toContain('allow-once')
         expect(resumed).toContain('RUN_FINISHED')
         const invalid = await send('/ag-ui/playground', { ...input, runId: 'third',

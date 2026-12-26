@@ -224,6 +224,7 @@ async function preparePlayground(
 }
 
 interface PlaygroundTurnOptions {
+    committedTextOnly?: boolean
     defaults: () => Promise<RuntimeConfig>
     provider: CredentialProvider
     requestId: string
@@ -233,7 +234,7 @@ interface PlaygroundTurnOptions {
 /** A debug turn owns its child and files until it completes, including while it awaits an answer. */
 export async function runPlaygroundTurn(
     body: ManagedAgentPlaygroundRequest,
-    { defaults, provider, requestId, signal }: PlaygroundTurnOptions,
+    { defaults, provider, requestId, signal, committedTextOnly }: PlaygroundTurnOptions,
 ): Promise<TurnHandle> {
     signal.throwIfAborted()
     const inherited = await defaults()
@@ -255,7 +256,7 @@ export async function runPlaygroundTurn(
         runtime = new AcpRuntime(config, true)
         const turn = await runtime.runTurn({
             sessionId: requestId, prompt: body.query, systemPrompt: body.system_prompt,
-        }, signal, { requestId, interactivePermissions: true, turnControl: true })
+        }, signal, { requestId, interactivePermissions: true, turnControl: true, committedTextOnly })
         return { ...turn, result: turn.result.finally(cleanup) }
     } catch (error) {
         await cleanup()

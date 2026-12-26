@@ -114,7 +114,7 @@ export class DshRunner implements HarnessRunner {
     }
 
     async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
-        authMode: ProtocolAuthMode = 'bearer_token') {
+        authMode: ProtocolAuthMode = 'bearer_token', committedTextOnly = false) {
         const execution = AbortSignal.any([signal, this.shutdown.signal])
         execution.throwIfAborted()
         // Only the transport's configured authentication mode can delegate resource authorization to the gateway.
@@ -135,6 +135,7 @@ export class DshRunner implements HarnessRunner {
                 return { ...this.runtime.config, ...inherited }
             },
             provider: this.playgroundCredentials,
+            committedTextOnly,
             requestId,
             signal: execution,
         })

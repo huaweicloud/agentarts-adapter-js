@@ -32,7 +32,7 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
     // The AG-UI host admits only resume IDs pending on the authenticated thread.
     // Never persist child handles, credentials or configuration in a checkpoint.
     const paused = new Map<string, Paused>()
-    return async (prompt, configuration, signal, publish, resume) => {
+    return async (prompt, configuration, signal, publish, resume, committedTextOnly = false) => {
         let turn: TurnHandle
         let iterator: AsyncIterator<RuntimeEvent>
         const pending = resume && paused.get(resume.interruptId)
@@ -62,7 +62,7 @@ export function createPlaygroundExecutor(start: NonNullable<HarnessRunner['runPl
             const abort = () => execution.abort()
             signal.throwIfAborted()
             signal.addEventListener('abort', abort, { once: true })
-            try { turn = await start(body, randomUUID(), execution.signal, mode) }
+            try { turn = await start(body, randomUUID(), execution.signal, mode, committedTextOnly) }
             finally { signal.removeEventListener('abort', abort) }
             iterator = turn.events[Symbol.asyncIterator]()
         }

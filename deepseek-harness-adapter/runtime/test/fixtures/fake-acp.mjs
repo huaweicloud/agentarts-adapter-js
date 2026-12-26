@@ -175,8 +175,13 @@ lines.on('line', async (line) => {
         if (['permission', 'permission-after-text', 'late-permission'].includes(message.params.prompt[0]?.text)) {
             if (message.params.prompt[0]?.text === 'late-permission')
                 await new Promise(resolve => setTimeout(resolve, 1700))
-            if (message.params.prompt[0]?.text === 'permission-after-text')
-                update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BEFORE' } })
+            if (message.params.prompt[0]?.text === 'permission-after-text') {
+                for (const [sessionUpdate, text] of [['agent_thought_chunk', 'plan'], ['agent_message_chunk', 'BEFORE']]) {
+                    update({ sessionUpdate, content: { type: 'text', text: text + '-preview' },
+                        _meta: { 'dsh-acp/token': true, attemptId: 'before' } })
+                    update({ sessionUpdate, content: { type: 'text', text } })
+                }
+            }
             const id = 'permission-' + message.id
             pending.set(sessionId, reply)
             permissionReplies.set(id, result => {
@@ -211,12 +216,13 @@ lines.on('line', async (line) => {
             for (let i = 0; i < 1200; i++) update({ sessionUpdate: 'usage_update', used: i, size: 2000 })
         }
         const scenario = message.params.prompt[0]?.text
-        if (['live-preview', 'live-retry', 'live-diverge'].includes(scenario)) {
+        if (['live-preview', 'live-retry', 'live-diverge', 'live-many-retries'].includes(scenario)) {
             const preview = (channel, text, attemptId, reset = false) => update({
                 sessionUpdate: 'agent_' + channel + '_chunk', content: { type: 'text', text },
                 _meta: { 'dsh-acp/token': true, attemptId, ...(reset ? { 'dsh-acp/attempt-reset': 'retry' } : {}) },
             })
-            if (scenario === 'live-retry') {
+            const retries = scenario === 'live-many-retries' ? 8 : scenario === 'live-retry' ? 1 : 0
+            for (let i = 0; i < retries; i++) {
                 preview('thought', 'discard-reason', 'failed')
                 preview('message', 'discard-text', 'failed')
                 preview('message', '', 'failed', true)

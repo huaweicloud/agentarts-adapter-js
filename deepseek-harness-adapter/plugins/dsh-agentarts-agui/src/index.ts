@@ -81,20 +81,41 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
             ctx.emit({ type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta })
             thought += delta
         }
+        // A correction includes the entire input. Reserve room for both channels,
+        // tools and framing in the SDK's 512 KiB live window and 1 MiB run budget.
+        const snapshotBudget = 128 * 1024
+        const committedTextOnly = debug && Buffer.byteLength(JSON.stringify(history)) > snapshotBudget
+        // A resumed child retains its initial stream mode. If the new request has
+        // grown too large, hold its speculative suffix until the next boundary.
+        let defer = committedTextOnly && !!resume
+        let snapshotBytes = 0
+        const deferred = { thought: '', message: '' }
+        let snapshotPending = false
+        const flushSnapshot = () => {
+            if (!snapshotPending) return
+            snapshotPending = false
+            const messages = [...history]
+            // Omitting reasoning preserves it on replay. Explicitly clear a withdrawn attempt.
+            if (snapshotReasoningId) messages.push({ role: 'reasoning', id: snapshotReasoningId, content: thought })
+            if (text) messages.push({ role: 'assistant', id: randomUUID(), content: text })
+            ctx.emit({ type: EventType.MESSAGES_SNAPSHOT, messages })
+            snapshotBytes += Buffer.byteLength(JSON.stringify(messages))
+            if (!text && !thought && snapshotBytes >= snapshotBudget) defer = true
+        }
         const publish = (e: ProtocolEvent) => {
+            if (e.type !== 'text_correction' && e.type !== 'text_end' && e.type !== 'text_start') flushSnapshot()
+            if (defer && (e.type === 'text_delta' || e.type === 'text_correction')) {
+                const channel = e.channel === 'thought' ? 'thought' : 'message'
+                deferred[channel] = e.type === 'text_correction' ? String(e.text) : deferred[channel] + String(e.delta)
+                return
+            }
             if (debug && e.type === 'text_correction') {
                 endReasoning()
                 endText()
                 if (e.channel === 'thought') thought = String(e.text)
                 else text = String(e.text)
-                // A retry can retract both channels. Close open message IDs before
-                // replacing the current run's text and keep prior messages/tools.
-                const messages = [...history]
-                // AG-UI preserves old reasoning when a snapshot omits that role.
-                // An explicit empty message retracts a failed attempt on replay.
-                if (snapshotReasoningId) messages.push({ role: 'reasoning', id: snapshotReasoningId, content: thought })
-                if (text) messages.push({ role: 'assistant', id: randomUUID(), content: text })
-                ctx.emit({ type: EventType.MESSAGES_SNAPSHOT, messages })
+                // One retry can retract both channels. Publish one atomic replacement.
+                snapshotPending = true
                 return
             }
             if (debug && e.type === 'text_delta' && e.channel === 'thought') {
@@ -136,8 +157,13 @@ function protocol({ executeTurn, executePlayground, ...options }: ProtocolOption
         const props: unknown = input.forwardedProps
         const configuration = props && typeof props === 'object' && 'playground' in props ? props.playground : {}
         const result = debug
-            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume)
+            ? await executePlayground!(prompt, configuration, ctx.signal, publish, resume, committedTextOnly).finally(flushSnapshot)
             : await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, publish)
+        if (defer) {
+            defer = false
+            if (deferred.thought) reasoning(deferred.thought)
+            if (deferred.message) publish({ type: 'text_delta', channel: 'message', delta: deferred.message })
+        }
         endReasoning()
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
         if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }

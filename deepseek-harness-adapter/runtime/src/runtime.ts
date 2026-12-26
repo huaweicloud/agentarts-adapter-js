@@ -876,6 +876,22 @@ class PromptRun implements PromptRunHooks {
             this.controller.signal, { id, answers }))?.ok === true
     }
 
+    // Each Playground resume starts a new message. Freeze only the committed
+    // prefix so a later reset or correction cannot reach across that boundary.
+    private commitBeforeInterrupt(): void {
+        if (!this.interactivePermissions || this.committedTextOnly) return
+        for (const [channel, state] of this.text) {
+            if (!state.token) continue
+            if (state.text !== state.committed) {
+                this.emit({ type: 'text_correction', channel, text: state.committed,
+                    messageId: state.messageId, reason: 'interrupt boundary' })
+            }
+            state.text = state.committed
+            state.token = false
+            delete state.preview
+        }
+    }
+
     onUpdate(update: Record<string, unknown>): void {
         if (this.settled || this.cancelled) return
         const kind = update.sessionUpdate
@@ -886,6 +902,7 @@ class PromptRun implements PromptRunHooks {
             return
         }
         if (this.controlReady && kind === 'agentarts_question') {
+            this.commitBeforeInterrupt()
             const { id, source, questions } = update
             this.emit({ type: 'managed_question', id, source, questions } as Extract<RuntimeEvent, { type: 'managed_question' }>)
             return
@@ -1014,6 +1031,7 @@ class PromptRun implements PromptRunHooks {
             : Math.max(0, Math.floor(this.timeRemaining - (performance.now() - this.timeStarted)))
         const expiresAt = Date.now() + Math.min(approvalMs, remainingMs)
         const request = { requestId, sessionId: this.entry.key, toolCall: params.toolCall, options }
+        this.commitBeforeInterrupt()
         this.emit({
             type: 'permission_request',
             ...request,
