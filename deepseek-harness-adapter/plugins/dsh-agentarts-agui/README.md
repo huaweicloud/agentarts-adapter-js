@@ -2,6 +2,8 @@
 
 [托管数据面 OpenAPI 草案](managedagent-agui-dataplane-api.yaml)描述 PREFIX_MATCH 网关下的公网路径和 AG-UI 请求及 SSE 事件。
 
+普通入口支持提问、按部署策略审批、恢复、取消、模型用量和公开错误码，见 [轮次控制与用量](../../adapter/README.md#ag-ui-轮次控制与用量)。
+
 支持调试的宿主还会注册 `POST /ag-ui/playground`，配置、网关授权和中断恢复见 [Playground 调试](../../adapter/README.md#ag-ui-playground)。
 
 在 AgentArts HTTP 宿主上挂载 `/ag-ui`，把共享 runner 的文本和工具事件转换为 AG-UI SSE。插件依赖宿主提供的 `agentArtsHost` 服务。卸载时调用 SDK 注销路由并等待运行清理。

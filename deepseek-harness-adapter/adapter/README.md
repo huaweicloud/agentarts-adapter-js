@@ -146,6 +146,13 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 不拦截模型 HTTP，缺少 model 记录不代表没有思考。建议在隔离实例上单请求复现，排查完关闭开关。
 日志不包含消息内容、地址、请求标识、工具输入输出或认证材料。
 
+#### AG-UI 轮次控制与用量
+
+普通 `POST /ag-ui` 复用部署会话，忽略 `forwardedProps.playground`。两个 AG-UI 入口均支持下文的中断和恢复协议、公开思考和正文增量、重试校正、工具进度及 `AGENTARTS_REASONING_DIAGNOSTICS` 脱敏诊断。普通入口仅在部署的 `DSH_ACP_PERMISSION_MODE=allow` 下向客户端请求交互确认。reject、cancel、callback 和回退策略由部署处理。用户提问独立于工具审批。中断后在同一实例和线程上用新的 runId 继续，取消时传 `resume: [{ interruptId, status: "cancelled" }]`。过期后只能取消。
+
+每次有效模型调用发送 `CUSTOM` 事件 `chat.usage_metadata`。终态 `RUN_FINISHED` 或 `RUN_ERROR` 的可选 `usage` 数组按调用顺序提供 inputTokens、outputTokens 和 totalTokens，输入含缓存读写。上下文窗口占用不计入消耗。恢复只计新增调用，重放只返回原终态统计，不再发逐次统计，调用方应按线程和 runId 去重。
+收到 `CUSTOM` 事件 `chat.event_dropped` 表示单个运行时事件超过缓冲区。错误码包括 PROMPT_TIMEOUT、PERMISSION_DENIED、INVALID_INPUT、SESSION_CONFLICT、AGENT_UNAVAILABLE、EXECUTION_FAILED。未知异常仅返回固定公开提示。
+
 #### AG-UI Playground
 
 网关入口为 `POST /runtimes/{runtime}/invocations/ag-ui/playground`，容器路由为 `POST /ag-ui/playground`。使用 `AGENTARTS_PROTOCOL_AUTH_MODE`。网关需要对 `forwardedProps.playground` 执行与 Managed Chat 相同的资源授权。普通 `/ag-ui` 忽略调试配置。最后一条用户文本作为 query，省略配置时使用部署默认值。调试请求与普通 AG-UI 各自保存运行记录。
@@ -212,7 +219,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.15` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.16` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。

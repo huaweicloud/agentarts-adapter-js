@@ -162,6 +162,7 @@ export type RuntimeEvent =
     | Record<string, unknown> & { type: 'tool_call' | 'tool_call_update' | 'usage' | 'update' }
     | {
           type: 'permission_request'
+          interactive?: boolean
           requestId: string
           sessionId: string
           acpSessionId: string

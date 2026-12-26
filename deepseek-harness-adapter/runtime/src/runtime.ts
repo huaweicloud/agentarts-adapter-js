@@ -884,13 +884,14 @@ class PromptRun implements PromptRunHooks {
         if (!this.controlReady || this.settled || this.cancelled) return false
         signal.throwIfAborted()
         return (await this.controls?.request('answer', this.entry.acpSessionId, this.runId,
-            this.controller.signal, { id, answers }))?.ok === true
+            // The resumed prompt can finish before the mailbox acknowledgement is read.
+            signal, { id, answers }))?.ok === true
     }
 
     // Each Playground resume starts a new message. Freeze only the committed
     // prefix so a later reset or correction cannot reach across that boundary.
     private commitBeforeInterrupt(): void {
-        if (!this.interactivePermissions || this.committedTextOnly) return
+        if (!this.controls || this.committedTextOnly) return
         for (const [channel, state] of this.text) {
             if (!state.token) continue
             if (state.text !== state.committed) {
@@ -1042,9 +1043,10 @@ class PromptRun implements PromptRunHooks {
             : Math.max(0, Math.floor(this.timeRemaining - (performance.now() - this.timeStarted)))
         const expiresAt = Date.now() + Math.min(approvalMs, remainingMs)
         const request = { requestId, sessionId: this.entry.key, toolCall: params.toolCall, options }
-        this.commitBeforeInterrupt()
+        if (this.interactivePermissions) this.commitBeforeInterrupt()
         this.emit({
             type: 'permission_request',
+            interactive: !!this.interactivePermissions,
             ...request,
             acpSessionId: this.entry.acpSessionId,
             expiresAt,
