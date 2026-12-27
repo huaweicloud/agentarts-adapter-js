@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
 import { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { expect, it, vi } from 'vitest'
-import { createProtocolOptions, readAguiReplayByRunId } from '../src/protocol-options.js'
+import { createProtocolOptions, readAguiAttachRunning, readAguiDetachOnDisconnect, readAguiReplayByRunId } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 const TOKEN = 'a'.repeat(32)
@@ -66,6 +66,35 @@ function post(base: string, body: unknown) {
     })
 }
 
+it('reads the AG-UI lifecycle environment switches', () => {
+    for (const [key, read] of [
+        ['AGENTARTS_AGUI_DETACH_ON_DISCONNECT', readAguiDetachOnDisconnect],
+        ['AGENTARTS_AGUI_ATTACH_RUNNING', readAguiAttachRunning],
+    ] as const) {
+        expect(read({})).toBe(false)
+        expect(read({ [key]: '' })).toBe(false)
+        expect(read({ [key]: '0' })).toBe(false)
+        expect(read({ [key]: 'false' })).toBe(false)
+        expect(read({ [key]: '1' })).toBe(true)
+        expect(read({ [key]: 'TRUE' })).toBe(true)
+        expect(() => read({ [key]: 'yes' })).toThrow(key)
+    }
+})
+
+it('forwards the AG-UI lifecycle switches', () => {
+    const env = {
+        AGENTARTS_PROTOCOL_TOKEN: TOKEN,
+        AGENTARTS_AGUI_DETACH_ON_DISCONNECT: '1',
+        AGENTARTS_AGUI_ATTACH_RUNNING: 'true',
+    }
+    const options = createProtocolOptions(fakeRunner().runner, env)
+    expect(options.detachOnDisconnect).toBe(true)
+    expect(options.attachRunning).toBe(true)
+    const defaults = createProtocolOptions(fakeRunner().runner, { AGENTARTS_PROTOCOL_TOKEN: TOKEN })
+    expect(defaults.detachOnDisconnect).toBe(false)
+    expect(defaults.attachRunning).toBe(false)
+})
+
 it('reads the AG-UI replay environment switch', () => {
     expect(readAguiReplayByRunId({})).toBe(false)
     expect(readAguiReplayByRunId({ AGENTARTS_AGUI_REPLAY_BY_RUN_ID: '' })).toBe(false)
@@ -103,7 +132,7 @@ it('replays a retained run by runId through the adapter when enabled', async () 
         expect(first.at(-1)?.type).toBe('RUN_FINISHED')
         expect(runs).toHaveLength(1)
 
-        const replay = await frames(await post(base, { runId: 'run-1' }))
+        const replay = await frames(await post(base, { threadId: 'thread', runId: 'run-1' }))
         expect(replay.map(event => event.type)).toEqual([
             'RUN_STARTED', 'MESSAGES_SNAPSHOT', 'STATE_SNAPSHOT', 'RUN_FINISHED',
         ])

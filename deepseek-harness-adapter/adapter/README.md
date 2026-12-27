@@ -59,7 +59,7 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ### Playground 调试
 
-Adapter 使用 Managed Chat 协议包 `0.1.5` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+Adapter 使用 Managed Chat 协议包 `0.1.6` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
 请求支持 `query`、`system_prompt`、`allowed_tools`、技能和插件的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
 
@@ -153,6 +153,23 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 每次有效模型调用发送 `CUSTOM` 事件 `chat.usage_metadata`。终态 `RUN_FINISHED` 或 `RUN_ERROR` 的可选 `usage` 数组按调用顺序提供 inputTokens、outputTokens 和 totalTokens，输入含缓存读写。上下文窗口占用不计入消耗。恢复只计新增调用，重放只返回原终态统计，不再发逐次统计，调用方应按线程和 runId 去重。
 收到 `CUSTOM` 事件 `chat.event_dropped` 表示单个运行时事件超过缓冲区。错误码包括 PROMPT_TIMEOUT、PERMISSION_DENIED、INVALID_INPUT、SESSION_CONFLICT、AGENT_UNAVAILABLE、EXECUTION_FAILED。未知异常仅返回固定公开提示。
 
+#### AG-UI 断连保活、运行中接入与显式中止
+
+默认行为不变：连接关闭会取消运行，活跃 run 返回 `409 RUN_ALREADY_ACTIVE`。设置 `AGENTARTS_AGUI_DETACH_ON_DISCONNECT=1` 后，连接关闭只结束当前 SSE 订阅，harness 继续执行并按真实终态落盘；执行槽位保持到 run 真正结束。设置 `AGENTARTS_AGUI_ATTACH_RUNNING=1` 后，同 `threadId`+同 `runId` 的请求可以接入正在执行的 run，从 `RUN_STARTED` 开始补发已保留事件并继续接收后续事件，不会再次调用 harness。完整 AG-UI 输入必须通过原指纹校验；同时开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 时允许仅凭 `threadId`+`runId` 接入并放宽指纹比较。事件窗口默认最多保留 8192 条、字节上限为 `maxOutputBytes` 与 512 KiB 的较大值；超出时接入流会收到 `RUN_ERROR`，错误码 `HISTORY_LOST`。`executionTimeoutMs` 仍是硬超时。活跃 run 状态只在进程内维护，多副本部署需要按平台会话粘性路由或共享活跃状态；进程崩溃留下的 `running` 记录不会自动恢复，需要宿主清理存储或使用新的 runId。
+
+显式中止入口为 `POST /ag-ui/stop`（Playground 为 `POST /ag-ui/playground/stop`），仅支持取消：
+
+```http
+POST /runtimes/{runtime}/invocations/ag-ui/stop
+Authorization: Bearer <api key>
+X-Hw-Agentarts-Session-Id: <session>
+Content-Type: application/json
+
+{ "threadId": "t-1", "runId": "r-1" }
+```
+
+活跃 run 被取消并等待落盘后返回 `200`：`{"request_id":"…","ok":true,"data":{"result":{"event_type":"agui.stop_result","threadId":"t-1","runId":"r-1","success":true,"outcome":{"type":"cancelled"}}}}`。run 已结束但记录存在时返回 `200`、`ok:false`、`message:"No active run"`；runId 不存在返回 `404 RUN_NOT_FOUND`。接口复用运行入口的认证与平台会话解析，不引入 `intent`，也不负责取消已经以 interrupt 结束、等待 resume 的暂停轮次。
+
 #### AG-UI Playground
 
 网关入口为 `POST /runtimes/{runtime}/invocations/ag-ui/playground`，容器路由为 `POST /ag-ui/playground`。使用 `AGENTARTS_PROTOCOL_AUTH_MODE`。网关需要对 `forwardedProps.playground` 执行与 Managed Chat 相同的资源授权。普通 `/ag-ui` 忽略调试配置。最后一条用户文本作为 query，省略配置时使用部署默认值。调试请求与普通 AG-UI 各自保存运行记录。
@@ -195,9 +212,11 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 | `AGENTARTS_PROTOCOL_STORAGE_DIR` | SDK 任务和线程存储目录，默认 .agentarts-protocol，每个目录由单一服务进程使用 |
 | `AGENTARTS_PROTOCOL_STORAGE_KEY` | 可选的 64 位十六进制存储加密密钥 |
 | `AGENTARTS_PROTOCOL_ORIGINS` | 浏览器跨域请求允许的来源，以逗号分隔 |
-| `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` | 调试开关，默认关闭。设为 `1` 或 `true` 后，AG-UI 可按 runId 回放已保留的 run 快照，不再要求原请求指纹一致；仍按认证身份与平台会话隔离，只用于排查 |
+| `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` | 调试开关，默认关闭。设为 `1` 或 `true` 后，AG-UI 可按 `threadId`+`runId` 回放已保留的 run 快照，不再要求原请求指纹一致；仍按认证身份与平台会话隔离，只用于排查 |
+| `AGENTARTS_AGUI_DETACH_ON_DISCONNECT` | 默认关闭。设为 `1` 或 `true` 后，AG-UI 连接关闭只停止当前 SSE 订阅，不取消 harness 执行；run 继续运行并按终态落盘 |
+| `AGENTARTS_AGUI_ATTACH_RUNNING` | 默认关闭。设为 `1` 或 `true` 后，同 `threadId`、同 `runId` 的请求可接入活跃 run，从已保留事件补发并续流；完整输入需指纹一致，开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 后可用最小请求体 |
 
-A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询或重新订阅任务，显式 CancelTask 会取消执行。AG-UI 使用认证身份与 threadId 定位会话，支持文本、工具调用和工具结果，断连会取消运行。两个入口目前接收文本输入。ACP 工具授权走 DSH permission 策略或回调。
+A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询或重新订阅任务，显式 CancelTask 会取消执行。AG-UI 使用认证身份与 threadId 定位会话，支持文本、工具调用和工具结果；默认断连会取消运行，开启 `AGENTARTS_AGUI_DETACH_ON_DISCONNECT` 后改为继续执行，开启 `AGENTARTS_AGUI_ATTACH_RUNNING` 后可用同 `threadId`+`runId` 接入续流。两个入口目前接收文本输入。ACP 工具授权走 DSH permission 策略或回调。
 
 ### 会话 ID 与重启续聊
 
@@ -220,7 +239,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.17` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.18` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。
