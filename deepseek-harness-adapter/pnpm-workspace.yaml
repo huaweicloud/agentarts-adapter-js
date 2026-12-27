@@ -15,7 +15,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
     - '@huaweicloud/agentarts-protocol-a2a@0.0.18 || 0.0.19'
     - '@huaweicloud/agentarts-protocol-agui@0.0.18 || 0.0.19'
-    - '@huaweicloud/agentarts-protocol-managed-chat@0.1.6'
+    - '@huaweicloud/agentarts-protocol-managed-chat@0.1.6 || 0.1.7'
     - '@huaweicloud/agentarts-sdk@0.0.18 || 0.0.19'
     - '@huaweicloud/huaweicloud-sdk-agentidentity0.0.10'
     - '@huaweicloud/huaweicloud-sdk-agentidentity@0.0.10 || 0.0.11'
