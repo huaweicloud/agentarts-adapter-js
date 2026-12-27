@@ -5,6 +5,7 @@ info:
   description: |
     DeepSeek Harness 托管端的 AG-UI 1.0 文本执行接口。通过 PREFIX_MATCH 部署，
     网关转发到容器的 /ag-ui。threadId 用于续聊，runId 标识一次执行。
+    默认断连会取消运行；宿主可开启 detach/attach 生命周期开关，活跃 run 可用 /ag-ui/stop 显式取消。
     调试入口转发到 /ag-ui/playground，支持同一实例内的反问恢复。
 servers:
   - url: https://{gateway_domain}
@@ -105,6 +106,84 @@ paths:
               schema: { type: string }
           x-sse-event-schema:
             $ref: '#/components/schemas/RunEvent'
+        default:
+          $ref: '#/components/responses/RuntimeError'
+  /runtimes/{runtime_name}/invocations/ag-ui/stop:
+    parameters:
+      - $ref: '#/components/parameters/RuntimeName'
+    post:
+      operationId: StopAguiRun
+      summary: 显式取消活跃 AG-UI run
+      description: |
+        按 threadId + runId 取消当前进程内的活跃 run，仅支持 cancel。
+        不引入 intent；已以 interrupt 结束、等待 resume 的暂停轮次不在本接口处理范围。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/GatewayUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StopInput'
+      responses:
+        '200':
+          description: 取消请求的结果。活跃 run 取消成功时 ok 为 true；没有活跃 run 时 ok 为 false。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StopResponse'
+              examples:
+                cancelled:
+                  value:
+                    request_id: stop-001
+                    ok: true
+                    data:
+                      result:
+                        event_type: agui.stop_result
+                        threadId: thread-001
+                        runId: run-001
+                        success: true
+                        outcome:
+                          type: cancelled
+                inactive:
+                  value:
+                    request_id: stop-002
+                    ok: false
+                    data:
+                      result:
+                        event_type: agui.stop_result
+                        success: false
+                        message: No active run
+        '401':
+          $ref: '#/components/responses/RuntimeError'
+        '404':
+          $ref: '#/components/responses/RuntimeError'
+        default:
+          $ref: '#/components/responses/RuntimeError'
+  /runtimes/{runtime_name}/invocations/ag-ui/playground/stop:
+    parameters:
+      - $ref: '#/components/parameters/RuntimeName'
+    post:
+      operationId: StopAguiPlaygroundRun
+      summary: 显式取消活跃 AG-UI Playground run
+      description: 与 /ag-ui/stop 相同，但作用于 Playground 入口保存的运行记录。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/GatewayUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StopInput'
+      responses:
+        '200':
+          description: 取消请求的结果，结构同 /ag-ui/stop。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StopResponse'
         default:
           $ref: '#/components/responses/RuntimeError'
 components:
@@ -214,6 +293,34 @@ components:
           items:
             type: object
         forwardedProps: {}
+    StopInput:
+      type: object
+      required: [threadId, runId]
+      properties:
+        threadId: { type: string, minLength: 1 }
+        runId: { type: string, minLength: 1 }
+    StopResponse:
+      type: object
+      required: [request_id, ok]
+      properties:
+        request_id: { type: string }
+        ok: { type: boolean }
+        data:
+          type: object
+          properties:
+            result:
+              type: object
+              required: [event_type, success]
+              properties:
+                event_type: { type: string, enum: [agui.stop_result] }
+                threadId: { type: string }
+                runId: { type: string }
+                success: { type: boolean }
+                outcome:
+                  type: object
+                  properties:
+                    type: { type: string, example: cancelled }
+                message: { type: string }
     Message:
       type: object
       required: [id, role]

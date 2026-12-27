@@ -10,4 +10,6 @@
 
 `agentarts-adapter prepare-hosted-profile` 将此 bundle 装配到 `agentarts` profile。可以在 profile patch 中对 `dsh-agentarts-agui` 设置 `disabled: true`，或通过 `config.maxRequests` 配置 HTTP 请求上限。挂载需要 SDK 的 `registerProtocol()`。
 
-设置 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID=1`（或 `true`）后，普通 `/ag-ui` 与 `/ag-ui/playground` 都允许通过 `POST` 仅凭 `runId` 回放已保留的 run 快照；启动时记录一条调试警告。该开关不改变认证、平台会话隔离及运行中 run 的 `409` 行为，只应用于排查。
+设置 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID=1`（或 `true`）后，普通 `/ag-ui` 与 `/ag-ui/playground` 都允许通过 `POST` 凭 `threadId`+`runId` 回放已保留的 run 快照，`threadId` 仍必填；启动时记录一条调试警告。该开关不改变认证、平台会话隔离及运行中 run 的 `409` 行为，只应用于排查。
+
+`AGENTARTS_AGUI_DETACH_ON_DISCONNECT=1` 使连接关闭不再取消运行，`AGENTARTS_AGUI_ATTACH_RUNNING=1` 允许同 `threadId`+`runId` 接入活跃 run 并从保留事件续流；两项默认关闭。普通与 Playground 入口还注册 `POST {path}/stop`（默认 `/ag-ui/stop`、`/ag-ui/playground/stop`），按 `{threadId, runId}` 显式取消活跃 run，语义与响应结构见 [断连保活、运行中接入与显式中止](../../adapter/README.md#ag-ui-断连保活运行中接入与显式中止)。
