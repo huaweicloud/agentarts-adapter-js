@@ -13,11 +13,12 @@ allowBuilds:
     protobufjs: false
 
 minimumReleaseAgeExclude:
-    - '@huaweicloud/agentarts-protocol-a2a@0.0.16 || 0.0.17 || 0.0.18'
-    - '@huaweicloud/agentarts-protocol-agui@0.0.16 || 0.0.17 || 0.0.18'
-    - '@huaweicloud/agentarts-protocol-managed-chat@0.1.4 || 0.1.5 || 0.1.6'
-    - '@huaweicloud/agentarts-sdk@0.0.16 || 0.0.17 || 0.0.18'
-    - '@huaweicloud/huaweicloud-sdk-agentidentity@0.0.8 || 0.0.9 || 0.0.10'
+    - '@huaweicloud/agentarts-protocol-a2a@0.0.18 || 0.0.19'
+    - '@huaweicloud/agentarts-protocol-agui@0.0.18 || 0.0.19'
+    - '@huaweicloud/agentarts-protocol-managed-chat@0.1.6 || 0.1.7'
+    - '@huaweicloud/agentarts-sdk@0.0.18 || 0.0.19'
+    - '@huaweicloud/huaweicloud-sdk-agentidentity0.0.10'
+    - '@huaweicloud/huaweicloud-sdk-agentidentity@0.0.10 || 0.0.11'
 
 # 与 SDK 仓一致：上游 core@3.1.222 运行期 require('uuid') 但未声明依赖，此处补上
 packageExtensions:

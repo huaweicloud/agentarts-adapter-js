@@ -57,6 +57,12 @@ pnpm pack:npm
 node scripts/verify-npm.mjs dist/npm/huaweicloud-agentarts-adapter-js-0.0.1.tgz
 ```
 
+DSH 单插件压缩包（输出到 `dist/plugins/*.tgz`，可在 DSH 的 Plugins 页面逐个安装）：
+
+```bash
+pnpm pack:plugins
+```
+
 快速入口：
 
 ```bash

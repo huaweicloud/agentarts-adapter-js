@@ -8,7 +8,8 @@
         "test": "pnpm build && pnpm -r run test && vitest run",
         "test:coverage": "pnpm -r run build && pnpm -r run test:coverage",
         "smoke": "pnpm run build && node scripts/smoke.mjs",
-        "pack:npm": "pnpm build && node scripts/pack-npm.mjs"
+        "pack:npm": "pnpm build && node scripts/pack-npm.mjs",
+        "pack:plugins": "pnpm build && node scripts/pack-plugins.mjs"
     },
     "devDependencies": {
         "@types/node": "^24.0.0",
