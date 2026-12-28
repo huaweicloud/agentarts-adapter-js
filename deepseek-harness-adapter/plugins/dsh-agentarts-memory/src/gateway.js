@@ -72,6 +72,17 @@ const MEMORY_SESSION_META = 'dsh_memory'
 const MEMORY_CODEC = 'dsh-memory/v1'
 
 /**
+ * Header carrying the original DSH session id on memory data-plane requests.
+ *
+ * The instrumentation probe (agentarts-instrumentation-dsh) wraps `fetch` and
+ * identifies memory data-plane calls by URL; it cannot otherwise tell which DSH
+ * session an async capture push belongs to once that session is disposed. This
+ * header lets it attribute the create-session / append-messages calls exactly,
+ * instead of guessing from the currently active session.
+ */
+export const DSH_SESSION_HEADER = 'x-agentarts-dsh-session-id'
+
+/**
  * Read the `meta` object of a cloud Session, whether the backend returns it as
  * an object or as a JSON string.
  *
@@ -225,7 +236,7 @@ export class MemoryGateway {
    *
    * @param {string} method - HTTP method
    * @param {string} path - path beginning with `/`
-   * @param {{body?: unknown, signal?: AbortSignal, label: string, timeoutMs?: number}} options
+   * @param {{body?: unknown, signal?: AbortSignal, label: string, timeoutMs?: number, dshSessionId?: string}} options
    * @returns {Promise<any>} parsed JSON body, `{}` for 204, or `{response}` for non-JSON
    */
   async request(method, path, options) {
@@ -240,10 +251,15 @@ export class MemoryGateway {
     const signal =
       options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
 
+    const extraHeaders =
+      options.dshSessionId === undefined || options.dshSessionId === ''
+        ? {}
+        : { [DSH_SESSION_HEADER]: options.dshSessionId }
+
     let headers
     if (iam) {
       try {
-        headers = await this.#auth.authorize(method, url, { 'content-type': 'application/json' }, signal)
+        headers = await this.#auth.authorize(method, url, { 'content-type': 'application/json', ...extraHeaders }, signal)
       } catch (error) {
         if (error?.name === 'TimeoutError') {
           throw new GatewayError('timeout', `${options.label} exceeded ${timeoutMs}ms`)
@@ -260,6 +276,7 @@ export class MemoryGateway {
       headers = {
         'content-type': 'application/json',
         authorization: `Bearer ${this.apiKey}`,
+        ...extraHeaders,
       }
     }
 
@@ -394,7 +411,7 @@ export class MemoryGateway {
       cloudId = actorSessionId(String(this.#config.spaceId ?? '').trim(), baseId, actorId)
     }
 
-    await this.#ensureSession(space, cloudId, actorId)
+    await this.#ensureSession(space, cloudId, actorId, dshId)
 
     const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(cloudId)}/messages`, {
       body: {
@@ -409,6 +426,7 @@ export class MemoryGateway {
         idempotency_key: options.idempotencyKey ?? cloudId,
       },
       label: 'memory message push',
+      dshSessionId: dshId,
     })
 
     return Array.isArray(batch?.messages) ? batch.messages.length : messages.length
@@ -427,16 +445,17 @@ export class MemoryGateway {
    * @param {string} space - the space path prefix
    * @param {string} id - cloud Session id
    * @param {string} [actorId] - actor override for a request-scoped Session
+   * @param {string} [dshSessionId] - original DSH session id, forwarded for probe attribution
    * @returns {Promise<unknown>} the cloud Session payload
    */
-  async #ensureSession(space, id, actorId = this.#config.actorId) {
+  async #ensureSession(space, id, actorId = this.#config.actorId, dshSessionId) {
     /** @type {Record<string, unknown>} */
     const body = { id, meta: { [MEMORY_SESSION_META]: { codec: MEMORY_CODEC } } }
     if (actorId !== '') body.actor_id = actorId
     if (this.#config.assistantId !== '') body.assistant_id = this.#config.assistantId
 
     try {
-      const created = await this.request('POST', `${space}/sessions`, { body, label: 'memory session create' })
+      const created = await this.request('POST', `${space}/sessions`, { body, label: 'memory session create', dshSessionId })
       this.#assertOwner(created, id)
       return created
     } catch (error) {
@@ -449,6 +468,7 @@ export class MemoryGateway {
     // The Session already exists: read it back to find out who owns it.
     const session = await this.request('GET', `${space}/sessions/${encodeURIComponent(id)}`, {
       label: 'memory session read',
+      dshSessionId,
     })
     this.#assertOwner(session, id)
     return session

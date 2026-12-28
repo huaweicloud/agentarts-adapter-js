@@ -17,10 +17,11 @@
     help       Show this help.
 
 .EXAMPLE
-  .\dsh-agentarts-plugin.ps1 -AgentId <id> -DomainId <id> -ProjectId <id> `
+  .\dsh-agentarts-plugin.ps1 -AgentId <id> `
     -Endpoint https://apm-access.<region>.myhuaweicloud.com -Token <token> `
     -AomEndpoint https://aom-access.<region>.myhuaweicloud.com `
-    -AomAccessCode <code> -AomPrometheusId <id> -AgentName <name>
+    -AomAccessCode <code> -AomPrometheusId <id> -ProjectId <iam-project-id> -AgentProjectId <agent-project-id> `
+    -EnableAom -AgentName <name>
 
 .EXAMPLE
   .\dsh-agentarts-plugin.ps1 status
@@ -29,7 +30,8 @@
   # 凭据通过环境变量提供，避免进入 shell 历史
   $env:DSH_AGENTARTS_APM_TOKEN = "<token>"
   $env:DSH_AGENTARTS_AOM_ACCESS_CODE = "<code>"
-  .\dsh-agentarts-plugin.ps1 -AgentId <id> -ProjectId <id> -Endpoint <url> -AomEndpoint <url> -AomPrometheusId <id>
+  .\dsh-agentarts-plugin.ps1 -AgentId <id> -Endpoint <url> -AomEndpoint <url> `
+    -AomPrometheusId <id> -ProjectId <iam-project-id> -AgentProjectId <agent-project-id> -EnableAom
 #>
 param(
     # Subcommand (first positional argument; default: configure)
@@ -37,10 +39,8 @@ param(
 
     # AgentArts 业务参数（写入 config.json）
     [string]$AgentId,
-    [string]$DomainId,
-    [string]$ProjectId,
     [string]$AgentName,
-    # 资源类型：agent（默认）/ deepseekharness / multiagents / workflow
+    # 资源类型：api（默认，代表第三方智能体上报）/ agent（旧版默认值）/ deepseekharness / multiagents / workflow
     [string]$ResourceType,
     [string]$UserId,
     [string]$Endpoint,
@@ -48,6 +48,12 @@ param(
     [string]$AomEndpoint,
     [string]$AomAccessCode,
     [string]$AomPrometheusId,
+    # IAM 项目 ID：AOM 的 projectid 头，也是指标必填公共 Label agentarts_project_id
+    [string]$ProjectId,
+    # 智能体项目 ID：选填，指标公共 Label agentarts_agent_project_id（沙箱注入的 AGENTARTS_AGENT_PROJECT_ID 优先于此处）
+    [string]$AgentProjectId,
+    # 开启指标（AOM）上报；需同时提供 AOM 参数、IAM 项目 ID（-ProjectId）与智能体资源 ID（-AgentId）
+    [switch]$EnableAom,
 
     # 子 agent trace 是否串联到父 trace：true / false（不传则保持现状）
     [string]$LinkSubagentTrace,
@@ -55,6 +61,8 @@ param(
     [string]$CaptureMessageContent,
     # 等价于 -CaptureMessageContent false
     [switch]$NoMessageContent,
+    # 是否观测记忆数据面调用（memory.* 子 span 与 MEMORY 指标）：true / false（不传则保持现状）
+    [string]$MemoryEnabled,
 
     [switch]$Help
 )
@@ -107,11 +115,13 @@ if (!existed) {
     enabled: true,
     outputDir: path.join(os.homedir(), '.dsh', 'plugins', 'agentarts-instrumentation-dsh', 'data').replaceAll('\\\\', '/'),
     agent_name: '', 'user.id': '',
-    features: { debug: false, captureMessageContent: true, linkSubagentTrace: true, logRetentionDays: 14 },
+    features: { debug: false, captureMessageContent: true, linkSubagentTrace: true, logRetentionDays: 14, memory: { enabled: true } },
     otel: { agentarts_agentops_otel_agent_apm_enable: true, agentarts_agentops_otel_agent_aom_enable: false,
-      agent_domain_id: '', agentarts_project_id: '', agent_resource_id: '',
+      agent_resource_id: '', agentarts_project_id: '', agentarts_agent_project_id: '',
       agentarts_agentops_apm_token: '', agentarts_agentops_apm_exporter_endpoint: '',
-      agentarts_agentops_aom_access_code: '', agentarts_agentops_aom_exporter_endpoint: '', agentarts_agentops_aom_prometheus_id: '' }
+      agentarts_agentops_aom_access_code: '', agentarts_agentops_aom_exporter_endpoint: '', agentarts_agentops_aom_prometheus_id: '' },
+    metrics: { exportIntervalSeconds: 60, maxConversationCardinality: 10000, maxUserCardinality: 100,
+      legacyMetrics: false }
   }
   const merged = JSON.parse(JSON.stringify(defaults))
   deepMerge(merged, JSON.parse(JSON.stringify(updates)))
@@ -119,6 +129,16 @@ if (!existed) {
 }
 fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n')
 console.log('written: ' + configPath + ' (' + (existed ? 'merged' : 'generated') + ')')
+// 合并后复查：AOM 已开启但必填项缺失时告警（插件启动时指标通道不会启用）
+const mergedOtel = config.otel
+if (mergedOtel && mergedOtel.agentarts_agentops_otel_agent_aom_enable === true) {
+  // 智能体项目 ID（agentarts_agent_project_id）是选填 Label，不计入必填项
+  const missing = ['agentarts_agentops_aom_exporter_endpoint', 'agentarts_agentops_aom_access_code',
+    'agentarts_agentops_aom_prometheus_id', 'agentarts_project_id', 'agent_resource_id']
+    .filter((k) => !mergedOtel[k])
+  if (missing.length) console.log('WARN: AOM (metrics) is enabled but missing: ' + missing.join(', ') +
+    '; the metrics channel stays disabled until they are set')
+}
 '@
 
 # 写临时 .mjs 执行（PS 5.1 Set-Content 会写 BOM，用 .NET API 写无 BOM UTF-8）
@@ -205,8 +225,9 @@ function Write-PluginConfig {
 
     $otel = [ordered]@{}
     foreach ($pair in @(
-        @{ p = "AgentId"; k = "agent_resource_id" }, @{ p = "DomainId"; k = "agent_domain_id" },
-        @{ p = "ProjectId"; k = "agentarts_project_id" }, @{ p = "ResourceType"; k = "resource_type" },
+        @{ p = "AgentId"; k = "agent_resource_id" }, @{ p = "ResourceType"; k = "resource_type" },
+        @{ p = "ProjectId"; k = "agentarts_project_id" },
+        @{ p = "AgentProjectId"; k = "agentarts_agent_project_id" },
         @{ p = "Token"; k = "agentarts_agentops_apm_token" },
         @{ p = "AomAccessCode"; k = "agentarts_agentops_aom_access_code" },
         @{ p = "AomPrometheusId"; k = "agentarts_agentops_aom_prometheus_id" }
@@ -216,15 +237,18 @@ function Write-PluginConfig {
     }
     if ($Endpoint) { $otel["agentarts_agentops_apm_exporter_endpoint"] = $Endpoint.Trim() }
     if ($AomEndpoint) { $otel["agentarts_agentops_aom_exporter_endpoint"] = $AomEndpoint.Trim() }
+    if ($EnableAom) { $otel["agentarts_agentops_otel_agent_aom_enable"] = $true }
     $updates = [ordered]@{}
     if ($UserId) { $updates["user.id"] = $UserId }
     if ($AgentName) { $updates["agent_name"] = $AgentName }
     $features = [ordered]@{}
     $linkValue = ConvertTo-OptionalBool $LinkSubagentTrace "-LinkSubagentTrace"
     $captureValue = ConvertTo-OptionalBool $CaptureMessageContent "-CaptureMessageContent"
+    $memoryValue = ConvertTo-OptionalBool $MemoryEnabled "-MemoryEnabled"
     if ($NoMessageContent) { $captureValue = $false }
     if ($null -ne $linkValue) { $features["linkSubagentTrace"] = $linkValue }
     if ($null -ne $captureValue) { $features["captureMessageContent"] = $captureValue }
+    if ($null -ne $memoryValue) { $features["memory"] = @{ enabled = $memoryValue } }
     if ($features.Count -gt 0) { $updates["features"] = $features }
     if ($otel.Count -gt 0) { $updates["otel"] = $otel }
 
@@ -238,7 +262,11 @@ function Write-PluginConfig {
             (New-Object System.Text.UTF8Encoding($false)))
         $out = Invoke-NodeScript $script:NodeMergeConfig @($script:MetricsConfig, $updatesFile)
         if ($LASTEXITCODE -ne 0) { Write-Err "config generation failed: $out"; exit 1 }
-        Write-Info "config: $($out -join ' ')"
+        # merge 脚本的告警（WARN: 开头）以 WARN 级别单独输出，其余为进度信息
+        $warnings = @($out | Where-Object { "$_" -like 'WARN: *' })
+        $progress = @($out | Where-Object { "$_" -notlike 'WARN: *' })
+        foreach ($warning in $warnings) { Write-Warn ("$warning".Substring(6)) }
+        Write-Info "config: $($progress -join ' ')"
         $script:SummarySteps.Add("config: $script:MetricsConfig ($($(if ($configExists) { 'merged' } else { 'generated' })))")
     } finally {
         # 该临时文件含明文凭据：任何退出路径（含失败 exit）都必须删除
@@ -268,6 +296,14 @@ function Invoke-Configure {
         $missing = @($required | Where-Object { -not (Get-Variable $_ -ValueOnly) })
         if ($missing.Count -gt 0) {
             Write-Err "missing required parameters (no existing $($script:MetricsConfig)): $($missing -join ', ')"
+            exit 1
+        }
+    }
+    if ($EnableAom -and -not $configExists) {
+        # 智能体项目 ID（-AgentProjectId）是选填项，不在此要求
+        $missing = @(@("AomEndpoint", "AomAccessCode", "AomPrometheusId", "ProjectId") | Where-Object { -not (Get-Variable $_ -ValueOnly) })
+        if ($missing.Count -gt 0) {
+            Write-Err "-EnableAom requires: $($missing -join ', ')"
             exit 1
         }
     }
@@ -303,13 +339,21 @@ function Invoke-Status {
         if ($otel.agentarts_agentops_otel_agent_aom_enable -eq $true) {
             Write-Host ("AOM (metrics): on  endpoint={0}" -f $(if ($otel.agentarts_agentops_aom_exporter_endpoint) { $otel.agentarts_agentops_aom_exporter_endpoint } else { "(not set)" }))
             Write-Host ("access code  : {0}" -f $(if ($otel.agentarts_agentops_aom_access_code) { "(set, " + $otel.agentarts_agentops_aom_access_code.Length + " chars)" } else { "(not set)" }))
+            Write-Host ("iam project id   : {0}" -f $(if ($otel.agentarts_project_id) { "(set, " + $otel.agentarts_project_id.Length + " chars)" } else { "(not set)" }))
+            # 智能体项目 ID：配置项未设置时显示沙箱环境变量是否已注入（探针优先取沙箱变量）
+            Write-Host ("agent project id : {0}" -f $(if ($otel.agentarts_agent_project_id) { "(set, " + $otel.agentarts_agent_project_id.Length + " chars)" } elseif ($env:AGENTARTS_AGENT_PROJECT_ID) { "(from env AGENTARTS_AGENT_PROJECT_ID)" } else { "(not set)" }))
+            $metrics = $cfg.metrics
+            if ($metrics) {
+                Write-Host ("metrics      : interval={0}s legacy={1}" -f $(if ($metrics.exportIntervalSeconds) { $metrics.exportIntervalSeconds } else { 60 }), $(if ($metrics.legacyMetrics -eq $true) { "on" } else { "off" }))
+            }
         }
     } else {
         Write-Warn "otel section missing: nothing will be reported"
     }
     $features = $cfg.features
     if ($features) {
-        Write-Host ("content      : {0}  subagent-link: {1}" -f $(if ($features.captureMessageContent -eq $false) { "off" } else { "on" }), $(if ($features.linkSubagentTrace -eq $false) { "off" } else { "on" }))
+        $memory = $features.memory
+        Write-Host ("content      : {0}  subagent-link: {1}  memory: {2}" -f $(if ($features.captureMessageContent -eq $false) { "off" } else { "on" }), $(if ($features.linkSubagentTrace -eq $false) { "off" } else { "on" }), $(if ($memory.enabled -eq $false) { "off" } else { "on" }))
     }
     Write-Host ""
     Write-Info "logs: $($script:PluginHome)\data\logs\plugin-YYYY-MM-DD.log"
@@ -328,10 +372,10 @@ Install the plugin first:
   web     : dsh plugin --profile web add agentarts-instrumentation-dsh
 
 Usage:
-  .\dsh-agentarts-plugin.ps1 -AgentId <id> -ProjectId <id> `
+  .\dsh-agentarts-plugin.ps1 -AgentId <id> `
       -Endpoint https://apm-access.<region>.myhuaweicloud.com -Token <token> `
       -AomEndpoint https://aom-access.<region>.myhuaweicloud.com `
-      -AomAccessCode <code> -AomPrometheusId <id> [options]
+      -AomAccessCode <code> -AomPrometheusId <id> -ProjectId <iam-project-id> -AgentProjectId <agent-project-id> [options]
       # no subcommand = configure
 
   .\dsh-agentarts-plugin.ps1 configure [same parameters]
@@ -339,26 +383,40 @@ Usage:
   .\dsh-agentarts-plugin.ps1 help
 
 Required when config.json does not exist (merge mode keeps existing fields):
-  -AgentId <id>          AgentArts agent resource ID
+  -AgentId <id>          AgentArts agent resource ID (also the resource_id label on
+                         metrics; required for AOM)
   -Endpoint <addr>       APM OTLP gRPC endpoint
   -Token <token>         APM authentication token
 
 Optional:
-  -DomainId <id>         AgentArts tenant/domain ID
-  -ProjectId <id>        Huawei Cloud project ID (written as gen_ai.project.id)
   -AomEndpoint <addr>    AOM OTLP gRPC endpoint (required for AOM)
   -AomAccessCode <code>  AOM access code (required for AOM)
   -AomPrometheusId <id>  AOM Prometheus instance ID (required for AOM)
+  -ProjectId <id>        IAM project ID (required for AOM; also the
+                          agentarts_project_id label on metrics and the
+                          gen_ai.project.id span attribute)
+  -AgentProjectId <id>   AgentArts agent project ID (optional; also the
+                          agentarts_agent_project_id label on metrics and the
+                          agentarts.project.id span attribute). The sandbox-injected
+                          AGENTARTS_AGENT_PROJECT_ID, when present, takes
+                          precedence over this value; when neither is set the
+                          label is reported with an empty value.
+  -EnableAom             Turn on metrics (AOM) reporting. Requires the AOM
+                          parameters, -ProjectId and -AgentId when config.json is new; when
+                         merging into an existing config.json, a warning is printed
+                         if any of them is still missing afterwards.
   -AgentName <name>      Agent name (gen_ai.agent.name)
-  -ResourceType <type>   Resource type: agent (default) | deepseekharness |
+  -ResourceType <type>   Resource type: api (default) | agent | deepseekharness |
                          multiagents | workflow
-  -UserId <id>                    User identifier (user.id; hostname when empty)
+  -UserId <id>           User identifier (user.id; hostname when empty)
   -LinkSubagentTrace <true|false>       Link subagent traces to the parent trace
   -CaptureMessageContent <true|false>   Report conversation content: messages, system
                                         instructions, tool arguments and results
   -NoMessageContent                     Shorthand for -CaptureMessageContent false
+  -MemoryEnabled <true|false>           Observe memory data-plane calls made by the
+                                         memory plugin (memory.* spans and MEMORY metrics)
 
-Leaving -LinkSubagentTrace / -CaptureMessageContent out keeps the current value.
+Leaving -LinkSubagentTrace / -CaptureMessageContent / -MemoryEnabled out keeps the current value.
 
 Credential inputs:
   Prefer the environment variables DSH_AGENTARTS_APM_TOKEN and

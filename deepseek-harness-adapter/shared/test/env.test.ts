@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
     ENV_SESSION_ID, ENV_EVENT_ID, ENV_ATTEMPT, ENV_SYSTEM_PROMPT, ENV_RECALL_RESULT,
-    INSTRUMENTATION_ENV, readInstrumentationChildEnv,
+    INSTRUMENTATION_ENV, INSTRUMENTATION_PASSTHROUGH_ENV, readInstrumentationChildEnv,
 } from '../src/index.js'
 
 describe('AGENTRUN_* 常量（契约值）', () => {
@@ -47,5 +47,31 @@ describe('INSTRUMENTATION_ENV（agentarts-instrumentation-dsh 观测环境变量
         expect(readInstrumentationChildEnv({ AGENTARTS_AGENTOPS_APM_TOKEN: 'u', agentarts_agentops_apm_token: 'l' }))
             .toEqual({ agentarts_agentops_apm_token: 'u' })
         expect(readInstrumentationChildEnv({})).toEqual({})
+    })
+
+    it('非凭据配置项与项目维度属性按原始大小写透传，不做小写归一化', () => {
+        expect(readInstrumentationChildEnv({
+            captureMessageContent: 'false',
+            legacyMetrics: 'true',
+            exportIntervalSeconds: '30',
+            AGENT_VERSION: 'v1.2.3',
+            AGENTARTS_AGENT_PROJECT_ID: 'project-1',
+            AGENTARTS_USER_ID: 'user-1',
+            AGENTARTS_CHANNEL_ID: 'web',
+            AGENTARTS_AGENTOPS_APM_TOKEN: 'tok',
+            UNRELATED: 'x',
+        })).toEqual({
+            agentarts_agentops_apm_token: 'tok',
+            captureMessageContent: 'false',
+            legacyMetrics: 'true',
+            exportIntervalSeconds: '30',
+            AGENT_VERSION: 'v1.2.3',
+            AGENTARTS_AGENT_PROJECT_ID: 'project-1',
+            AGENTARTS_USER_ID: 'user-1',
+            AGENTARTS_CHANNEL_ID: 'web',
+        })
+        expect(INSTRUMENTATION_PASSTHROUGH_ENV).toContain('captureMessageContent')
+        expect(INSTRUMENTATION_PASSTHROUGH_ENV).toContain('AGENT_VERSION')
+        expect(INSTRUMENTATION_PASSTHROUGH_ENV).not.toContain('capturemessagecontent')
     })
 })
