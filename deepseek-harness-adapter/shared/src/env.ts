@@ -76,6 +76,34 @@ export const INSTRUMENTATION_ENV = [
 ] as const;
 
 /**
+ * 探针的非凭据配置项与项目维度属性环境变量（保留原始大小写）。
+ *
+ * 探针经 `readEnvExact` 按大小写精确匹配读取这些同名环境变量（features / metrics 段是 camelCase，
+ * 项目维度属性是 UPPER_CASE），因此父进程注入子进程时必须原样透传，不能像 otel 段那样归一化为小写。
+ * 缺了这些键，子进程里的探针会按默认值采集（例如 captureMessageContent 默认 true），
+ * 与部署环境在父进程配置的关闭内容采集等设置不一致。
+ */
+export const INSTRUMENTATION_PASSTHROUGH_ENV = [
+  // features 段（同名环境变量直接覆盖，camelCase）
+  'debug',
+  'captureMessageContent',
+  'linkSubagentTrace',
+  'maxContentChars',
+  // metrics 段（同名环境变量直接覆盖，camelCase）
+  'exportIntervalSeconds',
+  'maxConversationCardinality',
+  'maxUserCardinality',
+  'maxSeriesPerWindow',
+  'legacyMetrics',
+  // 项目维度 span 属性（运行沙箱注入，UPPER_CASE）
+  'AGENT_VERSION',
+  'AGENTARTS_AGENT_PROJECT_ID',
+  'AGENTARTS_WORKSPACE_ID',
+  'AGENTARTS_USER_ID',
+  'AGENTARTS_CHANNEL_ID',
+] as const;
+
+/**
  * Read the child-facing instrumentation variables from a parent environment and normalize them
  * to the plugin's canonical lower-case key names. Both the adapter's UPPER_CASE names and the
  * plugin's lower-case names are accepted; on case-sensitive systems only the exact spelling is
@@ -86,6 +114,11 @@ export function readInstrumentationChildEnv(env: NodeJS.ProcessEnv): Record<stri
   for (const key of INSTRUMENTATION_ENV) {
     const value = env[key] ?? env[key.toLowerCase()];
     if (value !== undefined) result[key.toLowerCase()] = value;
+  }
+  // 非凭据配置项 / 项目维度属性：按原始大小写原样透传（探针经 readEnvExact 精确匹配读取）。
+  for (const key of INSTRUMENTATION_PASSTHROUGH_ENV) {
+    const value = env[key];
+    if (value !== undefined) result[key] = value;
   }
   return result;
 }
