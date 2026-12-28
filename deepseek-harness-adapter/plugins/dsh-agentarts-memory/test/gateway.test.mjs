@@ -43,6 +43,7 @@ async function startStub(options = {}) {
         url: request.url,
         authorization: request.headers.authorization,
         contentType: request.headers['content-type'],
+        dshSessionId: request.headers['x-agentarts-dsh-session-id'],
         body: raw === '' ? undefined : JSON.parse(raw),
       })
       const send = () => {
@@ -242,6 +243,7 @@ test('pushMessages creates the session then posts parts-shaped messages', async 
 
     assert.equal(stub.requests.length, 2)
     assert.equal(stub.requests[0].url, '/v1/core/spaces/space-1/sessions')
+    assert.equal(stub.requests[0].dshSessionId, 'session-1')
     // The cloud Session lives in this plugin's namespace, never under the bare
     // DSH session id the runtime session store owns.
     assert.deepEqual(stub.requests[0].body, {
@@ -253,6 +255,7 @@ test('pushMessages creates the session then posts parts-shaped messages', async 
 
     const push = stub.requests[1]
     assert.equal(push.url, '/v1/core/spaces/space-1/sessions/memory-session-1/messages')
+    assert.equal(push.dshSessionId, 'session-1')
     assert.equal(push.body.is_force_extract, true)
     assert.equal(push.body.idempotency_key, 'memory-session-1')
     assert.deepEqual(push.body.messages[0], {
