@@ -4,7 +4,7 @@ import { fixFrontmatter } from './frontmatter.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { playgroundObjectKey, playgroundObsDownloadUrl, PlaygroundSkillError } from './obs.js'
 import { pathToFileURL } from 'node:url'
-import { extractPluginZip, extractZip } from './zip.js'
+import { extractPluginEntries, extractSkillEntries, readPlaygroundEntries } from './archive.js'
 export { PlaygroundSkillError } from './obs.js'
 
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
@@ -113,7 +113,9 @@ export async function preparePlaygroundSkills(skills, mountDir, { fetchImpl = fe
     try {
       const archive = await archiveFor(skill.obs_url, { fetchImpl, signal, credentialFactory })
       failureCode = 'playground_skill_invalid_archive'
-      const extracted = extractZip(archive.bytes, skill, staging)
+      const entries = await readPlaygroundEntries(archive.bytes)
+      signal?.throwIfAborted()
+      const extracted = extractSkillEntries(entries, skill, staging)
       failureCode = 'playground_skill_invalid_manifest'
       const { error } = fixFrontmatter(join(extracted, 'SKILL.md'), skill.name)
       if (error) throw new PlaygroundSkillError(failureCode)
@@ -137,9 +139,11 @@ export async function preparePlaygroundPlugins(plugins, mountDir, options = {}) 
   mkdirSync(mountDir, { recursive: true })
   for (const plugin of plugins) {
     const archive = await archiveFor(plugin.obs_url, options)
+    const entries = await readPlaygroundEntries(archive.bytes)
+    options.signal?.throwIfAborted()
     const dir = mkdtempSync(join(mountDir, 'plugin-'))
     let entry
-    try { entry = extractPluginZip(archive.bytes, dir) } catch (error) {
+    try { entry = extractPluginEntries(entries, dir) } catch (error) {
       rmSync(dir, { recursive: true, force: true })
       throw error
     }
