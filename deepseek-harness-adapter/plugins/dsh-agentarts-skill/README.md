@@ -74,6 +74,8 @@
 
 下载使用 `esdk-obs-nodejs` 的 `ObsClient.getObject({Bucket, Key, SaveAsFile})`。对象 key 保持现有规则：`agentarts/skills/<url-encoded skill_id>/<url-encoded name>.zip`。`version` 参与缓存身份校验，但**当前不参与对象 key**；平台若调整版本寻址规则，需要同步修改 `obsObjectKey()`。新版无身份标记的旧缓存会在首次使用时重下一次。
 
+Playground 调试时，技能和插件使用请求中的 `obs_url`，支持 ZIP、TAR 和 gzip 压缩的 TAR（`.tgz` 或 `.tar.gz`）。常规部署的技能仍按上述固定对象 key 下载 ZIP。详细限制见 [Playground 调试](../../adapter/README.md#playground-调试)。
+
 ## zip 布局与校验
 
 - 顶层 `<技能名>/SKILL.md` → 解压到挂载根下的该技能目录；

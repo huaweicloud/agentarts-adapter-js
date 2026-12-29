@@ -161,7 +161,7 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     package: '@agentarts/dsh-agentarts-skill',
     vendor: 'vendor/dsh-agentarts-skill',
     source: '../../plugins/dsh-agentarts-skill/',
-    // esdk-obs-nodejs/fflate/yaml/agentarts-sdk are runtime dependencies of this bundle.
+    // OBS, archive readers, YAML and the SDK are runtime dependencies of this bundle.
     withDependencies: true,
   },
   {

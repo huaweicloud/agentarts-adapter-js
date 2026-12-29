@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
 import { CredentialProviderChain } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
 import { zipSync } from 'fflate'
+import { create } from 'tar'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
 import { DshRunner } from '../src/dsh.js'
@@ -266,6 +267,40 @@ it.each([true, false])('loads a gateway-approved skill (presigned=%s)', async pr
         }
     } finally {
         lookup.mockRestore()
+        vi.unstubAllGlobals()
+    }
+})
+
+it.each(['tgz', 'tar.gz', 'tar'])('loads a Playground plugin and skill from %s archives', async extension => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('HUAWEICLOUD_SDK_AK', 'fixture-ak')
+    vi.stubEnv('HUAWEICLOUD_SDK_SK', 'fixture-sk')
+    vi.stubEnv('HUAWEICLOUD_SDK_IDP_ID', undefined)
+    await writeFile(join(directory, 'package.json'), '{"main":"./entry.mjs"}')
+    await writeFile(join(directory, 'entry.mjs'), 'export function apply() {}')
+    await writeFile(join(directory, 'SKILL.md'), '---\nname: test-skill\ndescription: Example skill\n---\n')
+    const options = { cwd: directory, gzip: extension !== 'tar' }
+    const plugin = await create({ ...options, prefix: 'package' }, ['package.json', 'entry.mjs']).concat()
+    const skill = await create(options, ['./SKILL.md']).concat()
+    const bucket = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/'
+    const body = {
+        query: 'hello',
+        plugins: [{ name: 'test-plugin', obs_url: bucket + 'plugin.' + extension }],
+        skills: [{ obs: { name: 'test-skill', obs_url: bucket + 'skill.' + extension } }],
+    }
+    const originalFetch = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+        if (url.startsWith('http://127.0.0.1:')) return originalFetch(url, init)
+        const archive = new URL(url).pathname === '/plugin.' + extension ? plugin : skill
+        return new Response(Buffer.from(archive))
+    })
+    try {
+        const result = await frames(await request('playground', { body }))
+        expect(result.at(-1)?.event).toBe('chat.final')
+        const snapshot = JSON.parse(await readFile(join(directory, 'snapshot.json'), 'utf8'))
+        expect(snapshot.patch).toMatch(/\/plugins\/plugin-[^/]+\/entry.mjs/)
+        expect(snapshot.patch).toContain('skill-filesystem')
+    } finally {
         vi.unstubAllGlobals()
     }
 })

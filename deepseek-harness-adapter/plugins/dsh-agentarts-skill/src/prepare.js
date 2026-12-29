@@ -15,8 +15,8 @@ import { dirname, join } from 'node:path'
 import { parseSkillRefs } from './config.js'
 import { fixFrontmatter, validateFrontmatter } from './frontmatter.js'
 import { obsObjectKey, resolveObsCredentials, createObsClient, AK_ENV, SK_ENV } from './obs.js'
-import { extractZip } from './zip.js'
-export { extractZip } from './zip.js'
+import { extractZip } from './archive.js'
+export { extractZip } from './archive.js'
 
 /** Identity marker written beside SKILL.md. Keep the legacy filename to reuse existing caches. */
 export const SKILL_CACHE_FILE = '.dsh-skill-obs.json'
