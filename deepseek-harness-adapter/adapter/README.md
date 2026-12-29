@@ -155,7 +155,7 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 
 #### AG-UI 断连保活、运行中接入与显式中止
 
-默认行为不变：连接关闭会取消运行，活跃 run 返回 `409 RUN_ALREADY_ACTIVE`。设置 `AGENTARTS_AGUI_DETACH_ON_DISCONNECT=1` 后，连接关闭只结束当前 SSE 订阅，harness 继续执行并按真实终态落盘；执行槽位保持到 run 真正结束。设置 `AGENTARTS_AGUI_ATTACH_RUNNING=1` 后，同 `threadId`+同 `runId` 的请求可以接入正在执行的 run，从 `RUN_STARTED` 开始补发已保留事件并继续接收后续事件，不会再次调用 harness。完整 AG-UI 输入必须通过原指纹校验；同时开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 时允许仅凭 `threadId`+`runId` 接入并放宽指纹比较。事件窗口默认最多保留 8192 条、字节上限为 `maxOutputBytes` 与 512 KiB 的较大值；超出时接入流会收到 `RUN_ERROR`，错误码 `HISTORY_LOST`。`executionTimeoutMs` 仍是硬超时。活跃 run 状态只在进程内维护，多副本部署需要按平台会话粘性路由或共享活跃状态；进程崩溃留下的 `running` 记录不会自动恢复，需要宿主清理存储或使用新的 runId。
+默认行为不变：连接关闭会取消运行，活跃 run 返回 `409 RUN_ALREADY_ACTIVE`（响应包含该 run 的 `threadId` 和 `runId`）。设置 `AGENTARTS_AGUI_DETACH_ON_DISCONNECT=1` 后，连接关闭只结束当前 SSE 订阅，harness 继续执行并按真实终态落盘；执行槽位保持到 run 真正结束。设置 `AGENTARTS_AGUI_ATTACH_RUNNING=1` 后，同 `threadId`+同 `runId` 的请求可以接入正在执行的 run，从 `RUN_STARTED` 开始补发已保留事件并继续接收后续事件，不会再次调用 harness。完整 AG-UI 输入必须通过原指纹校验；同时开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 时允许仅凭 `threadId`+`runId` 接入并放宽指纹比较。事件窗口默认最多保留 8192 条、字节上限为 `maxOutputBytes` 与 512 KiB 的较大值；超出时接入流会收到 `RUN_ERROR`，错误码 `HISTORY_LOST`。`executionTimeoutMs` 仍是硬超时。活跃 run 状态只在进程内维护，多副本部署需要按平台会话粘性路由或共享活跃状态；进程崩溃留下的 `running` 记录不会自动恢复，需要宿主清理存储或使用新的 runId。
 
 显式中止入口为 `POST /ag-ui/stop`（Playground 为 `POST /ag-ui/playground/stop`），仅支持取消：
 
@@ -239,7 +239,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.20` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK `0.0.20` 与对应版本协议包（A2A `0.0.20`、AG-UI `0.0.21`），通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。

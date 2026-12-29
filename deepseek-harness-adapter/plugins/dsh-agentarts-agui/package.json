@@ -31,7 +31,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@huaweicloud/agentarts-protocol-agui": "0.0.20"
+    "@huaweicloud/agentarts-protocol-agui": "0.0.21"
   },
   "peerDependencies": {
     "@huaweicloud/agentarts-sdk": "0.0.20"

@@ -71,13 +71,15 @@ paths:
         '404':
           $ref: '#/components/responses/RuntimeError'
         '409':
-          description: 同一线程已有活动执行，或相同 runId 已被用于另一份输入。
+          description: 同一线程已有活动执行，或相同 runId 已被用于另一份输入。`RUN_ALREADY_ACTIVE` 响应同时携带活跃 run 的 `threadId` 和 `runId`，可传给 `stop` 接口取消。
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
               example:
                 error: RUN_ALREADY_ACTIVE
+                threadId: thread-001
+                runId: run-001
         '503':
           $ref: '#/components/responses/RuntimeError'
         default:

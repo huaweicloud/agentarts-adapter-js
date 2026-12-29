@@ -91,8 +91,8 @@ importers:
   plugins/dsh-agentarts-agui:
     dependencies:
       '@huaweicloud/agentarts-protocol-agui':
-        specifier: 0.0.20
-        version: 0.0.20(@huaweicloud/agentarts-sdk@0.0.20(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))
+        specifier: 0.0.21
+        version: 0.0.21(@huaweicloud/agentarts-sdk@0.0.20(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))
     devDependencies:
       '@agentarts/harness-dsh-shared':
         specifier: workspace:*
@@ -864,8 +864,8 @@ packages:
     peerDependencies:
       '@huaweicloud/agentarts-sdk': ^0.0.20
 
-  '@huaweicloud/agentarts-protocol-agui@0.0.20':
-    resolution: {integrity: sha512-ctWcxSUCts9xeNk/G86kMD88cfuSQCkQjCb6zKBSQF+Ren1tG+7M3vIT8qe0ASQ01pLmBq+KjDY9/wPXuvhahA==}
+  '@huaweicloud/agentarts-protocol-agui@0.0.21':
+    resolution: {integrity: sha512-TzBGtVCmNgpUkYn2UhIFlTYZy6OIcw8qHkhODnvRGNaWhqHhx8+cvZ9ojUm1LIvuxPise0uMx612IRLEsbeWQw==}
     engines: {node: '>=20'}
     peerDependencies:
       '@huaweicloud/agentarts-sdk': ^0.0.20
@@ -2538,7 +2538,7 @@ snapshots:
       - pg
       - supports-color
 
-  '@huaweicloud/agentarts-protocol-agui@0.0.20(@huaweicloud/agentarts-sdk@0.0.20(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))':
+  '@huaweicloud/agentarts-protocol-agui@0.0.21(@huaweicloud/agentarts-sdk@0.0.20(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))':
     dependencies:
       '@ag-ui/client': 1.0.5(zod@4.6.7)
       '@ag-ui/core': 1.0.5(zod@4.6.7)
