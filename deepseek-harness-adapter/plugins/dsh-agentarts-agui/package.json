@@ -34,11 +34,11 @@
     "@huaweicloud/agentarts-protocol-agui": "0.0.21"
   },
   "peerDependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.20"
+    "@huaweicloud/agentarts-sdk": "0.0.21"
   },
   "devDependencies": {
     "@agentarts/harness-dsh-shared": "workspace:*",
-    "@huaweicloud/agentarts-sdk": "0.0.20",
+    "@huaweicloud/agentarts-sdk": "0.0.21",
     "@types/node": "^24.0.0",
     "typescript": "^5.6.0"
   }
