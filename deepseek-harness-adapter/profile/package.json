@@ -16,7 +16,7 @@
     "@agentarts/dsh-agentarts-session-persistence-jsonl": "file:./vendor/dsh-agentarts-session-persistence-jsonl",
     "esdk-obs-nodejs": "^3.26.10",
     "fflate": "^0.8.2",
-    "tar": "8.0.2",
+    "tar": "8.2.2",
     "yaml": "^2.9.1",
     "@huaweicloud/agentarts-sdk": "0.0.21"
   },
