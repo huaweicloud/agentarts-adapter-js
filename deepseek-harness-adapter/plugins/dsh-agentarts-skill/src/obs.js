@@ -89,9 +89,10 @@ export function playgroundObjectKey(value) {
 }
 
 /** Leave supplied signatures intact and sign unsigned Huawei Cloud OBS object URLs for GET. */
-export async function playgroundObsDownloadUrl(value, { credentialFactory, signal } = {}) {
+export async function playgroundObsDownloadUrl(value, { credentialFactory, signal, deployment } = {}) {
   const url = new URL(value)
-  if ([...url.searchParams].some(([name, value]) => URL_SIGNATURE.test(name) && value !== '')) return value
+  const signed = [...url.searchParams].some(([name, value]) => URL_SIGNATURE.test(name) && value !== '')
+  if (signed && !deployment) return value
 
   const host = OBS_BUCKET_HOST.exec(url.hostname)
   if (!host || url.protocol !== 'https:' || url.port || url.username || url.password ||
@@ -99,6 +100,7 @@ export async function playgroundObsDownloadUrl(value, { credentialFactory, signa
     throw new PlaygroundSkillError('playground_skill_invalid_source')
   }
   const [, bucket, endpoint] = host
+  if (signed) return value
   const key = decodeURIComponent(url.pathname.slice(1))
   const query = Object.fromEntries([...url.searchParams].filter(([name]) => !SIGNING_PARAMETER.test(name)))
   signal?.throwIfAborted()

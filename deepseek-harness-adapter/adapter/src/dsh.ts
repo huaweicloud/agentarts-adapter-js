@@ -10,6 +10,7 @@ import { applyMonitoringContext, applyProjectKnowledgeBases, applyProjectMemory,
 import {
     SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider, type DeploymentCredentialSelection,
 } from './credential.js'
+import type { PluginMount } from './deployment-plugins.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { runPlaygroundTurn } from './playground.js'
 import { hasPlaygroundResourceOverrides } from './playground-resources.js'
@@ -84,6 +85,10 @@ export class DshRunner implements HarnessRunner {
     /** The deployment-scoped runtime. Project overlays never mutate this config. */
     readonly runtime: AcpRuntime
     private projectRuntime?: AcpRuntime
+    private readonly preparePlugins: HostedDshConfig['preparePlugins']
+    private readonly playgroundArgs: string[]
+    private pluginSetup?: Promise<void>
+    private plugins?: PluginMount
     private readonly prepareCredentials: HostedDshConfig['prepareCredentials']
     private readonly requiresCredentials: HostedDshConfig['requiresCredentials']
     private readonly prepareProject: HostedDshConfig['prepareProject']
@@ -98,10 +103,12 @@ export class DshRunner implements HarnessRunner {
     private readonly shutdown = new AbortController()
     private lastMonitoringLog?: string
 
-    constructor({ prepareCredentials, preparePlaygroundDefaults, prepareProject, requiresCredentials,
+    constructor({ preparePlugins, prepareCredentials, preparePlaygroundDefaults, prepareProject, requiresCredentials,
         memoryUserIsolationEnabled = false,
         memoryActorIdLocked = false, ...config }: HostedDshConfig,
         private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
+        this.preparePlugins = preparePlugins
+        this.playgroundArgs = config.acpArgs
         this.prepareCredentials = prepareCredentials
         this.requiresCredentials = requiresCredentials
         this.preparePlaygroundDefaults = preparePlaygroundDefaults
@@ -111,15 +118,32 @@ export class DshRunner implements HarnessRunner {
         this.runtime = new AcpRuntime(config, true)
     }
 
-    /** The first request owns resource selection and child startup, including inline-credential deployments. */
-    async start() {}
+    /** Fetch deployment assets at startup. The first request still starts the ACP child. */
+    async start() {
+        if (!this.preparePlugins) return
+        this.shutdown.signal.throwIfAborted()
+        this.pluginSetup ??= this.preparePlugins(this.shutdown.signal)
+            .then(mount => {
+                this.plugins = mount
+                this.runtime.config.acpArgs = [...this.playgroundArgs, '--patch', mount.patch]
+            })
+            .catch(error => {
+                this.pluginSetup = undefined
+                throw error
+            })
+        await this.pluginSetup
+    }
 
-    // Configuration is loaded. The ACP child may still be waiting for the first request.
-    get ready() { return !this.shutdown.signal.aborted }
+    get ready() { return !this.shutdown.signal.aborted && (!this.preparePlugins || !!this.plugins) }
 
     async dispose() {
         this.shutdown.abort(new RuntimeError('runtime is shutting down', { code: 'shutting_down', statusCode: 503 }))
-        await Promise.all([this.runtime.dispose(), this.projectRuntime?.dispose()])
+        await this.pluginSetup?.catch(() => {})
+        try {
+            await Promise.all([this.runtime.dispose(), this.projectRuntime?.dispose()])
+        } finally {
+            await this.plugins?.dispose()
+        }
     }
 
     async runTurn(request: HarnessRequest, signal?: AbortSignal) {
@@ -200,7 +224,7 @@ export class DshRunner implements HarnessRunner {
                     codeInterpreter: false,
                 }, execution)
                 // Playground always derives from the deployment runtime, never the project runtime.
-                return { ...this.runtime.config, ...inherited }
+                return { ...this.runtime.config, acpArgs: this.playgroundArgs, ...inherited }
             },
             provider: this.playgroundCredentials,
             committedTextOnly,
@@ -210,6 +234,11 @@ export class DshRunner implements HarnessRunner {
     }
 
     private async selectScope(projectId: string | null, signal?: AbortSignal): Promise<RequestScope> {
+        if (this.preparePlugins && !this.plugins) {
+            // Cancelling a turn must not cancel a shared deployment download.
+            signal?.throwIfAborted()
+            await waitForCredentialSetup(this.start(), signal ?? this.shutdown.signal)
+        }
         if (!projectId) {
             await this.ensureCredentials(this.runtime, deploymentCredentials, undefined, signal)
             return { runtime: this.runtime, memoryUserIsolationEnabled: this.memoryUserIsolationEnabled }

@@ -8,11 +8,13 @@ import {
 import { ADAPTER_ENV } from './adapter-env.js'
 import { ProjectClient, resolveProjectScoping, type ProjectScoping } from './project-client.js'
 import type { AdapterConfig } from './types.js'
+import { deploymentPluginSetup } from './deployment-plugins.js'
 import { clearToolEnvironment } from './tool-env.js'
 
 type DeploymentCredentials = Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>
 
 export interface HostedDshConfig extends RuntimeConfig {
+    preparePlugins?: ReturnType<typeof deploymentPluginSetup>
     prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal,
         selection?: DeploymentCredentialSelection) => Promise<DeploymentCredentials>
     preparePlaygroundDefaults?: (selection: DeploymentCredentialSelection, signal: AbortSignal) =>
@@ -73,7 +75,10 @@ export async function loadHostedDshConfig(
 
     const config = loadAdapterConfig({ env })
 
-    const runtimeConfig = { ...buildRuntimeConfig(config, env, childEnvOverrides), prepareProject }
+    const runtimeConfig = {
+        ...buildRuntimeConfig(config, env, childEnvOverrides), prepareProject,
+        preparePlugins: deploymentPluginSetup(config.metadata.plugin_config),
+    }
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
 

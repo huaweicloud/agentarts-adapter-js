@@ -89,6 +89,12 @@ node scripts/smoke-acp.mjs /absolute/path/to/dsh/lib/bin.js
 - agentarts-instrumentation-dsh 的可观测配置（APM/AOM）优先走环境变量：适配层侧用大写命名（`INSTRUMENTATION_ENV`，也接受插件的小写同名写法），注入 DSH 子进程时归一化为插件要求的小写键名；离线场景可用插件自带 configure 脚本写 `config.json`。
 - MCP 只支持 `streamable-http`，拒绝 SSE 和 stdio。
 
+## 托管部署插件
+
+托管实例启动时读取平台下发的 `agent_metadata.plugin_config` 数组。每项的 `obs_url` 指向可信的华为云 OBS 插件包（ZIP、TGZ、TAR.GZ 或 TAR）。已签名的 URL 保留查询串，未签名的 URL 使用部署环境凭据签名。不要将用户请求中的插件地址写入部署配置。
+
+适配器将插件挂载到部署的 ACP 子进程。Playground 仍使用自己的插件列表。任一插件准备失败时实例不就绪，修正对象或权限后可重试。常见错误包括 `deployment_plugin_not_found`、`deployment_plugin_fetch_denied` 和 `deployment_plugin_invalid_archive`。
+
 ## DSH 性能 bundle
 
 `DSH_CLOUD_PERF` 接受逗号分隔的 `stream,tools,checkpoint,persistence`。例如在执行 `agentarts-adapter prepare-profile` 和 `agentarts-adapter start` 时都设为 `stream,tools,checkpoint`。未设置时使用现有 profile 组合。更改选择后重新准备 profile 再启动。

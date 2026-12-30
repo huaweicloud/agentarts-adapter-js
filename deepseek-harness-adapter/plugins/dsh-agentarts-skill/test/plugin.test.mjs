@@ -258,6 +258,17 @@ test('Playground refreshes unversioned plugin archives and isolates each extract
   assert.equal(fetchImpl.mock.callCount(), 2)
 })
 
+test('deployment plugins neither read nor populate the Playground archive cache', async t => {
+  const root = tempDir(t)
+  const plugin = { obs_url: 'https://demo.obs.cn-north-4.myhuaweicloud.com/tool.zip?Signature=test' }
+  const fetchImpl = t.mock.fn(async () => new Response(zipSync({ 'index.js': Buffer.from('module.exports = {}') })))
+  const load = deployment => preparePlaygroundPlugins([plugin], root, { fetchImpl, deployment })
+  await load(true)
+  await load(false)
+  await load(true)
+  assert.equal(fetchImpl.mock.callCount(), 3)
+})
+
 test('Playground rejects plugin traversal, missing entries and external main paths', async t => {
   const root = tempDir(t)
   const plugin = { name: 'review', id: '123', obs_url: 'https://example.obs.cn-north-4.myhuaweicloud.com/broken.zip?Signature=test' }
