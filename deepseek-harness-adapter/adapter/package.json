@@ -19,7 +19,7 @@
         "@huaweicloud/agentarts-sdk": "0.0.21",
         "esdk-obs-nodejs": "^3.26.10",
         "fflate": "^0.8.2",
-        "tar": "7.5.22",
+        "tar": "8.2.2",
         "yaml": "^2.9.1"
     },
     "devDependencies": {
