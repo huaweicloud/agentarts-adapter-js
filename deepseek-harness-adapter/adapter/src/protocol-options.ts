@@ -10,6 +10,7 @@ const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 const AGUI_REPLAY_BY_RUN_ID = 'AGENTARTS_AGUI_REPLAY_BY_RUN_ID'
 const AGUI_DETACH_ON_DISCONNECT = 'AGENTARTS_AGUI_DETACH_ON_DISCONNECT'
 const AGUI_ATTACH_RUNNING = 'AGENTARTS_AGUI_ATTACH_RUNNING'
+const AGUI_EXECUTION_TIMEOUT_MS = 'AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS'
 export type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
 
 function readAguiBoolean(env: NodeJS.ProcessEnv, key: string): boolean {
@@ -32,6 +33,15 @@ export function readAguiDetachOnDisconnect(env: NodeJS.ProcessEnv): boolean {
 /** Allow a same thread/run request to attach to an active AG-UI run. */
 export function readAguiAttachRunning(env: NodeJS.ProcessEnv): boolean {
     return readAguiBoolean(env, AGUI_ATTACH_RUNNING)
+}
+
+function readAguiExecutionTimeoutMs(env: NodeJS.ProcessEnv): number | undefined {
+    const value = env[AGUI_EXECUTION_TIMEOUT_MS]?.trim()
+    if (!value) return undefined
+    const ms = Number(value)
+    if (!/^\d+$/.test(value) || ms < 1 || ms > 2_147_483_647)
+        throw new Error(`${AGUI_EXECUTION_TIMEOUT_MS} must be an integer between 1 and 2147483647`)
+    return ms
 }
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
@@ -71,6 +81,8 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
     const replayByRunId = readAguiReplayByRunId(env)
     const detachOnDisconnect = readAguiDetachOnDisconnect(env)
     const attachRunning = readAguiAttachRunning(env)
+    // Both SDK protocols accept executionTimeoutMs. Only the AG-UI plugin maps this override.
+    const aguiExecutionTimeoutMs = readAguiExecutionTimeoutMs(env)
     if (replayByRunId) console.warn('[agentarts] AGENTARTS_AGUI_REPLAY_BY_RUN_ID is enabled: AG-UI runId replay bypasses input fingerprint checks and is intended for debugging only')
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
@@ -109,7 +121,10 @@ export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.Process
     })
     const start = runner.runPlayground?.bind(runner)
     const executePlayground = start && createPlaygroundExecutor(start, authMode, env)
-    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground, executeAgui, replayByRunId, detachOnDisconnect, attachRunning }
+    return {
+        ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute, executePlayground, executeAgui,
+        replayByRunId, detachOnDisconnect, attachRunning, aguiExecutionTimeoutMs,
+    }
 }
 
 export type ProtocolOptions = ReturnType<typeof createProtocolOptions>

@@ -95,6 +95,20 @@ it('forwards the AG-UI lifecycle switches', () => {
     expect(defaults.attachRunning).toBe(false)
 })
 
+it('validates the AG-UI execution timeout without setting the shared SDK timeout', () => {
+    const runner = fakeRunner().runner
+    const key = 'AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS'
+    const options = (value: string) => createProtocolOptions(runner, { [key]: value })
+    expect(options('  ').aguiExecutionTimeoutMs).toBeUndefined()
+    expect(options(' 600000 ').aguiExecutionTimeoutMs).toBe(600_000)
+    expect(options('1').aguiExecutionTimeoutMs).toBe(1)
+    expect(options('2147483647').aguiExecutionTimeoutMs).toBe(2_147_483_647)
+    expect(options('600000')).not.toHaveProperty('executionTimeoutMs')
+    for (const value of ['0', '-1', '1.5', '1e3', '0x10', '120s', 'NaN', '2147483648']) {
+        expect(() => options(value)).toThrow(key)
+    }
+})
+
 it('reads the AG-UI replay environment switch', () => {
     expect(readAguiReplayByRunId({})).toBe(false)
     expect(readAguiReplayByRunId({ AGENTARTS_AGUI_REPLAY_BY_RUN_ID: '' })).toBe(false)

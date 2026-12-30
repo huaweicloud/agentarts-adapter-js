@@ -3,9 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
+import { mountHostedA2a } from '@agentarts/dsh-agentarts-a2a'
+import { createAguiPlaygroundProtocol, createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
 import { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createProtocolOptions } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
@@ -62,14 +63,24 @@ function slowRunner() {
     }
 }
 
-async function aguiServer(env: Record<string, string>, runner: HarnessRunner) {
+async function protocolServer(env: Record<string, string>, runner: HarnessRunner, route: '/ag-ui' | '/ag-ui/playground' | '/a2a' = '/ag-ui') {
     const directory = await mkdtemp(join(tmpdir(), 'adapter-agui-lifecycle-'))
     const options = createProtocolOptions(runner, { ...env, AGENTARTS_PROTOCOL_STORAGE_DIR: directory })
     const app = new AgentArtsRuntimeApp()
-    app.use(createAguiProtocol(options))
+    if (route === '/a2a') {
+        mountHostedA2a(app, options, 'http://127.0.0.1')
+    } else if (route === '/ag-ui/playground') {
+        app.use(createAguiPlaygroundProtocol({
+            ...options,
+            executePlayground: (prompt, _, signal, publish) =>
+                options.executeTurn('agui', { tenantId: 'test', subject: 'user' }, body.threadId, prompt, signal, publish),
+        }))
+    } else {
+        app.use(createAguiProtocol(options))
+    }
     const server = app.run('127.0.0.1', 0)
     await once(server, 'listening')
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}${route}`
     const close = async () => {
         await app.shutdown()
         server.closeAllConnections()
@@ -80,7 +91,7 @@ async function aguiServer(env: Record<string, string>, runner: HarnessRunner) {
 }
 
 function post(base: string, request: unknown, signal = AbortSignal.timeout(5000)) {
-    return fetch(base + '/ag-ui', {
+    return fetch(base, {
         method: 'POST',
         headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
         body: JSON.stringify(request),
@@ -96,9 +107,103 @@ async function frames(response: Response) {
         .map(frame => JSON.parse(frame.slice(5).trim()))
 }
 
+it.each([
+    ['/ag-ui', undefined, 300_000],
+    ['/ag-ui/playground', undefined, 300_000],
+    ['/ag-ui', '600000', 600_000],
+    ['/ag-ui', '15000', 15_000],
+    ['/ag-ui/playground', '600000', 600_000],
+] as const)('enforces the run deadline on %s with timeout override %s', async (route, override, deadline) => {
+    const fake = slowRunner()
+    const { base, close } = await protocolServer({
+        AGENTARTS_PROTOCOL_TOKEN: TOKEN,
+        ...(override && { AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS: override }),
+        AGENTARTS_AGUI_DETACH_ON_DISCONNECT: '1',
+    }, fake.runner, route)
+    try {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const response = await post(base, body)
+        await fake.begun
+        vi.advanceTimersByTime(deadline - 1)
+        expect(fake.seenAbort).toBe(false)
+        vi.advanceTimersByTime(1)
+        expect(fake.seenAbort).toBe(true)
+        expect((await frames(response)).at(-1)).toMatchObject({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } })
+    } finally {
+        vi.useRealTimers()
+        fake.release()
+        await close()
+    }
+})
+
+it('allows a run to complete past the former two-minute deadline', async () => {
+    const fake = slowRunner()
+    const { base, close } = await protocolServer({ AGENTARTS_PROTOCOL_TOKEN: TOKEN }, fake.runner)
+    try {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const response = await post(base, body)
+        await fake.begun
+        vi.advanceTimersByTime(121_000)
+        fake.release()
+        expect((await frames(response)).at(-1)).toMatchObject({ type: 'RUN_FINISHED', outcome: { type: 'success' } })
+    } finally {
+        vi.useRealTimers()
+        fake.release()
+        await close()
+    }
+})
+
+it('keeps the A2A execution deadline independent of the AG-UI override', async () => {
+    const fake = slowRunner()
+    const { base, close } = await protocolServer({
+        AGENTARTS_PROTOCOL_TOKEN: TOKEN, AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS: '600000',
+    }, fake.runner, '/a2a')
+    try {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const response = fetch(base, {
+            method: 'POST', signal: AbortSignal.timeout(5000),
+            headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json', 'a2a-version': '1.0' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {
+                message: { contextId: 'context', messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
+                configuration: { returnImmediately: false },
+            } }),
+        })
+        await fake.begun
+        vi.advanceTimersByTime(119_999)
+        expect(fake.seenAbort).toBe(false)
+        vi.advanceTimersByTime(1)
+        expect(fake.seenAbort).toBe(true)
+        const result = await response
+        expect(result.status).toBe(200)
+        expect(await result.text()).toContain('TASK_STATE_CANCELED')
+    } finally {
+        vi.useRealTimers()
+        fake.release()
+        await close()
+    }
+})
+
+it('still cancels a disconnected run by default with an extended deadline', async () => {
+    const fake = slowRunner()
+    const { base, close } = await protocolServer({
+        AGENTARTS_PROTOCOL_TOKEN: TOKEN, AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS: '600000',
+    }, fake.runner)
+    try {
+        const abort = new AbortController()
+        await post(base, body, abort.signal)
+        await fake.begun
+        abort.abort()
+        await fake.abortedSignal
+        expect(fake.seenAbort).toBe(true)
+    } finally {
+        fake.release()
+        await close()
+    }
+})
+
 it('detaches and reattaches an active run through the adapter environment switches', async () => {
     const fake = slowRunner()
-    const { base, close } = await aguiServer({
+    const { base, close } = await protocolServer({
         AGENTARTS_PROTOCOL_TOKEN: TOKEN,
         AGENTARTS_AGUI_DETACH_ON_DISCONNECT: '1',
         AGENTARTS_AGUI_ATTACH_RUNNING: '1',
@@ -127,11 +232,11 @@ it('detaches and reattaches an active run through the adapter environment switch
 
 it('cancels an active run through the adapter stop route', async () => {
     const fake = slowRunner()
-    const { base, close } = await aguiServer({ AGENTARTS_PROTOCOL_TOKEN: TOKEN }, fake.runner)
+    const { base, close } = await protocolServer({ AGENTARTS_PROTOCOL_TOKEN: TOKEN }, fake.runner)
     try {
         const response = await post(base, body)
         await fake.begun
-        const stopped = await fetch(base + '/ag-ui/stop', {
+        const stopped = await fetch(base + '/stop', {
             method: 'POST',
             headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' },
             body: JSON.stringify({ threadId: 'thread', runId: 'run-1' }),
