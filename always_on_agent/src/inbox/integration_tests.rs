@@ -1,6 +1,6 @@
 //! Inbox × LakeBase 契约集成测试（内存 FakeDb；验证语义而非 SQL 文本）。覆盖：
-//! 五元组去重与语义冲突、审批决策读回判重/判冲突、Agent 级单活与令牌围栏、
-//! complete/fail/renew（B9 无过期/续租/回收）、claim_one 单条领取、settlement 归属核对、
+//! 五元组去重与语义冲突、审批事件互不去重、Agent 级单活与令牌围栏、
+//! complete/fail/renew（租约过期围栏与领取前回收）、claim_one 单条领取、settlement 归属核对、
 //! 运维重放（含次数耗尽拒绝）与列表、租户隔离。
 use super::store::ScopedInboxWriter;
 use super::{
@@ -139,47 +139,46 @@ async_test!(approval_decision_stored_with_event, {
     );
     let snapshot = db.snapshot();
     assert_eq!(snapshot.inbox.len(), 1);
-    // 决策、操作者与来源 event_id 与事件本体一同存储（决策在 payload，来源 ID 在 extra_metadata）。
+    // 决策与操作者在 payload；平台事件 ID 是一等列。
     let row = &snapshot.inbox[0];
     assert_eq!(row.event_type, "approval_reply");
+    assert_eq!(row.event_id, "cb-1");
     let payload = crate::inbox::json::Json::parse(&row.payload).unwrap();
     assert_eq!(payload.str_field("decision"), Some("allow"));
     assert_eq!(payload.str_field("operator_id"), Some("alice"));
     assert_eq!(payload.str_field("call_id"), Some("call-1"));
-    let extra = crate::inbox::json::Json::parse(&row.extra_metadata).unwrap();
-    assert_eq!(extra.str_field("source_event_id"), Some("cb-1"));
 });
 
-async_test!(
-    approval_replay_same_decision_duplicate_conflicting_decision_rejected,
-    {
-        let db = FakeDb::new();
-        let writer = inbox(&db, "w-1");
-        writer
-            .enqueue(approval_event("cb-1", "call-1", "allow"))
-            .await
-            .unwrap();
-        // 同决策重放（不同 event_id）-> Duplicate；不新增事件行。
+async_test!(approval_decisions_are_not_deduplicated_per_call, {
+    // 存储层不再按 call_id 唯一化审批决策：每次回调都是独立事件，
+    // 「至多一个有效决策」由消费方处理（同一 call 的后续决策必须显式拒绝）。
+    let db = FakeDb::new();
+    let writer = inbox(&db, "w-1");
+    for event in [
+        approval_event("cb-1", "call-1", "allow"),
+        approval_event("cb-2", "call-1", "allow"),
+        approval_event("cb-3", "call-1", "deny"),
+    ] {
         assert_eq!(
-            writer
-                .enqueue(approval_event("cb-2", "call-1", "allow"))
-                .await
-                .unwrap(),
-            EnqueueResult::Duplicate
+            writer.enqueue(event).await.unwrap(),
+            EnqueueResult::Accepted
         );
-        // 冲突决策 -> DecisionConflict；不新增事件行。
-        let err = writer
-            .enqueue(approval_event("cb-3", "call-1", "deny"))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, InboxError::DecisionConflict));
-        let snapshot = db.snapshot();
-        assert_eq!(snapshot.inbox.len(), 1);
-        // 唯一的 approval_reply 事件仍承载 allow（冲突决策被拒，无新增行）。
-        let payload = crate::inbox::json::Json::parse(&snapshot.inbox[0].payload).unwrap();
-        assert_eq!(payload.str_field("decision"), Some("allow"));
     }
-);
+    let snapshot = db.snapshot();
+    assert_eq!(snapshot.inbox.len(), 3);
+    let decisions: Vec<_> = snapshot
+        .inbox
+        .iter()
+        .map(|row| {
+            crate::inbox::json::Json::parse(&row.payload)
+                .unwrap()
+                .str_field("decision")
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(decisions, ["allow", "allow", "deny"]);
+});
 
 async_test!(invalid_events_rejected_before_storage, {
     let db = FakeDb::new();
@@ -254,13 +253,13 @@ async_test!(claim_is_single_active_per_agent, {
     worker_a.enqueue(user_event("im-1", "hello")).await.unwrap();
     let claim = worker_a.claim("agent-1").await.unwrap().expect("claim");
     assert_eq!(claim.events.len(), 1);
-    // 存在 processing 行期间，其他 worker 不得领取（无过期条件，B9）。
+    // 租约未过期期间，其他 worker 不得领取。
     assert!(worker_b.claim("agent-1").await.unwrap().is_none());
     // 即便同一 worker 也不能重复领取（事件已 processing）。
     assert!(worker_a.claim("agent-1").await.unwrap().is_none());
 });
 
-async_test!(claims_have_no_ttl_eviction, {
+async_test!(claims_are_reclaimed_after_ttl, {
     let db = FakeDb::new();
     let clock = Arc::new(FakeClock::new(T0 + Duration::from_secs(1_000)));
     let writer = inbox_at(&db, "w-1", clock.clone());
@@ -268,40 +267,30 @@ async_test!(claims_have_no_ttl_eviction, {
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
     assert_eq!(writer.tracked_leases(), 1);
 
-    // B9：无租约过期/回收。时钟大幅前进后事件仍 processing，不可重新领取，
-    // 进程内租约条目不被淘汰（无 TTL）。
+    // 超过租约 TTL 后，过期的 processing 行回到 pending，可被重新领取。
     clock.advance(Duration::from_secs(100_000));
-    assert!(writer.claim("agent-1").await.unwrap().is_none());
-    assert_eq!(writer.tracked_leases(), 1);
+    let reclaimed = writer.claim("agent-1").await.unwrap().expect("reclaim");
+    assert_eq!(reclaimed.events[0].id, claim.events[0].id);
     assert_eq!(db.snapshot().inbox[0].status, "processing");
-
-    // complete 不删除进程内条目（提交结果未知时仍可重试）；fail 才删除。
-    let mut tx = db.begin().await.unwrap();
-    writer.complete(&mut tx, &claim).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(writer.tracked_leases(), 1);
-    assert_eq!(db.snapshot().inbox[0].status, "done");
+    assert_eq!(db.snapshot().inbox[0].attempts, 2);
 });
 
-async_test!(complete_fenced_by_token_not_expiry, {
+async_test!(complete_fenced_after_lease_expiry, {
     let db = FakeDb::new();
     let clock = Arc::new(FakeClock::new(T0 + Duration::from_secs(1_000)));
     let writer = inbox_at(&db, "w-1", clock.clone());
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
 
-    // B9：时钟前进不围栏（无 lease_expires_at 条件）；complete 仍成功。
+    // 租约过期后 complete 被围栏，事件保持 processing 等待回收。
     clock.advance(Duration::from_secs(100_000));
     let mut tx = db.begin().await.unwrap();
-    writer.complete(&mut tx, &claim).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(db.snapshot().inbox[0].status, "done");
-
-    // 已 done 的事件重复 complete -> 影响行数 0 -> LeaseFenced（令牌/状态围栏）。
-    let mut tx = db.begin().await.unwrap();
-    let err = writer.complete(&mut tx, &claim).await.unwrap_err();
-    assert!(matches!(err, InboxError::LeaseFenced));
+    assert!(matches!(
+        writer.complete(&mut tx, &claim).await.unwrap_err(),
+        InboxError::LeaseFenced
+    ));
     tx.rollback().await.unwrap();
+    assert_eq!(db.snapshot().inbox[0].status, "processing");
 });
 
 async_test!(complete_in_caller_transaction_and_commit_unknown, {
@@ -332,14 +321,14 @@ async_test!(complete_in_caller_transaction_and_commit_unknown, {
     assert_eq!(db.snapshot().inbox[0].status, "done");
 });
 
-async_test!(renew_is_noop_and_fail_marks_failed, {
+async_test!(renew_extends_lease_and_fail_marks_failed, {
     let db = FakeDb::new();
     let clock = Arc::new(FakeClock::new(T0 + Duration::from_secs(1_000)));
     let writer = inbox_at(&db, "w-1", clock.clone());
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
 
-    // B9/C1：renew 仅校验归属、不写库（无续租）。时钟前进后仍可完成。
+    // renew 在租约到期前延长租约，随后仍可完成。
     clock.advance(Duration::from_secs(70));
     writer.renew(&claim).await.unwrap();
     let mut tx = db.begin().await.unwrap();
@@ -392,24 +381,23 @@ async_test!(fail_then_replay_preserves_attempts, {
     });
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
 
-    // B9：无过期回收。领取时 attempts+1，fail 后为 1。
+    // 领取时 attempts+1，fail 后为 1。
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
     writer.fail(&claim, "handler_error").await.unwrap();
     let snapshot = db.snapshot();
     assert_eq!(snapshot.inbox[0].status, "failed");
     assert_eq!(snapshot.inbox[0].attempts, 1);
-    // 单活以 status='processing' 判定（SELECT_ACTIVE_LEASE）；failed 行不阻塞后续领取，
-    // 故无需清除 lease_token（B9 保留归属围栏令牌）。
+    // 单活以未过期的 processing 行判定；failed 行不阻塞后续领取。
 
     // 运维重放：failed -> pending，按 identity event_id 定位，保留 attempts 计数。
-    let event_id = snapshot.inbox[0].event_id;
-    writer.replay("agent-1", event_id).await.unwrap();
+    let row_id = snapshot.inbox[0].id;
+    writer.replay("agent-1", row_id).await.unwrap();
     let row = &db.snapshot().inbox[0];
     assert_eq!(row.status, "pending");
     assert_eq!(row.attempts, 1);
     // 重放非 failed 行 -> NotFound。
     assert!(matches!(
-        writer.replay("agent-1", event_id).await.unwrap_err(),
+        writer.replay("agent-1", row_id).await.unwrap_err(),
         InboxError::NotFound
     ));
     // 重放后可重新领取。
@@ -432,8 +420,9 @@ async_test!(list_events_filters_by_status_and_session, {
         .await
         .unwrap();
     assert_eq!(filtered.len(), 1);
-    // source_event_id 为来源侧 ID；event_id 为平台 identity 主键（i64）。
-    assert_eq!(filtered[0].source_event_id, "im-2");
+    // event_id 为来源侧平台事件 ID；id 为 Inbox identity 主键。
+    assert_eq!(filtered[0].event_id, "im-2");
+    assert!(filtered[0].id > 0);
 });
 
 async_test!(tenant_isolation_between_databases, {
@@ -522,7 +511,7 @@ async_test!(claim_one_never_merges, {
     assert_eq!(second.events.len(), 1);
     assert_eq!(second.events[0].event.event_id, "im-2");
     // 平台事件实例 ID 随领取暴露。
-    assert!(second.events[0].event_id > first.events[0].event_id);
+    assert!(second.events[0].id > first.events[0].id);
     // 第二条仍在 processing：单活检查下不再领取。
     assert!(writer.claim_one("agent-1").await.unwrap().is_none());
 });
@@ -656,11 +645,11 @@ async_test!(replay_rejects_exhausted_budget, {
     writer.enqueue(user_event("im-1", "hello")).await.unwrap();
     let claim = writer.claim("agent-1").await.unwrap().unwrap();
     writer.fail(&claim, "handler_error").await.unwrap();
-    let event_id = db.snapshot().inbox[0].event_id;
+    let row_id = db.snapshot().inbox[0].id;
 
     // 恰好达到上限：重放被拒绝，事件保持 failed，不会回到永远无法领取的 pending。
     assert!(matches!(
-        writer.replay("agent-1", event_id).await.unwrap_err(),
+        writer.replay("agent-1", row_id).await.unwrap_err(),
         InboxError::BudgetExhausted
     ));
     let row = &db.snapshot().inbox[0];
@@ -670,10 +659,50 @@ async_test!(replay_rejects_exhausted_budget, {
 
     // 不存在的事件仍为 NotFound。
     assert!(matches!(
-        writer
-            .replay("agent-1", event_id + 1_000)
-            .await
-            .unwrap_err(),
+        writer.replay("agent-1", row_id + 1_000).await.unwrap_err(),
         InboxError::NotFound
     ));
+});
+
+// #3：available_at 用服务端时钟；调用方未来自带 created_at 不致事件永久 pending。
+async_test!(future_created_at_is_claimable_via_server_clock, {
+    let db = FakeDb::new();
+    let clock = Arc::new(FakeClock::new(T0 + Duration::from_secs(1_000)));
+    let writer = inbox_at(&db, "w-1", clock.clone());
+    let mut event = user_event("future-1", "hello");
+    event.created_at = T0 + Duration::from_secs(10_000_000);
+    assert_eq!(
+        writer.enqueue(event).await.unwrap(),
+        EnqueueResult::Accepted
+    );
+    let row = &db.snapshot().inbox[0];
+    // available_at = 服务端时钟（微秒），created_at 保留来源时间戳。
+    assert_eq!(row.available_at, 1_000_000_000);
+    assert_eq!(row.created_at, 10_000_000_000_000);
+    let claim = writer.claim("agent-1").await.unwrap().expect("claimable");
+    assert_eq!(claim.events[0].event.event_id, "future-1");
+});
+
+// #4：授权有效期已过的 approval_reply 拒绝入队；未过期则正常入队。
+async_test!(expired_approval_rejected_at_enqueue, {
+    let db = FakeDb::new();
+    let clock = Arc::new(FakeClock::new(T0 + Duration::from_secs(1_000)));
+    let writer = inbox_at(&db, "w-1", clock.clone());
+    let mut expired = approval_event("appr-1", "call-1", "allow");
+    expired.payload =
+        br#"{"call_id":"call-1","decision":"allow","operator_id":"alice","expires_at":"1970-01-01T00:01:40Z"}"#
+            .to_vec();
+    assert!(matches!(
+        writer.enqueue(expired).await.unwrap_err(),
+        InboxError::InvalidEvent("approval expired")
+    ));
+    assert_eq!(db.snapshot().inbox.len(), 0);
+    let mut valid = approval_event("appr-2", "call-2", "allow");
+    valid.payload =
+        br#"{"call_id":"call-2","decision":"allow","operator_id":"alice","expires_at":"1970-01-01T01:00:00Z"}"#
+            .to_vec();
+    assert_eq!(
+        writer.enqueue(valid).await.unwrap(),
+        EnqueueResult::Accepted
+    );
 });
