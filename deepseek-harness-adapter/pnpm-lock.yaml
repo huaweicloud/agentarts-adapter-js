@@ -871,7 +871,7 @@ packages:
       '@huaweicloud/agentarts-sdk': ^0.0.20
 
   '@huaweicloud/agentarts-protocol-agui@0.0.21':
-    resolution: {integrity: sha512-TzBGtVCmNgpUkYn2UhIFlTYZy6OIcw8qHkhODnvRGNaWhqHhx8+cvZ9ojUm1LIvuxPise0uMx612IRLEsbeWQw==}
+    resolution: {integrity: sha512-OL5D2SKy53mh2t8EvfgJz89qVd3lQaXEWVG+lUn97a4xHfMX+NR5pswdao/tGJz8K++5T/YZAEvMX5EwWgbNgg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@huaweicloud/agentarts-sdk': ^0.0.20
