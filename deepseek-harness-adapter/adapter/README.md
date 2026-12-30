@@ -155,6 +155,14 @@ firstDeltaMs 从 Adapter 开始消费该轮事件计至首个增量，未收到�
 每次有效模型调用发送 `CUSTOM` 事件 `chat.usage_metadata`。终态 `RUN_FINISHED` 或 `RUN_ERROR` 的可选 `usage` 数组按调用顺序提供 inputTokens、outputTokens 和 totalTokens，输入含缓存读写。上下文窗口占用不计入消耗。恢复只计新增调用，重放只返回原终态统计，不再发逐次统计，调用方应按线程和 runId 去重。
 收到 `CUSTOM` 事件 `chat.event_dropped` 表示单个运行时事件超过缓冲区。错误码包括 PROMPT_TIMEOUT、PERMISSION_DENIED、INVALID_INPUT、SESSION_CONFLICT、AGENT_UNAVAILABLE、EXECUTION_FAILED。未知异常仅返回固定公开提示。
 
+#### AG-UI 执行超时
+
+`POST /ag-ui` 和 `POST /ag-ui/playground` 的单次 run 默认最多执行 **5 分钟**。例如，在启动 Adapter 前设置 `AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS=600000` 可将期限改为 10 分钟。此配置只影响 AG-UI，A2A 仍使用 SDK 默认的 120 秒。
+
+从 `RUN_STARTED` 附近开始计时，排队、资源准备和模型执行都占用这段时间。持续输出 SSE 事件、断连后继续运行或重新接入均不会重置计时器。到期后 SDK 发起取消，执行器完成清理后通常返回 `RUN_FINISHED`，其中 `outcome.type` 为 `cancelled`。断连取消和显式停止也可能产生相同终态。
+
+ACP 的 `DSH_ACP_PROMPT_TIMEOUT_MS` 独立控制 prompt 执行时间，默认 10 分钟。要让 ACP 先报告 `PROMPT_TIMEOUT`，可将 AG-UI 期限设得更长，为排队、初始化和清理留出时间。
+
 #### AG-UI 断连保活、运行中接入与显式中止
 
 默认行为不变：连接关闭会取消运行，活跃 run 返回 `409 RUN_ALREADY_ACTIVE`（响应包含该 run 的 `threadId` 和 `runId`）。设置 `AGENTARTS_AGUI_DETACH_ON_DISCONNECT=1` 后，连接关闭只结束当前 SSE 订阅，harness 继续执行并按真实终态落盘；执行槽位保持到 run 真正结束。设置 `AGENTARTS_AGUI_ATTACH_RUNNING=1` 后，同 `threadId`+同 `runId` 的请求可以接入正在执行的 run，从 `RUN_STARTED` 开始补发已保留事件并继续接收后续事件，不会再次调用 harness。完整 AG-UI 输入必须通过原指纹校验；同时开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 时允许仅凭 `threadId`+`runId` 接入并放宽指纹比较。事件窗口默认最多保留 8192 条、字节上限为 `maxOutputBytes` 与 512 KiB 的较大值；超出时接入流会收到 `RUN_ERROR`，错误码 `HISTORY_LOST`。`executionTimeoutMs` 仍是硬超时。活跃 run 状态只在进程内维护，多副本部署需要按平台会话粘性路由或共享活跃状态；进程崩溃留下的 `running` 记录不会自动恢复，需要宿主清理存储或使用新的 runId。
@@ -214,6 +222,7 @@ Content-Type: application/json
 | `AGENTARTS_PROTOCOL_STORAGE_DIR` | SDK 任务和线程存储目录，默认 .agentarts-protocol，每个目录由单一服务进程使用 |
 | `AGENTARTS_PROTOCOL_STORAGE_KEY` | 可选的 64 位十六进制存储加密密钥 |
 | `AGENTARTS_PROTOCOL_ORIGINS` | 浏览器跨域请求允许的来源，以逗号分隔 |
+| `AGENTARTS_AGUI_EXECUTION_TIMEOUT_MS` | 普通和 Playground 两个 AG-UI 入口的单次执行期限，单位为毫秒。未设置或为空时使用 `300000`（5 分钟）。仅接受 `1` 到 `2147483647` 的十进制整数，非法值会导致协议初始化失败 |
 | `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` | 调试开关，默认关闭。设为 `1` 或 `true` 后，AG-UI 可按 `threadId`+`runId` 回放已保留的 run 快照，不再要求原请求指纹一致；仍按认证身份与平台会话隔离，只用于排查 |
 | `AGENTARTS_AGUI_DETACH_ON_DISCONNECT` | 默认关闭。设为 `1` 或 `true` 后，AG-UI 连接关闭只停止当前 SSE 订阅，不取消 harness 执行；run 继续运行并按终态落盘 |
 | `AGENTARTS_AGUI_ATTACH_RUNNING` | 默认关闭。设为 `1` 或 `true` 后，同 `threadId`、同 `runId` 的请求可接入活跃 run，从已保留事件补发并续流；完整输入需指纹一致，开启 `AGENTARTS_AGUI_REPLAY_BY_RUN_ID` 后可用最小请求体 |

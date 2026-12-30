@@ -4,7 +4,12 @@ import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime
 import type { ExecutePlayground, ProtocolEvent, ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
 
 type AguiOptions = Parameters<typeof createAguiAgent>[0]
-type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins' | 'replayByRunId' | 'detachOnDisconnect' | 'attachRunning'> & { executeTurn: ExecuteProtocolTurn; executeAgui?: ExecutePlayground; executePlayground?: ExecutePlayground }
+type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins' | 'replayByRunId' | 'detachOnDisconnect' | 'attachRunning'> & {
+    executeTurn: ExecuteProtocolTurn
+    executeAgui?: ExecutePlayground
+    executePlayground?: ExecutePlayground
+    aguiExecutionTimeoutMs?: number
+}
 interface AgentArtsHost {
     app: AgentArtsRuntimeApp
     protocolOptions(): ProtocolOptions
@@ -38,9 +43,11 @@ export function createAguiPlaygroundProtocol(options: ProtocolOptions, maxReques
     return protocol(options, maxRequests, true)
 }
 
-function protocol({ executeTurn, executeAgui, executePlayground, ...options }: ProtocolOptions, maxRequests: number | undefined, debug: boolean) {
+function protocol({ executeTurn, executeAgui, executePlayground, aguiExecutionTimeoutMs, ...options }: ProtocolOptions,
+    maxRequests: number | undefined, debug: boolean) {
     const path = debug ? '/ag-ui/playground' : '/ag-ui'
-    return createAguiAgent({ ...options, path, maxRequests, async execute(input, ctx) {
+    const executionTimeoutMs = aguiExecutionTimeoutMs ?? 300_000
+    return createAguiAgent({ ...options, path, maxRequests, executionTimeoutMs, async execute(input, ctx) {
         const executor = debug ? executePlayground : executeAgui
         const live = !!executor
         const usage: TokenUsage[] = []
