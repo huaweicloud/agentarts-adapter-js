@@ -93,13 +93,13 @@ importers:
 
   plugins/dsh-agentarts-agui:
     dependencies:
+      '@agentarts/harness-dsh-shared':
+        specifier: workspace:*
+        version: link:../../shared
       '@huaweicloud/agentarts-protocol-agui':
         specifier: 0.0.21
         version: 0.0.21(@huaweicloud/agentarts-sdk@0.0.21(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0))
     devDependencies:
-      '@agentarts/harness-dsh-shared':
-        specifier: workspace:*
-        version: link:../../shared
       '@huaweicloud/agentarts-sdk':
         specifier: 0.0.21
         version: 0.0.21(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)

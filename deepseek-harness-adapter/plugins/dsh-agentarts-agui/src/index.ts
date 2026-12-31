@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AguiExecutionError, type TokenUsage, EventType, createAguiAgent } from '@huaweicloud/agentarts-protocol-agui'
 import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
-import type { ExecutePlayground, ProtocolEvent, ExecuteProtocolTurn, ProtocolContext } from '@agentarts/harness-dsh-shared'
+import { toolDisplayName, type ExecutePlayground, type ProtocolEvent, type ExecuteProtocolTurn, type ProtocolContext } from '@agentarts/harness-dsh-shared'
 
 type AguiOptions = Parameters<typeof createAguiAgent>[0]
 type ProtocolOptions = Pick<AguiOptions, 'authenticate' | 'storage' | 'allowedOrigins' | 'replayByRunId' | 'detachOnDisconnect' | 'attachRunning'> & {
@@ -61,6 +61,7 @@ function protocol({ executeTurn, executeAgui, executePlayground, aguiExecutionTi
         }).join('\n')
         // Emit server-side tool activity with the harness call ID. These tools already ran on the server.
         const history = [...input.messages]
+        const toolNames = new Map<string, string>()
         let textId = randomUUID()
         let text = ''
         let opened = false
@@ -163,21 +164,24 @@ function protocol({ executeTurn, executeAgui, executePlayground, aguiExecutionTi
             } else if (e.type === 'text_correction' && e.channel === 'message') {
                 corrected = true
             } else if (e.type === 'tool_call') {
-                const id = String(e.toolCallId), name = String(e.name ?? e.title ?? 'tool')
+                const id = String(e.toolCallId), name = toolDisplayName(e.name ?? e.title, e.rawInput)
                 const args = JSON.stringify(e.rawInput ?? {})
+                toolNames.set(id, name)
                 ctx.emit({ type: EventType.TOOL_CALL_START, toolCallId: id, toolCallName: name })
                 ctx.emit({ type: EventType.TOOL_CALL_ARGS, toolCallId: id, delta: args })
                 ctx.emit({ type: EventType.TOOL_CALL_END, toolCallId: id })
                 history.push({ role: 'assistant', id: randomUUID(), toolCalls: [{ id, type: 'function', function: { name, arguments: args } }] })
             } else if (live && e.type === 'tool_call_update' && e.status === 'in_progress') {
+                const id = String(e.toolCallId), name = toolNames.get(id)
                 ctx.emit({ type: EventType.CUSTOM, name: 'chat.tool_update', value: {
-                    tool_call_id: e.toolCallId, status: e.status,
+                    tool_call_id: id, status: e.status, ...(name ? { tool_name: name } : {}),
                 } })
             } else if (e.type === 'tool_call_update' && ['completed', 'failed'].includes(String(e.status))) {
                 const id = String(e.toolCallId), messageId = randomUUID()
                 const content = JSON.stringify(e.rawOutput ?? e.content ?? e.status)
                 ctx.emit({ type: EventType.TOOL_CALL_RESULT, messageId, toolCallId: id, content })
                 history.push({ role: 'tool', id: messageId, toolCallId: id, content })
+                toolNames.delete(id)
             }
         }
         const props: unknown = input.forwardedProps
