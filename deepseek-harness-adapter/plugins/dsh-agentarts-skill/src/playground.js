@@ -35,9 +35,11 @@ function drop(key) {
   cache.delete(key)
 }
 
-async function archiveFor(url, { fetchImpl = fetch, signal, credentialFactory } = {}) {
+async function archiveFor(url, options = {}) {
+  const { signal, deployment } = options
   signal?.throwIfAborted()
-  const object = playgroundObjectKey(url)
+  // Deployment code must never come from (or populate) the per-turn Playground cache.
+  const object = deployment ? undefined : playgroundObjectKey(url)
   const item = object && cache.get(object.key)
   if (item) {
     drop(object.key)
@@ -47,7 +49,7 @@ async function archiveFor(url, { fetchImpl = fetch, signal, credentialFactory } 
       return { bytes: item.bytes, commit() {} }
     }
   }
-  const bytes = await download(url, fetchImpl, signal, credentialFactory)
+  const bytes = await download(url, options)
   signal?.throwIfAborted()
   return { bytes, commit() {
     if (!object) return
@@ -58,14 +60,14 @@ async function archiveFor(url, { fetchImpl = fetch, signal, credentialFactory } 
   } }
 }
 
-async function download(url, fetchArchive, signal, credentialFactory) {
+async function download(url, { fetchImpl: fetchArchive = fetch, signal, credentialFactory, deployment }) {
   for (let attempt = 1; ; attempt++) {
     const deadline = AbortSignal.timeout(20_000)
     const downloadSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
     let stage = 'sign'
     let status
     try {
-      const downloadUrl = await playgroundObsDownloadUrl(url, { credentialFactory, signal: downloadSignal })
+      const downloadUrl = await playgroundObsDownloadUrl(url, { credentialFactory, signal: downloadSignal, deployment })
       stage = 'fetch'
       const response = await fetchArchive(downloadUrl, { redirect: 'error', signal: downloadSignal })
       status = response.status
@@ -132,23 +134,28 @@ export async function preparePlaygroundSkills(skills, mountDir, { fetchImpl = fe
   }
 }
 
-/** Only the per-turn ACP child imports the extracted plugin code. */
+/** Only the ACP child imports the extracted plugin code. */
 export async function preparePlaygroundPlugins(plugins, mountDir, options = {}) {
   const rows = []
   // Package names and provenance IDs are user input, never paths or Cordis IDs.
   mkdirSync(mountDir, { recursive: true })
   for (const plugin of plugins) {
     const archive = await archiveFor(plugin.obs_url, options)
-    const entries = await readPlaygroundEntries(archive.bytes)
-    options.signal?.throwIfAborted()
     const dir = mkdtempSync(join(mountDir, 'plugin-'))
     let entry
-    try { entry = extractPluginEntries(entries, dir) } catch (error) {
+    try {
+      const entries = await readPlaygroundEntries(archive.bytes)
+      options.signal?.throwIfAborted()
+      entry = extractPluginEntries(entries, dir)
+    } catch (error) {
       rmSync(dir, { recursive: true, force: true })
+      options.signal?.throwIfAborted()
+      if (options.deployment) throw new PlaygroundSkillError('deployment_plugin_invalid_archive')
       throw error
     }
     archive.commit()
-    rows.push({ id: 'playground-plugin-' + rows.length, name: pathToFileURL(entry).href })
+    const prefix = options.deployment ? 'deployment-plugin-' : 'playground-plugin-'
+    rows.push({ id: prefix + rows.length, name: pathToFileURL(entry).href })
   }
   return rows
 }
