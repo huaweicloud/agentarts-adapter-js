@@ -84,7 +84,11 @@ Managed Chat Playground 复用 Managed Chat 的鉴权模式。启动时优先读
 
 技能下载或准备失败时整轮返回 HTTP `502`。响应的 `error_code` 区分下载被拒绝、对象不存在、超时及包格式错误，`error_msg` 使用固定公开文案。
 
-Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。同一轮的代码解释器调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
+Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。
+
+未传 `tools.code_interpreter` 时，Playground 与 Chat 使用相同的部署解释器插件，继承 `code_interpreter_config` 的鉴权和存储挂载。单独修改 `system_prompt` 或 `tools.browser` 不影响解释器。部署未配置解释器时，默认不注册该工具。
+
+显式传入 `tools.code_interpreter` 时，本轮改用仅支持执行 Python 和 TypeScript 的专用插件，不继承部署解释器的密钥和挂载。同一轮的调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
 
 收到 `chat.ask_user_question` 后，使用同一会话头向 `POST /v1/chat/completions` 提交回答。取消、暂停和继续使用 `POST /v1/chat/interrupt`。
 

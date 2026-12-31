@@ -155,6 +155,81 @@ it.each([false, true])('skips replaced deployment credentials with or without a 
     }
 })
 
+it.each(['API_KEY', 'IAM'])('inherits the deployment interpreter unless explicitly replaced (%s)', async authType => {
+    const workspace = await mkdtemp(join(tmpdir(), 'playground-ci-defaults-'))
+    const snapshot = join(workspace, 'snapshot.json')
+    const storage = { obs_bucket: [{ bucket_name: 'test-bucket', mount_path: '/mnt/data' }] }
+    const resolveApiKey = vi.fn(async () => 'deployed-key')
+    const config = await loadHostedDshConfig({
+        DSH_AGENT_CWD: workspace, AGENTRUN_DIR: workspace, DSH_ACP_COMMAND: process.execPath,
+        DSH_ACP_ARGS: JSON.stringify(acp),
+        DSH_ACP_CHILD_ENV: JSON.stringify({ FAKE_ACP_PLAYGROUND_SNAPSHOT: snapshot }),
+        agent_metadata: JSON.stringify({
+            browser_config: { name: 'default-browser', endpoint: 'https://browser.example', auth_type: 'IAM' },
+            code_interpreter_config: { name: 'default-ci', endpoint: 'https://ci.example', auth_type: authType,
+                credential_provider_name: 'ci-provider', storage_config: storage },
+        }),
+    }, { resolveApiKey })
+    const runner = new DshRunner(config, { resolveApiKey })
+    const signal = AbortSignal.timeout(10_000)
+    const body = { query: 'check prompt', system_prompt: 'debug prompt' }
+    try {
+        if (authType === 'API_KEY') {
+            await expect(runner.runPlayground(body, 'no-wat', signal)).rejects.toMatchObject({
+                code: 'missing_workload_access_token', statusCode: 401,
+            })
+            expect(resolveApiKey).not.toHaveBeenCalled()
+        }
+        await AgentArtsRuntimeContext.runInNewContext(async () => {
+            if (authType === 'API_KEY') AgentArtsRuntimeContext.setWorkloadAccessToken('request-wat')
+            const turn = await runner.runPlayground(body, 'inherit', signal)
+            expect(await turn.result).toMatchObject({ ok: true, output: 'debug prompt' })
+            const launch = JSON.parse(await readFile(snapshot, 'utf8'))
+            expect(launch).toMatchObject({
+                browser: 'default-browser', interpreter: false, generalInterpreterEnabled: 'true',
+                codeInterpreterName: 'default-ci', codeInterpreterEndpoint: 'https://ci.example',
+                codeInterpreterAuth: authType, codeInterpreterStorage: JSON.stringify(storage),
+            })
+            const key = authType === 'API_KEY' ? 'deployed-key' : undefined
+            expect(launch.codeInterpreterApiKey).toBe(key)
+            expect(launch.codeInterpreterSdkApiKey).toBe(key)
+            expect(launch.patch).not.toContain('playground-code-interpreter.mjs')
+            if (key) {
+                expect(resolveApiKey).toHaveBeenCalledExactlyOnceWith('ci-provider', 'request-wat', expect.any(AbortSignal))
+            } else expect(resolveApiKey).not.toHaveBeenCalled()
+
+            const browserOnly = await runner.runPlayground({ ...body, tools: {
+                browser: { name: 'debug-browser', endpoint: 'https://debug-browser.example' },
+            } }, 'browser-only', signal, 'trusted_gateway')
+            expect(await browserOnly.result).toMatchObject({ ok: true })
+            const updated = JSON.parse(await readFile(snapshot, 'utf8'))
+            expect(updated).toMatchObject({ browser: 'debug-browser', interpreter: false,
+                generalInterpreterEnabled: 'true', codeInterpreterName: 'default-ci' })
+            expect(updated.codeInterpreterApiKey).toBe(key)
+        })
+
+        // An explicit IAM override must not require the deployment's WAT or expose its credentials.
+        resolveApiKey.mockClear()
+        const replaced = await runner.runPlayground({ ...body, tools: {
+            code_interpreter: { name: 'debug-ci', endpoint: 'https://debug-ci.example' },
+        } }, 'override', signal, 'trusted_gateway')
+        expect(await replaced.result).toMatchObject({ ok: true })
+        const launch = JSON.parse(await readFile(snapshot, 'utf8'))
+        expect(launch).toMatchObject({ browser: 'default-browser', interpreter: true, generalInterpreterEnabled: 'false' })
+        expect(launch.patch).toContain('playground-code-interpreter.mjs')
+        for (const key of ['codeInterpreterName', 'codeInterpreterEndpoint', 'codeInterpreterAuth',
+            'codeInterpreterStorage', 'codeInterpreterApiKey', 'codeInterpreterSdkApiKey']) {
+            expect(launch[key]).toBeUndefined()
+        }
+        expect(resolveApiKey).not.toHaveBeenCalled()
+        expect(runner.runtime.config.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED).toBe('true')
+        expect(runner.runtime.config.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_API_KEY).toBeUndefined()
+    } finally {
+        await runner.dispose()
+        await rm(workspace, { recursive: true, force: true })
+    }
+})
+
 it.each(['hello', 'permission'])('stops the interpreter session after a Playground turn (prompt: %s)', async query => {
     const workspace = await mkdtemp(join(tmpdir(), 'playground-interpreter-'))
     const defaults = loadConfig({
@@ -196,7 +271,7 @@ it.each(['hello', 'permission'])('stops the interpreter session after a Playgrou
     }
 })
 
-it('clears inherited resource env when Playground replaces a browser and disables the general interpreter', async () => {
+it('clears replaced browser settings and stray keys when no interpreter is configured', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'playground-resource-reset-'))
     const snapshot = join(workspace, 'snapshot.json')
     const defaults = loadConfig({

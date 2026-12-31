@@ -196,8 +196,7 @@ export class DshRunner implements HarnessRunner {
                     model: body.model_config === undefined,
                     mcp: body.tools?.mcp_config === undefined,
                     browser: body.tools?.browser === undefined,
-                    // The general interpreter plugin is disabled in Playground.
-                    codeInterpreter: false,
+                    codeInterpreter: body.tools?.code_interpreter === undefined,
                 }, execution)
                 // Playground always derives from the deployment runtime, never the project runtime.
                 return { ...this.runtime.config, ...inherited }

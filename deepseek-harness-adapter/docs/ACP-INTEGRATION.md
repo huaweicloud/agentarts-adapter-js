@@ -91,7 +91,9 @@ node -e "fetch('http://127.0.0.1:18092/v1/chat/completions',{method:'POST',heade
 
 **浏览器与代码解释器**（均可选）：正式部署优先从 `agent_metadata.browser_config` / `code_interpreter_config` 读取已装配的 `name`、`endpoint`、`auth_type`、`credential_provider_name` 与 `storage_config`，适配器不再查询工具详情。`API_KEY` 通过 Agent Identity 换取，`IAM` 使用 SDK 凭据链。未配置对应对象时，新插件环境键不生成，插件保持不注册工具（`enabled: auto`）。原有浏览器部署环境变量仍可用于本地兼容配置。
 
-两个插件都真实调用 AgentArts SDK 创建、复用、停止会话并执行动作。代码解释器支持 Python / TypeScript、命令、依赖安装和文件操作。原始 `storage_config` 不改写且仅留在插件内部；两个插件的模型说明只含共享模块筛选的 `source`、`mount_path`、`read_only`，不输出其他扩展值。有有效挂载时通过 `execute` / `command` 直接操作本地目录，`list` 在隔离 Python 命名空间中使用 `os.scandir()`，不启用 `upload/download/remove` 或其他文件 RPC；无有效挂载时限定 `/home/user`，提供 `upload/download`，并由 `list` / `remove` 调用 `list_files` / `remove_files`。所有文件路径必须由用户指定，未指定则先询问。普通代码解释器的 `start` 支持 agent 在首次操作前按任务预估传入 `timeout`（60～86400 秒的无活动超时），已有会话保留原值并明确提示重建要求，本地回收默认跟随每个会话的超时；该值不提高单次执行限制。Playground 继续使用其短生命周期专用代码解释器插件，并显式停用通用插件，避免同名工具重复注册。
+两个插件都真实调用 AgentArts SDK 创建、复用、停止会话并执行动作。代码解释器支持 Python / TypeScript、命令、依赖安装和文件操作。原始 `storage_config` 不改写且仅留在插件内部；两个插件的模型说明只含共享模块筛选的 `source`、`mount_path`、`read_only`，不输出其他扩展值。有有效挂载时通过 `execute` / `command` 直接操作本地目录，`list` 在隔离 Python 命名空间中使用 `os.scandir()`，不启用 `upload/download/remove` 或其他文件 RPC；无有效挂载时限定 `/home/user`，提供 `upload/download`，并由 `list` / `remove` 调用 `list_files` / `remove_files`。所有文件路径必须由用户指定，未指定则先询问。普通代码解释器的 `start` 支持 agent 在首次操作前按任务预估传入 `timeout`（60～86400 秒的无活动超时），已有会话保留原值并明确提示重建要求，本地回收默认跟随每个会话的超时；该值不提高单次执行限制。
+
+Playground 默认沿用部署的代码解释器插件和存储挂载，在本轮独立的 ACP 子进程中运行。仅当请求显式传入 `tools.code_interpreter` 时，Adapter 才跳过部署解释器凭证解析，清除该资源的环境变量并停用通用插件，避免与本轮专用插件重复注册同名工具。
 
 ## 4. 一次请求的完整时序
 
@@ -149,7 +151,7 @@ mcp_config[i] → { name: name ?? id, type: 'http', url: endpoint,
 | `@agentarts/dsh-agentarts-memory` | 记忆召回（auto 模式每轮自动注入长期记忆，仍可调 `huawei_memory_search`）、`huawei_memory_save`（存短期记忆，平台自动提取长期记忆） | acp profile bundles + vendor；env 经 `DSH_ACP_CHILD_ENV` 注入 |
 | `@agentarts/dsh-agentarts-skill` | 从 OBS 下载技能到 `<AGENTRUN_DIR>/skills` | 同上；`AGENTRUN_DIR` 为基目录，技能落 `<dir>/skills` |
 | `@agentarts/dsh-agentarts-browser` | 驱动 AgentArts 浏览器沙箱（`agentarts_browser`）并管理资源/profile（`agentarts_browser_admin`） | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；读取 `browser_config` 映射的插件环境，未配置资源名时不激活 |
-| `@agentarts/dsh-agentarts-code-interpreter` | 驱动 `agentarts_code_interpreter` 执行代码、命令及文件操作，按 DSH 会话复用沙箱 | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；读取 `code_interpreter_config` 映射的插件环境，Playground 中停用 |
+| `@agentarts/dsh-agentarts-code-interpreter` | 驱动 `agentarts_code_interpreter` 执行代码、命令及文件操作，按 DSH 会话复用沙箱 | acp profile bundles + vendor（依赖 `@huaweicloud/agentarts-sdk`）；读取 `code_interpreter_config` 映射的插件环境，Playground 显式传入 `tools.code_interpreter` 时停用 |
 | `@agentarts/dsh-agentarts-knowledge-base` | 检索 AgentArts 知识库（一个 `knowledge_query` 工具，参数 `knowledge_base` 指定知识库） | acp profile bundles + vendor；平台下发的 `knowledge_config` 清单经 `DSH_KNOWLEDGE_BASE_CONFIG` 原样透传子进程，插件按同一格式解析；签名凭据取自 AgentArts SDK 凭据链（与 `dsh-agentarts-skill` 相同），在运行时里来自元数据服务，无需适配器下发 |
 | `@agentarts/dsh-agentarts-session-bootstrap` | 把上游 `x-hw-agentarts-session-id` 原值物化为 DSH 会话：`agents.create` → `sessions.flush` → `dispose`，供 `session/resume` 使用 | 不装进 profile bundles：Adapter 以 `--patch` 注入，邮箱目录经 `DSH_AGENTARTS_BOOTSTRAP_DIR` 传入子进程 |
 | `agentarts-instrumentation-dsh` | 采集 DSH trace/metric 上报 AgentArts APM/AOM | acp profile bundles + vendor；APM/AOM 配置优先走环境变量（`INSTRUMENTATION_ENV`，大写输入归一化为插件小写键）经白名单透传子进程 |

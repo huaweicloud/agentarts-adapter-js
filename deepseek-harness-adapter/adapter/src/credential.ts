@@ -113,7 +113,7 @@ export interface DeploymentCredentialSelection {
   memory?: boolean;
   /** False when Playground replaces the deployment browser resource. */
   browser?: boolean;
-  /** False in Playground, whose dedicated interpreter plugin resolves its own key. */
+  /** False when Playground replaces the deployment code interpreter. */
   codeInterpreter?: boolean;
 }
 

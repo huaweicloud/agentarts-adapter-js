@@ -116,14 +116,14 @@ async function preparePlayground(
     }
     const keyFor = (resource: { credential_provider_name?: string }) =>
         resource.credential_provider_name ? credentials.get(resource.credential_provider_name) : undefined
-    // Playground owns a short-lived interpreter through its dedicated plugin below.
-    // Never mount the general deployment plugin beside it under the same tool name.
     const acpEnv: Record<string, string> = { ...defaults.acpEnv }
-    clearToolEnvironment(acpEnv, { browser: browser !== undefined, codeInterpreter: true })
-    // The short-lived Playground interpreter uses a separate config below.
+    // A deployed interpreter always has a name. Don't pass orphaned keys to the child
+    // or register the deployment tool alongside an explicit Playground interpreter.
+    const inheritInterpreter = interpreter === undefined && !!acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_NAME?.trim()
+    clearToolEnvironment(acpEnv, { browser: browser !== undefined, codeInterpreter: !inheritInterpreter })
+    if (!inheritInterpreter) acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED = 'false'
     delete acpEnv.AGENTARTS_PLAYGROUND_INTERPRETER
-    Object.assign(acpEnv, { AGENTRUN_DIR: directory, DSH_ACP_CHILD_STDERR: 'capture',
-        DSH_AGENTARTS_CODE_INTERPRETER_ENABLED: 'false' })
+    Object.assign(acpEnv, { AGENTRUN_DIR: directory, DSH_ACP_CHILD_STDERR: 'capture' })
     const rows: Record<string, unknown>[] = []
     acpEnv.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = JSON.stringify(body.allowed_tools ?? ['*'])
     if (body.skills !== undefined) {
