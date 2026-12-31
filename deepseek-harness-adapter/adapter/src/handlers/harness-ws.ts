@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { HarnessRequest, HarnessEvent, HarnessRunner } from '../runner.js'
-import type { Frame } from '@agentarts/harness-dsh-shared'
+import { toolDisplayName, type Frame } from '@agentarts/harness-dsh-shared'
 import type { RoundOutcome } from '../scheduler/run.js'
 
 export function decodeRequest(body: Record<string, unknown>, fallback?: string | null): HarnessRequest {
@@ -46,7 +46,7 @@ function toFrame(e: HarnessEvent, sessionId: string, revision: number): Frame | 
         case 'run_started': return { type: 'status', phase: 'turn_start' }
         case 'text_delta': return { type: 'delta', kind: e.channel === 'message' ? 'text' : String(e.channel), text: String(e.delta),
             attemptId: String(e.attemptId ?? e.messageId), revision: typeof e.revision === 'number' ? e.revision : revision }
-        case 'tool_call': return { type: 'tool_call', callId: String(e.toolCallId), tool: String(e.name ?? e.title), input: e.rawInput }
+        case 'tool_call': return { type: 'tool_call', callId: String(e.toolCallId), tool: toolDisplayName(e.name ?? e.title, e.rawInput), input: e.rawInput }
         case 'tool_call_update':
             if (e.status === 'completed' || e.status === 'failed') return { type: 'tool_result', callId: String(e.toolCallId), status: e.status, result: e.rawOutput ?? e.content }
     }

@@ -199,6 +199,15 @@ describe('wsRounds', () => {
         })
     })
 
+    it('qualifies skill tool frames with the skill input name', async () => {
+        const round = await wsRounds(runner(turn([
+            { type: 'tool_call', toolCallId: 'skill-1', title: 'skill', rawInput: { name: 'dsh-doc' } },
+        ], result()))).run({ sessionId: 'sess-1', prompt: 'load documentation' })
+        const frames = []
+        for await (const frame of round.frames) frames.push(frame)
+        expect(frames).toEqual([{ type: 'tool_call', callId: 'skill-1', tool: 'skill:dsh-doc', input: { name: 'dsh-doc' } }])
+    })
+
     it('reports a failed turn as an outcome without a final frame', async () => {
         const failed = result({ ok: false, output: '', error: { code: 'x', message: 'boom' } })
         const round = await wsRounds(runner(turn([], failed))).run({ sessionId: 's', prompt: 'hi' })

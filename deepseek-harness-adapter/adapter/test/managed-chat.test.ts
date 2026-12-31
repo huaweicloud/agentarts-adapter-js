@@ -476,6 +476,26 @@ it.each(['mcp__gateway-wqs__gaodemcp_maps_geo', 'plugin_lint'])('streams and per
     expect(JSON.stringify({ history, events })).not.toContain('hidden-secret')
 })
 
+it('keeps the specific skill name in live and persisted tool events', async () => {
+    const turn = mockTurn()
+    turn.events.push({ type: 'tool_call', name: 'skill', title: 'skill', toolCallId: 'call-skill',
+        rawInput: { name: 'dsh-doc', apiKey: 'hidden-secret' } })
+    turn.events.push({ type: 'tool_call_update', status: 'in_progress', toolCallId: 'call-skill' })
+    turn.events.push({ type: 'tool_call_update', status: 'completed', toolCallId: 'call-skill',
+        rawOutput: { ok: true, apiKey: 'hidden-secret' } })
+    turn.finish('done')
+    const events = await frames(await request('completions', { body: { query: 'load documentation' } }))
+    const tools = events.filter(e => e.event?.startsWith('chat.tool_'))
+    expect(tools.map(e => e.event)).toEqual(['chat.tool_call', 'chat.tool_update', 'chat.tool_result'])
+    expect(tools[0].data.tool_call).toEqual({ name: 'skill:dsh-doc', tool_call_id: 'call-skill', arguments: { name: 'dsh-doc' } })
+    for (const event of tools.slice(1)) expect(event.data).toMatchObject({ tool_name: 'skill:dsh-doc', tool_call_id: 'call-skill' })
+    const history = await frames(await request('history?page_idx=1'))
+    expect(history.some(e => e.data.message?.tool_call?.name === 'skill:dsh-doc' &&
+        e.data.message?.tool_call?.arguments?.name === 'dsh-doc')).toBe(true)
+    expect(history.some(e => e.data.message?.tool_result?.tool_name === 'skill:dsh-doc')).toBe(true)
+    expect(JSON.stringify({ history, events })).not.toContain('hidden-secret')
+})
+
 it('rejects signed plugin URLs and honors the host plugin limit before launching ACP', async () => {
     vi.stubEnv('AGENTARTS_PLAYGROUND_MAX_PLUGINS', '1')
     const plugin = { name: '@scope/demo', obs_url: 'https://bucket.obs.cn-north-4.myhuaweicloud.com/a.zip' }

@@ -125,7 +125,7 @@ export function createAguiExecutor(start: (prompt: string, configuration: unknow
                 if (event.type === 'tool_call') {
                     const call = tools.start(event.toolCallId, event.name ?? event.title, event.rawInput)
                     if (!call) continue
-                    publish({ type: event.type, toolCallId: call.tool_call_id, name: event.name ?? event.title, rawInput: call.arguments })
+                    publish({ type: event.type, toolCallId: call.tool_call_id, name: call.name, rawInput: call.arguments })
                     if (event.status === 'in_progress' && tools.update(event.toolCallId, event.status, undefined))
                         publish({ type: 'tool_call_update', toolCallId: event.toolCallId, status: event.status })
                     continue
