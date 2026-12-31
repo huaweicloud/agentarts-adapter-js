@@ -12,14 +12,20 @@ import { createProtocolOptions } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 const TOKEN = 'a'.repeat(32)
-const SKILLS = ['dsh-doc', 'office-xlsx']
+const CALLS = [
+    { id: 'read', name: 'read', display: 'read', input: { file_path: 'fixture.ts' } },
+    { id: 'write', name: 'write', display: 'write', input: { file_path: 'fixture.ts', content: 'after' } },
+    { id: 'edit', name: 'edit', display: 'edit', input: { file_path: 'fixture.ts', old_string: 'before', new_string: 'after' } },
+    { id: 'dsh-doc', name: 'skill', display: 'skill:dsh-doc', input: { name: 'dsh-doc' } },
+    { id: 'office-xlsx', name: 'skill', display: 'skill:office-xlsx', input: { name: 'office-xlsx' } },
+] as const
 
-function skillTurn(): TurnHandle {
+function toolTurn(): TurnHandle {
     const events = (async function* (): AsyncGenerator<RuntimeEvent> {
-        for (const skill of SKILLS) {
-            yield { type: 'tool_call', toolCallId: `call-${skill}`, name: 'skill', title: 'skill',
-                status: 'in_progress', rawInput: { name: skill } }
-            yield { type: 'tool_call_update', toolCallId: `call-${skill}`, status: 'completed', rawOutput: { ok: true } }
+        for (const call of CALLS) {
+            yield { type: 'tool_call', toolCallId: `call-${call.id}`, name: call.name, title: call.name,
+                status: 'in_progress', rawInput: call.input }
+            yield { type: 'tool_call_update', toolCallId: `call-${call.id}`, status: 'completed', rawOutput: { ok: true } }
         }
     })()
     return {
@@ -36,7 +42,8 @@ function runner(): HarnessRunner {
         ready: true,
         async start() {},
         async dispose() {},
-        async runTurn() { return skillTurn() },
+        async runTurn() { return toolTurn() },
+        async runAgui() { return toolTurn() },
     }
 }
 
@@ -51,7 +58,7 @@ async function serve(route: '/ag-ui' | '/ag-ui/playground') {
     if (route === '/ag-ui') app.use(createAguiProtocol(options))
     else app.use(createAguiPlaygroundProtocol({
         ...options,
-        executePlayground: createAguiExecutor(async () => skillTurn()),
+        executePlayground: createAguiExecutor(async () => toolTurn()),
     }))
     const server = app.run('127.0.0.1', 0)
     await once(server, 'listening')
@@ -83,26 +90,26 @@ async function frames(response: Response) {
         .map(frame => JSON.parse(frame.slice(5).trim()))
 }
 
-it.each(['/ag-ui', '/ag-ui/playground'] as const)('preserves skill identity in %s events and replay history', async route => {
+it.each(['/ag-ui', '/ag-ui/playground'] as const)('preserves ordinary tool names and skill identity in %s events and replay history', async route => {
     const { base, close } = await serve(route)
     try {
         const input = { threadId: 'thread', runId: 'run', messages: [{ id: 'user', role: 'user', content: 'load skills' }] }
         const events = await frames(await post(base, input))
         expect(events.filter(event => event.type === 'TOOL_CALL_START').map(event => event.toolCallName))
-            .toEqual(SKILLS.map(skill => `skill:${skill}`))
+            .toEqual(CALLS.map(call => call.display))
         expect(events.filter(event => event.type === 'TOOL_CALL_ARGS').map(event => JSON.parse(event.delta)))
-            .toEqual(SKILLS.map(name => ({ name })))
+            .toEqual(CALLS.map(call => call.input))
         const updates = events.filter(event => event.name === 'chat.tool_update')
-        expect(updates.map(event => event.value)).toEqual(route === '/ag-ui/playground'
-            ? SKILLS.map(skill => ({ tool_call_id: `call-${skill}`, status: 'in_progress', tool_name: `skill:${skill}` }))
-            : [])
+        expect(updates.map(event => event.value)).toEqual(CALLS.map(call => ({
+            tool_call_id: `call-${call.id}`, status: 'in_progress', tool_name: call.display,
+        })))
 
         const replay = await frames(await post(base, { threadId: 'thread', runId: 'run' }))
         const calls = replay.filter(event => event.type === 'MESSAGES_SNAPSHOT')
             .flatMap(event => event.messages)
             .flatMap(message => message.toolCalls ?? [])
-        expect(calls.map(call => call.function.name)).toEqual(SKILLS.map(skill => `skill:${skill}`))
-        expect(calls.map(call => JSON.parse(call.function.arguments))).toEqual(SKILLS.map(name => ({ name })))
+        expect(calls.map(call => call.function.name)).toEqual(CALLS.map(call => call.display))
+        expect(calls.map(call => JSON.parse(call.function.arguments))).toEqual(CALLS.map(call => call.input))
     } finally {
         await close()
     }
