@@ -72,8 +72,8 @@ async function protocolServer(env: Record<string, string>, runner: HarnessRunner
     } else if (route === '/ag-ui/playground') {
         app.use(createAguiPlaygroundProtocol({
             ...options,
-            executePlayground: (prompt, _, signal, publish) =>
-                options.executeTurn('agui', { tenantId: 'test', subject: 'user' }, body.threadId, prompt, signal, publish),
+            executePlayground: options.executePlayground ?? ((prompt, _, signal, publish) =>
+                options.executeTurn('agui', { tenantId: 'test', subject: 'user' }, body.threadId, prompt, signal, publish)),
         }))
     } else {
         app.use(createAguiProtocol(options))
@@ -253,6 +253,45 @@ it('cancels an active run through the adapter stop route', async () => {
             .toMatchObject({ type: 'RUN_FINISHED', outcome: { type: 'cancelled' } })
     } finally {
         fake.release()
+        await close()
+    }
+})
+
+it.each(['/ag-ui', '/ag-ui/playground'] as const)('retains usage after stopping and replaying %s', async route => {
+    const { runner } = slowRunner()
+    const started = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    const start = async () => ({
+        events: (async function* () {
+            yield { type: 'model_usage', model: 'test', usage: { inputTokens: 7, outputTokens: 3 }, resultType: 'answer' } as const
+            started.resolve()
+            await stopped.promise
+        })(),
+        cancel: stopped.resolve,
+        answerPermission: () => false,
+        result: stopped.promise.then(() => ({
+            ok: false, sessionId: 'thread', acpSessionId: 'acp', cwd: '.', error: null,
+            stopReason: 'cancelled', output: '', thought: '',
+        })),
+    })
+    runner.runAgui = start
+    runner.runPlayground = start
+    const { base, close } = await protocolServer({ AGENTARTS_PROTOCOL_TOKEN: TOKEN }, runner, route)
+    try {
+        const response = await post(base, body)
+        await started.promise
+        expect((await post(base + '/stop', { threadId: body.threadId, runId: body.runId })).status).toBe(200)
+        const live = await frames(response)
+        expect(live.filter(event => event.name === 'chat.usage_metadata')).toHaveLength(1)
+        const replay = await frames(await post(base, body))
+        expect(replay.some(event => event.name === 'chat.usage_metadata')).toBe(false)
+        const terminal = {
+            type: 'RUN_FINISHED', outcome: { type: 'cancelled' },
+            usage: [{ inputTokens: 7, outputTokens: 3, totalTokens: 10 }],
+        }
+        expect([live.at(-1), replay.at(-1)]).toMatchObject([terminal, terminal])
+    } finally {
+        stopped.resolve()
         await close()
     }
 })

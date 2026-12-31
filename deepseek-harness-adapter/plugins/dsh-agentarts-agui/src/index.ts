@@ -214,7 +214,7 @@ function protocol({ executeTurn, executeAgui, executePlayground, aguiExecutionTi
         }
         endReasoning()
         if (opened) ctx.emit({ type: EventType.TEXT_MESSAGE_END, messageId: textId })
-        if (ctx.signal.aborted) return { outcome: { type: 'cancelled' } }
+        if (ctx.signal.aborted) return { outcome: { type: 'cancelled' }, ...totals() }
         if ('interrupt' in result) return { ...ctx.interrupt([result.interrupt]), ...totals() }
         if (live && result.stopReason === 'cancelled') return { outcome: { type: 'cancelled' }, ...totals() }
         if (live && text === result.output) return { result: { stopReason: result.stopReason }, ...totals() }
