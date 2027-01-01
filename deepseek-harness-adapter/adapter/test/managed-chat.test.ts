@@ -129,6 +129,21 @@ it('streams bounded text and usage and retains failure details in session histor
     ])
 })
 
+it.each([4094, 4093])('keeps tool results well-formed in the stream and history with %i leading characters', async size => {
+    const turn = mockTurn()
+    const prefix = 'x'.repeat(size)
+    turn.events.push({ type: 'tool_call', title: 'read', toolCallId: 'read-1', rawInput: { file_path: 'fixture.txt' } })
+    turn.events.push({ type: 'tool_call_update', toolCallId: 'read-1', status: 'completed', rawOutput: prefix + '😀tail' })
+    turn.finish('done')
+
+    const live = await frames(await request('completions', { body: { query: 'read fixture' } }))
+    const history = await frames(await request('history?page_idx=1'))
+    // The opening JSON quote counts toward the 4096 UTF-16 code unit limit.
+    const expected = '"' + prefix + (size === 4093 ? '😀' : '')
+    expect(live.find(frame => frame.event === 'chat.tool_result')?.data.result).toBe(expected)
+    expect(history.find(frame => frame.data.message?.event_type === 'chat.tool_result')?.data.message.tool_result.result).toBe(expected)
+})
+
 it('forwards the gateway user id without changing Managed Chat history ownership', async () => {
     const turn = mockTurn()
     turn.finish('shared chat history')

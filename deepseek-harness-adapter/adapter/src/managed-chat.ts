@@ -52,10 +52,14 @@ function protocolError(error: unknown): never {
     throw error
 }
 
+function chunkEnd(text: string, limit: number) {
+    const end = Math.min(limit, text.length)
+    return end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1]) ? end - 1 : end
+}
+
 function* chunks(text: string) {
     for (let start = 0; start < text.length;) {
-        let end = Math.min(start + 2048, text.length)
-        if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1])) end--
+        const end = chunkEnd(text, start + 2048)
         yield text.slice(start, end)
         start = end
     }
@@ -137,7 +141,8 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                         status: event.status === 'failed' ? 'error' : 'in_progress' } }
                 }
                 if (event.status === 'completed' || (event.status === 'failed' && tool.result !== undefined)) {
-                    const tool_result = { ...ids, result: (JSON.stringify(tool.result ?? '') || '""').slice(0, 4096) }
+                    const result = JSON.stringify(tool.result ?? '') || '""'
+                    const tool_result = { ...ids, result: result.slice(0, chunkEnd(result, 4096)) }
                     await record(key, ctx, state, { role: 'assistant', event_type: 'chat.tool_result', tool_result })
                     yield { event: 'chat.tool_result', data: { ...correlation, ...tool_result } }
                 }
